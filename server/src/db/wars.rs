@@ -85,7 +85,8 @@ pub fn compute_war_scope_version(immediate: &[i64], waiting: &[i64]) -> u64 {
 }
 
 /// 直接の保護関係および「同盟国の保護国⇔宗主国の同盟国」の間接不可侵を判定する SQL 条件式を返す。
-pub(crate) fn prot_non_aggression_exists_sql(season_expr: &str, a_expr: &str, b_expr: &str) -> String {
+// SQL に展開する式は固定の列名・プレースホルダーだけに限定する。
+pub(crate) fn prot_non_aggression_exists_sql(season_expr: &'static str, a_expr: &'static str, b_expr: &'static str) -> String {
     format!(
         "(EXISTS(SELECT 1 FROM protectorates dp
                  WHERE dp.season_id={season_expr}
@@ -107,7 +108,7 @@ async fn has_protectorate_non_aggression(
     b: i64,
 ) -> Result<bool, sqlx::Error> {
     let sql = format!("SELECT {}", prot_non_aggression_exists_sql("?1", "?2", "?3"));
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(season)
         .bind(a)
         .bind(b)
@@ -142,7 +143,7 @@ pub async fn preview_declare_opponents(
          ORDER BY f.id",
         prot_non_aggression_exists_sql("?1", "?2", "f.id")
     );
-    let rows: Vec<(i64, bool, bool)> = sqlx::query_as(&sql)
+    let rows: Vec<(i64, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(season)
         .bind(attacker)
         .bind(defender)
@@ -187,7 +188,7 @@ pub async fn preview_join_opponents(
            AND NOT {non_aggression}
          ORDER BY d.fid"
     );
-    let immediate: Vec<i64> = sqlx::query_scalar(&immediate_sql)
+    let immediate: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(immediate_sql))
         .bind(war)
         .bind(season)
         .bind(joiner)
@@ -207,7 +208,7 @@ pub async fn preview_join_opponents(
            AND NOT {non_aggression}
          ORDER BY d.fid"
     );
-    let waiting: Vec<i64> = sqlx::query_scalar(&waiting_sql)
+    let waiting: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(waiting_sql))
         .bind(war)
         .bind(season)
         .bind(joiner)
@@ -524,7 +525,7 @@ async fn join(
            AND NOT {non_aggression}
          ON CONFLICT(season_id,faction_a,faction_b) DO NOTHING"
     );
-    let n = sqlx::query(&insert_war_sql)
+    let n = sqlx::query(sqlx::AssertSqlSafe(insert_war_sql))
         .bind(war)
         .bind(joiner)
         .bind(now)
@@ -548,7 +549,7 @@ async fn join(
                AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
         );
-        sqlx::query(&insert_wait_sql)
+        sqlx::query(sqlx::AssertSqlSafe(insert_wait_sql))
             .bind(war)
             .bind(joiner)
             .bind(joiner_attacking)
@@ -639,7 +640,7 @@ pub async fn resume_detail(
               AND EXISTS(SELECT 1 FROM diplomacy_wars WHERE war_id=?6 AND attacker_faction_id=x.fid))",
             prot_non_aggression_exists_sql("?1", "?2", "?3")
         );
-        let n = sqlx::query(&resume_sql)
+        let n = sqlx::query(sqlx::AssertSqlSafe(resume_sql))
           .bind(season).bind(a).bind(b).bind(attacker).bind(&now).bind(war).execute(&mut *db).await?.rows_affected();
         if n > 0 {
             sqlx::query("UPDATE factions SET protection_remaining_ticks=0 WHERE season_id=? AND id IN (?,?)")
@@ -768,20 +769,24 @@ pub async fn list<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     season: i64,
 ) -> Result<Vec<Value>, sqlx::Error> {
+    // SQLite のサブクエリ境界では JSON の型情報が失われるため、配列を明示する。
+    // v33 の既存トリガーが保存した history / members は配列・文字列の両方を読み取る。
     let rows=sqlx::query_scalar::<_,String>("SELECT json_object(
         'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',c.started_at,
         'attack_name',c.attack_name,'defense_name',c.defense_name,
-        'history',(SELECT json_group_array(json(event)) FROM
-            (SELECT event FROM campaign_events WHERE war_id=c.id ORDER BY id)),
+        'history',json((SELECT json_group_array(json(event)) FROM
+            (SELECT event FROM campaign_events WHERE war_id=c.id ORDER BY id))),
         'parent_id',g.parent,
         'group_info',CASE WHEN c.id=(SELECT min(war_id) FROM campaign_groups
             WHERE parent=g.parent AND archived IS NULL) THEN json_object(
           'attack_name',g.attack_name,'defense_name',g.defense_name,
-          'history',(SELECT json_group_array(json(event)) FROM
-             (SELECT event FROM campaign_events WHERE war_id=-g.parent ORDER BY id)),
-          'archived',(SELECT json_group_array(json(archived)) FROM campaign_groups
-             WHERE parent=g.parent AND archived IS NOT NULL)) END,
-        'members',(SELECT json_group_array(json_object('id',fid,'name',name,
+          'history',json((SELECT json_group_array(json(event)) FROM
+             (SELECT event FROM campaign_events WHERE war_id=-g.parent ORDER BY id))),
+          'archived',json((SELECT json_group_array(json_replace(archived,
+             '$.history',json(json_extract(archived,'$.history')),
+             '$.members',json(json_extract(archived,'$.members')))) FROM campaign_groups
+             WHERE parent=g.parent AND archived IS NOT NULL))) END,
+        'members',json((SELECT json_group_array(json_object('id',fid,'name',name,
           'current_name',COALESCE((SELECT f.name FROM factions f WHERE f.season_id=c.season_id AND f.id=war_roster.fid),name),
           'alliance_id',alliance_id,
           'seat_expired',(seat IS NOT NULL AND alliance_id IS NULL),
@@ -790,16 +795,16 @@ pub async fn list<'e>(
           'attacking',attacking,'leader',representative,'joined',joined,
           'alive',(alive AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=war_roster.fid AND ef.is_extinct=0)),
           'captured',captured,'lost',lost))
-          FROM war_roster WHERE war_id=c.id),
-        'waiting',(SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id),
-        'closed',(SELECT json_group_array(json_array(fid,opponent)) FROM closed_opponents WHERE war_id=c.id),
+          FROM war_roster WHERE war_id=c.id)),
+        'waiting',json((SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id)),
+        'closed',json((SELECT json_group_array(json_array(fid,opponent)) FROM closed_opponents WHERE war_id=c.id)),
         'effective_in',(SELECT effective_tick-ticks FROM resolved_schedules CROSS JOIN membership_clock WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2)) AND
             (SELECT count(*) FROM (SELECT DISTINCT min(rep_a,rep_b),max(rep_a,rep_b) FROM war_joint WHERE war_id=c.id))=1),
-        'schedules',(SELECT json_group_array(json_object('from',rep1,'to',rep2,'effective_in',effective_tick-ticks))
+        'schedules',json((SELECT json_group_array(json_object('from',rep1,'to',rep2,'effective_in',effective_tick-ticks))
           FROM resolved_schedules s CROSS JOIN membership_clock WHERE s.war_id=c.id AND EXISTS(
-            SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2))),
-        'offers',(SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
-          'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id))
+            SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2)))),
+        'offers',json((SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
+          'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id)))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
           WHERE c.season_id=? AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
           OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)

@@ -201,7 +201,7 @@ async fn migrate_pending_ceasefires_from_v3() {
             format!("ALTER TABLE {table} DROP COLUMN expires_tick"),
             format!("ALTER TABLE {table} DROP COLUMN effective_tick"),
         ] {
-            sqlx::query(&sql).execute(&pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
         }
     }
     sqlx::query("ALTER TABLE ceasefire_proposals DROP COLUMN terms_json")
@@ -225,7 +225,7 @@ async fn migrate_pending_ceasefires_from_v3() {
     let rules=load_game_rules(&pool).await.unwrap();
     assert_eq!((rules.ceasefire_proposal_ticks,rules.ceasefire_grace_ticks,rules.ceasefire_expiry_cooldown_ticks),(20,10,0));
     for table in ["ceasefire_proposals", "war_offers"] {
-        assert_eq!(sqlx::query_as::<_,(i64,i64)>(&format!("SELECT expires_tick,effective_tick FROM {table}"))
+        assert_eq!(sqlx::query_as::<_,(i64,i64)>(sqlx::AssertSqlSafe(format!("SELECT expires_tick,effective_tick FROM {table}")))
             .fetch_one(&pool).await.unwrap(),(143,153));
     }
 }
@@ -401,12 +401,9 @@ async fn migrate_both_v8_branches_and_v10_to_v11() {
             sqlx::query("INSERT INTO timelapse_pending_captures (season_id, map_generation, capture_seq, tick_number, board_width, board_height, snapshot_gz, faction_names_json, created_at) VALUES (1, 0, 1, 1, 10, 10, X'1f8b', '[]', '2026-12-16T00:00:00Z')")
                 .execute(&pool).await.unwrap();
         }
-        for sql in [
-            "DROP TRIGGER invalidate_war_offers",
-            &format!("PRAGMA user_version = {version}"),
-        ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
-        }
+        sqlx::query("DROP TRIGGER invalidate_war_offers").execute(&pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {version}")))
+            .execute(&pool).await.unwrap();
         create_schema(&pool).await.unwrap();
         create_schema(&pool).await.unwrap();
         let row: (i64, i64, i64) = sqlx::query_as(

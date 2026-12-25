@@ -422,7 +422,7 @@ impl AppState {
             sep.push_unseparated(")");
             // 同梱SQLiteの上限が高い環境でも旧版の変数上限を検証する。
             #[cfg(test)]
-            assert!(qb.sql().matches('?').count() <= 999);
+            assert!(qb.sql().as_str().matches('?').count() <= 999);
             qb.build()
                 .execute(&mut *tx)
                 .await

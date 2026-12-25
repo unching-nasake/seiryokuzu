@@ -126,23 +126,6 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             "CREATE VIEW IF NOT EXISTS campaign_events AS SELECT war_id, id, json_object(
                'at',at,'entrant',entrant,'attack_alliance',attack_key<0,'defense_alliance',defense_key<0,
                'round',round,'peak',peak,'world',world) AS event FROM campaign_history",
-            // 最終ペアの戦績加算後、clear_campaign が名簿を削除する前に保存する。
-            "CREATE TRIGGER IF NOT EXISTS archive_group_member BEFORE DELETE ON campaigns
-             WHEN EXISTS(SELECT 1 FROM campaign_groups WHERE war_id=OLD.id) BEGIN
-               UPDATE campaign_groups SET archived=json_object(
-                 'id',OLD.id,'attacker',OLD.origin,'defender',OLD.target,'started_at',OLD.started_at,
-                 'attack_name',OLD.attack_name,'defense_name',OLD.defense_name,
-                 'history',(SELECT json_group_array(json(event)) FROM
-                            (SELECT event FROM campaign_events WHERE war_id=OLD.id ORDER BY id)),
-                 'members',(SELECT json_group_array(json_object(
-                    'id',fid,'name',name,'attacking',attacking,'joined',joined,'alive',alive,
-                    'leader',fid,'alliance_id',NULL,'captured',captured,'lost',lost))
-                    FROM war_roster WHERE war_id=OLD.id AND joined),
-                 'waiting',json_array(),'offers',json_array())
-               WHERE war_id=OLD.id;
-               DELETE FROM campaign_groups WHERE parent=(SELECT parent FROM campaign_groups WHERE war_id=OLD.id)
-                 AND NOT EXISTS(SELECT 1 FROM campaign_groups g WHERE g.parent=campaign_groups.parent AND g.archived IS NULL);
-             END",
         ] {
             sqlx::query(sql).execute(&mut *conn).await?;
         }
@@ -229,14 +212,15 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             ("timelapse_pending_captures", "diplomacy_state_json", "TEXT NOT NULL DEFAULT ''"),
             ("timelapse_pending_captures", "last_event_id", "INTEGER NOT NULL DEFAULT 0"),
         ] {
-            let has_col: bool = sqlx::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?)"
-            ))
+            let has_col: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)"
+            )
+            .bind(table)
             .bind(col)
             .fetch_one(&mut *conn)
             .await?;
             if !has_col {
-                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}")))
                     .execute(&mut *conn)
                     .await?;
             }
@@ -331,9 +315,9 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             .fetch_one(&mut *conn)
             .await?;
             if !exists {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE {table} ADD COLUMN terms_json TEXT NOT NULL DEFAULT '[]'"
-                ))
+                )))
                 .execute(&mut *conn)
                 .await?;
             }
@@ -443,7 +427,7 @@ pub(in crate::db::schema) async fn migrate_schema_v18_to_v30(
             .fetch_one(&mut *conn)
             .await?;
             if !exists {
-                sqlx::query(&format!("ALTER TABLE factions ADD COLUMN {col} {def}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE factions ADD COLUMN {col} {def}")))
                     .execute(&mut *conn)
                     .await?;
             }

@@ -29,6 +29,13 @@ async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
     assert_eq!(groups[1]["parent_id"], first);
     assert_eq!(groups[2]["group_info"]["history"][0]["peak"], 3);
     assert_eq!(groups[2]["group_info"]["defense_name"], "BC");
+    // 既存 v33 のトリガーが確実に更新されることを確認する。
+    for sql in ["DROP TRIGGER archive_group_member",
+        "CREATE TRIGGER archive_group_member BEFORE DELETE ON campaigns BEGIN SELECT 1; END",
+        "PRAGMA user_version=33"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
     sqlx::query("DELETE FROM alliance_members").execute(&pool).await.unwrap();
     sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=?").bind(first).execute(&pool).await.unwrap();
     let groups = wars::list(&pool, 1).await.unwrap();
@@ -37,6 +44,29 @@ async fn migrate_v19_groups_parallel_wars_without_changing_diplomacy() {
     let archived = &groups[1]["group_info"]["archived"][0];
     assert_eq!(archived["id"], first);
     assert_eq!(archived["members"][0]["captured"], 7);
+    assert!(archived["history"].is_array());
+    let raw: String = sqlx::query_scalar("SELECT archived FROM campaign_groups WHERE war_id=?")
+        .bind(first).fetch_one(&pool).await.unwrap();
+    let legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(&legacy, archived);
+    assert!(legacy["members"].is_array() && legacy["history"].is_array());
+    let old_roster: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT j.value->>'$.id',j.value->>'$.attacking' FROM campaign_groups g,json_each(g.archived,'$.members') j WHERE g.war_id=? ORDER BY 1")
+        .bind(first).fetch_all(&pool).await.unwrap();
+    assert_eq!(old_roster, [(1,1),(2,0)]);
+    // 更新直後の文字列形式でも履歴と旧陣営の判定が変わらない。
+    sqlx::query("UPDATE campaign_groups SET archived=json_set(archived,
+        '$.history',printf('%s',archived->'$.history'),'$.members',printf('%s',archived->'$.members')) WHERE war_id=?")
+        .bind(first).execute(&pool).await.unwrap();
+    let roster: Vec<(i64,i64)> = sqlx::query_as(
+        "SELECT j.value->>'$.id',j.value->>'$.attacking' FROM campaign_groups g,json_each(json_extract(g.archived,'$.members')) j WHERE g.war_id=? ORDER BY 1")
+        .bind(first).fetch_all(&pool).await.unwrap();
+    assert_eq!(roster, old_roster);
+    assert_eq!(wars::list(&pool, 1).await.unwrap(), groups);
+    // 旧 SQLite が保存した配列形式でも同じ結果を返す。
+    sqlx::query("UPDATE campaign_groups SET archived=? WHERE war_id=?")
+        .bind(archived.to_string()).bind(first).execute(&pool).await.unwrap();
+    assert_eq!(wars::list(&pool, 1).await.unwrap(), groups);
     sqlx::query("DELETE FROM diplomacy_wars").execute(&pool).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_groups").fetch_one(&pool).await.unwrap();
     assert_eq!(n, 0);
@@ -275,7 +305,7 @@ async fn migrate_v19_to_v21_file_db_without_timelapse_alliances_passes_preflight
         .execute(&mut conn)
         .await
         .unwrap();
-        sqlx::query(&format!("PRAGMA user_version = {old_ver}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {old_ver}")))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -2155,4 +2185,37 @@ async fn migrate_schema_v33_preserves_offer_ids_and_parallel_pairs() {
     create_schema(&pool).await.unwrap();
     sqlx::query("INSERT INTO war_offers VALUES(9,1,1,3,20,30)").execute(&pool).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT id FROM war_offers ORDER BY id").fetch_all(&pool).await.unwrap(),vec![8,9]);
+}
+
+#[tokio::test]
+async fn v30_preserves_quoted_dependencies() {
+    for (view, trigger) in [
+        ("war_roster", "sign_camps"),
+        (r#""war_roster""#, "[sign_camps]"),
+        ("`war_roster`", r#""sign_camps""#),
+        ("[war_roster]", "`sign_camps`"),
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        for (kind, name, quoted) in [
+            ("VIEW", "war_roster", view),
+            ("TRIGGER", "sign_camps", trigger),
+        ] {
+            let ddl: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name=?")
+                .bind(name).fetch_one(&pool).await.unwrap();
+            // テスト内で生成した既知の定義の名前だけを引用する。
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP {kind} {name}"))).execute(&pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(ddl.replacen(name, quoted, 1))).execute(&pool).await.unwrap();
+        }
+        sqlx::query("ALTER TABLE factions ADD COLUMN points_per_tick INTEGER NOT NULL DEFAULT 0")
+            .execute(&pool).await.unwrap();
+        sqlx::query("PRAGMA user_version=30").execute(&pool).await.unwrap();
+        create_schema(&pool).await.unwrap();
+        let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='war_roster'")
+            .fetch_one(&pool).await.unwrap();
+        assert!(sql.starts_with(&format!("CREATE VIEW {view} ")), "{sql}");
+        let trigger_sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='sign_camps'")
+            .fetch_one(&pool).await.unwrap();
+        assert!(trigger_sql.starts_with(&format!("CREATE TRIGGER {trigger} ")), "{trigger_sql}");
+        sqlx::query("SELECT * FROM war_roster LIMIT 1").fetch_optional(&pool).await.unwrap();
+    }
 }

@@ -149,12 +149,13 @@ pub(in crate::db::schema) async fn migrate_schema_v31(conn: &mut SqliteConnectio
             .await?
             .flatten()
             {
+                validate_dependency(&sql, obj_type, obj_name)?;
                 saved_dep_sqls.push(sql);
             }
         }
         for (obj_type, obj_name) in dep_objects.into_iter().rev() {
             let kw = if obj_type == "view" { "VIEW" } else { "TRIGGER" };
-            sqlx::query(&format!("DROP {kw} IF EXISTS {obj_name}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP {kw} IF EXISTS {obj_name}")))
                 .execute(&mut *conn)
                 .await?;
         }
@@ -244,7 +245,7 @@ pub(in crate::db::schema) async fn migrate_schema_v31(conn: &mut SqliteConnectio
             sqlx::query(sql).execute(&mut *conn).await?;
         }
         for sql in saved_dep_sqls {
-            sqlx::query(&sql).execute(&mut *conn).await?;
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *conn).await?;
         }
 
         // 2. 進行中シーズンの全領有マスの開発度を1へ一回リセットする（空き地・海は0、疎保存）
@@ -342,4 +343,53 @@ pub(in crate::db::schema) async fn migrate_schema_v31(conn: &mut SqliteConnectio
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+// v31 は旧DB内の定義をそのまま戻す。対象の CREATE 文に別の文が続く場合は拒否する。
+// トリガー本体にも ; があるため、文の終端は SQLite 自身に判定させる。
+fn validate_dependency(sql: &str, kind: &str, name: &str) -> Result<(), sqlx::Error> {
+    let invalid = || sqlx::Error::Protocol(format!("不正なスキーマ定義: {name}"));
+    let mut tokens = sql.split_whitespace();
+    for expected in ["CREATE", kind] {
+        if !tokens.next().is_some_and(|t| t.eq_ignore_ascii_case(expected)) {
+            return Err(invalid());
+        }
+    }
+    // 対象は dep_objects の固定 ASCII 名だけ。引用符は一組だけ許し、内部は展開しない。
+    let token = tokens.next().ok_or_else(invalid)?;
+    let identifier = match token.as_bytes() {
+        [b'"', .., b'"'] | [b'`', .., b'`'] | [b'[', .., b']'] => &token[1..token.len() - 1],
+        _ => token,
+    };
+    if !identifier.eq_ignore_ascii_case(name) || tokens.nth(1).is_none() || sql.contains('\0') {
+        return Err(invalid());
+    }
+    for (i, _) in sql.match_indices(';') {
+        let prefix = std::ffi::CString::new(&sql[..=i]).map_err(|_| invalid())?;
+        // SAFETY: prefix は呼び出し中有効な NUL 終端文字列。SQL の実行は行わない。
+        if unsafe { libsqlite3_sys::sqlite3_complete(prefix.as_ptr()) } != 0
+            && !sql[i+1..].trim().is_empty()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dependency_is_one_expected_create_statement() {
+    let trigger = "CREATE TRIGGER t AFTER DELETE ON factions BEGIN SELECT 1; SELECT 2; END";
+    assert!(validate_dependency(trigger, "trigger", "t").is_ok());
+    assert!(validate_dependency(&format!("{trigger}; DROP TABLE users"), "trigger", "t").is_err());
+    for sql in [
+        "CREATE VIEW other AS SELECT 1",
+        "CREATE VIEW [v]x AS SELECT 1",
+        "CREATE VIEW [v AS SELECT 1",
+        "CREATE VIEW v",
+        "CREATE VIEW v AS SELECT 1; DROP TABLE users",
+        "CREATE VIEW v AS SELECT 1\0",
+        "CREATE TABLE v (x)",
+    ] {
+        assert!(validate_dependency(sql, "view", "v").is_err(), "{sql:?}");
+    }
 }
