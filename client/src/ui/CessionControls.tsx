@@ -878,6 +878,7 @@ export function CessionPreviewBar({
 }
 
 interface CessionConfirmModalProps {
+  checking?: boolean;
   kind: 'propose' | 'accept' | 'reject';
   direction: CessionDirection;
   mode: CessionMode;
@@ -898,6 +899,7 @@ interface CessionConfirmModalProps {
 
 /** 割譲提案・要求の送信・承認・却下時の誤操作防止確認ダイアログ */
 export function CessionConfirmModal({
+  checking,
   kind,
   direction,
   mode,
@@ -1085,10 +1087,10 @@ export function CessionConfirmModal({
                   ? 'btn-danger'
                   : 'btn-primary'
             }`}
-            disabled={busy}
+            disabled={busy || checking}
             onClick={onConfirm}
           >
-            {busy
+            {checking ? '領地を再確認中…' : busy
               ? '処理中...'
               : kind === 'propose'
                 ? isRequest

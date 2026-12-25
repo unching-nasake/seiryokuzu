@@ -893,6 +893,10 @@ impl AppState {
         // DB TX コミット成功後にメモリ盤面を更新し、同じ board.write() ロック内でチャンク数分のバージョンを進める
         let dev_changed = !saved_dev_chunk_ids.is_empty();
         let mut dev_diffs: Vec<(u16, u16, u8)> = Vec::new();
+        let prepared_enc = crate::board::EncirclementRecords::prepare_tick(
+            tick_encirclement, &encirclement_diff.owner_changes,
+        );
+        let retired_enc;
         let (start_ver, dev_ver) = {
             let mut board = self.board.write();
             if dev_changed {
@@ -931,7 +935,7 @@ impl AppState {
                     .filter(|u| u.painted > 0 || u.reinforced > 0 || u.recolored > 0)
                     .filter_map(|u| u32::try_from(u.uid).ok()),
             );
-            board.cell_encirclement.publish_tick(tick_encirclement, &encirclement_diff.owner_changes);
+            retired_enc = board.cell_encirclement.publish_tick(prepared_enc, &encirclement_diff.owner_changes);
             if report.encirclement_changed || !cleared_enc_ids.is_empty() {
                 board.clear_encirclement_cleared_cells();
             }
@@ -979,6 +983,7 @@ impl AppState {
             }
             (start_ver, dev_ver)
         };
+        drop(retired_enc);
         if dev_ver.is_some() {
             self.clear_dev_snapshot_cache();
         }

@@ -179,6 +179,7 @@ pub(super) struct SimWorld {
     pub(super) factions_with_territory: HashSet<u16>,
     pub(super) territory_counts: HashMap<u16, usize>,
     pub(super) core_counts: HashMap<u16, usize>,
+    pub(super) beneficiaries: crate::board::PortBeneficiaries,
     pub(super) supply_wars: HashSet<(u16, u16)>,
     pub(super) extinct_set: HashSet<u16>,
     pub(super) extinct_factions: Vec<(u16, u16, &'static str)>,
@@ -192,16 +193,23 @@ pub(super) struct SimWorld {
 
 impl SimWorld {
     // 取得ごとの全交戦ペア変換を避け、滅亡時だけ失効した交戦・共同参戦資格を取り除く。
-    pub(super) fn remove_supply_participant(&mut self, fid: u16) {
+    pub(super) fn remove_supply_participant(&mut self, fid: u16) -> usize {
+        // 同一の参戦者配列を複数の敵・受益国で共有している。変更なしも記録する。
+        let mut filtered = HashMap::<*const u16, Option<Arc<[u16]>>>::new();
         self.supply_wars.retain(|&(a, b)| a != fid && b != fid);
         self.board.support.retain(|&(owner, enemy), group| {
             if owner == fid || enemy == fid { return false; }
-            if group.contains(&fid) {
-                *group = group.iter().copied().filter(|&id| id != fid).collect();
-                return group.iter().any(|&id| id != owner);
+            let replacement = filtered.entry(group.as_ptr()).or_insert_with(|| {
+                group.contains(&fid).then(|| group.iter().copied().filter(|&id| id != fid).collect())
+            });
+            if let Some(ids) = replacement {
+                *group = ids.clone();
+                return ids.len() > 1 || ids.first().is_some_and(|&id| id != owner);
             }
             true
         });
+        self.beneficiaries = crate::board::port_beneficiaries(&self.board.support);
+        filtered.len()
     }
 
     /// 初期中核クォータが残っている場合に Tier 0 空き地を優先するか判定する
@@ -582,12 +590,14 @@ impl SimWorld {
         if (topology_changed || self.changed_cells.len() > changes_start + 1) && !self.board.cell_encirclement.is_empty() {
             let supply_cut_enabled = cfg.rules_cfg.supply_cut_abandon_ticks > 0;
             let support_opt = (!self.board.support.is_empty()).then_some(&self.board.support);
-            let sync_plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+            let sync_plan = crate::board::plan_supply_indexed(
                 &self.board,
                 &self.changed_cells[changes_start..],
                 &self.supply_wars,
                 support_opt,
                 supply_cut_enabled,
+                extinct_event.is_some(),
+                Some(&self.beneficiaries),
             );
             if supply_cut_enabled {
                 self.board.apply_supply_tick_sync_in_place(&sync_plan);
@@ -942,4 +952,30 @@ pub(in crate::state) fn is_local_simple_point_for_faction(
         }
     }
     visited_count == len
+}
+
+#[test]
+fn diagnostic_auto_discount_checks_each_port_once() {
+    use crate::board::DIAGNOSTIC_PORT_CHECKS;
+    for n in [1, 1000] {
+        for port in [false, true] {
+            let mut board = crate::board::diagnostic_board(n, 4, port);
+            board.support.insert((4, 1), (4..=14).collect());
+            let mut eval = EvaluatedAction {
+                kind: ActionKind::CaptureEnemyNormal, cost: 10, target_faction: 4,
+                is_enclave: false, custom_color: None, support_owner: None,
+            };
+            let mut rules = GameRulesConfig::default();
+            rules.encirclement_capture_ticks = 5;
+            DIAGNOSTIC_PORT_CHECKS.set(0);
+            let (_, encircled) = maybe_apply_auto_paint_attack_discount(
+                &board, 0, 1, 1, &HashMap::from([(4, HashSet::from([1]))]),
+                &HashMap::new(), 0, &mut HashMap::new(), &CostConfig::default(), &rules,
+                Default::default(), &mut eval,
+            );
+            assert_eq!(DIAGNOSTIC_PORT_CHECKS.get(), 10);
+            assert_eq!(encircled, !port);
+            assert_eq!(eval.cost, if port { 10 } else { 6 });
+        }
+    }
 }

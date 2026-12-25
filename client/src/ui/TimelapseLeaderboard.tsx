@@ -163,18 +163,23 @@ export function TimelapseLeaderboard({
   const open = effectiveTab === 'events' && !!visible;
   // メタデータは両版とも ID 昇順。再生位置を変えても分類結果を使い回す。
   const index = useMemo(() => {
-    if (!open) return null;
-    const war: TimelapseEvent[] = [];
-    const other: TimelapseEvent[] = [];
-    for (const ev of cumulativeEvents) {
-      const kind = ev.kind;
-      const isWar = kind === 'war_declared' || kind === 'war_joined' ||
-        kind === 'war_pair_started' || kind === 'war_ended';
-      (isWar ? war : other).push(ev);
-    }
-    return { all: cumulativeEvents, war, other };
-  }, [open, cumulativeEvents]);
-  const filteredEvents = index?.[eventFilter] ?? [];
+    let classified: { war: TimelapseEvent[]; other: TimelapseEvent[] } | undefined;
+    return (filter: EventFilter) => {
+      if (filter === 'all') return cumulativeEvents;
+      if (classified) return classified[filter];
+      const war: TimelapseEvent[] = [];
+      const other: TimelapseEvent[] = [];
+      for (const ev of cumulativeEvents) {
+        const kind = ev.kind;
+        const isWar = kind === 'war_declared' || kind === 'war_joined' ||
+          kind === 'war_pair_started' || kind === 'war_ended';
+        (isWar ? war : other).push(ev);
+      }
+      classified = { war, other };
+      return classified[filter];
+    };
+  }, [cumulativeEvents]);
+  const filteredEvents = open ? index(eventFilter) : [];
   const end = lastEventId === undefined ? filteredEvents.length : upperBoundEventId(filteredEvents, lastEventId);
   const pages = Math.ceil(end / PAGE_SIZE);
   const currentPage = Math.max(0, Math.min(page, pages - 1));

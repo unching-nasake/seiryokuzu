@@ -446,22 +446,69 @@ fn has_sea_supply_with_allies(
     {
         return true;
     }
-    if let Some(sup) = support {
-        for &eidx in enemy_border_cells {
-            let efid = cells[eidx].faction_id;
-            if let Some(allies) = sup.get(&(owner, efid)) {
-                if allies.iter().any(|&ally_fid| {
-                    ally_fid != owner
-                        && touched_seas
-                            .iter()
-                            .any(|&sid| port_seas.contains(&(ally_fid, sid)))
-                }) {
-                    return true;
+    let Some(sup) = support.filter(|s| !s.is_empty()) else { return false; };
+    // 陥落帰属用の境界セルは保持し、港資格だけを敵・参加勢力ごとに集約する。
+    let enemies = enemy_border_cells.iter().map(|&i| cells[i].faction_id).collect();
+    collect_sea_supply_factions(owner, &enemies, Some(sup)).into_iter().skip(1).any(|fid| {
+        touched_seas.iter().any(|&sid| {
+            #[cfg(test)]
+            {
+                DIAGNOSTIC_PORT_CHECKS.set(DIAGNOSTIC_PORT_CHECKS.get() + 1);
+                // GET・WS は別の blocking スレッドで走るため、専用の所有勢力だけを集計。
+                if owner == 60003 {
+                    REQUEST_PORT_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
+            port_seas.contains(&(fid, sid))
+        })
+    })
+}
+
+#[cfg(test)]
+pub(crate) static REQUEST_PORT_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn diagnostic_board(n: usize, owner: u16, port: bool) -> Board {
+    let mut terrain = vec![0; 500_000];
+    terrain[..n].fill(1);
+    terrain[1000..1000+n].fill(1);
+    terrain[3000] = 1;
+    terrain[8000..11_000].fill(1);
+    let mut board = Board::from_terrain(1000, 500, &terrain);
+    let mut put = |i: usize, id, core, layers| {
+        board.cells[i].faction_id = id;
+        board.cells[i].layers = layers;
+        board.cells[i].color_id = if id == 60003 { 15 } else { id as u8 };
+        board.cells[i].set_core(core);
+        board.mark_chunk_dirty(i % 1000, i / 1000);
+    };
+    for i in 0..n {
+        put(i, 1, true, 1);
+        put(1000 + i, owner, false, 10);
+    }
+    put(9500, owner, true, 1);
+    if port { put(3000, 14, true, 1); }
+    board.cell_encirclement.insert(1000, CellEncirclement { owner_faction_id: owner, ticks: 4 });
+    board
+}
+
+#[test]
+fn diagnostic_port_checks_are_unique() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for cell in &mut board.cells[..1000] { cell.faction_id = 2; }
+    let group: Arc<[u16]> = (3..13).collect();
+    let support = SeaSupplySupport::from([((1, 2), group)]);
+    for n in [1, 1000] {
+        let border = (0..n).collect();
+        for valid in [false, true] {
+            DIAGNOSTIC_PORT_CHECKS.set(0);
+            let ports = HashSet::from([(12, if valid { 1 } else { 2 })]);
+            assert_eq!(has_sea_supply_with_allies(1, &HashSet::from([1]), &border,
+                &board.cells, &ports, Some(&support)), valid);
+            assert_eq!(DIAGNOSTIC_PORT_CHECKS.get(), 10);
+            assert_eq!(pick_capturing_faction(&board.cells, &border), Some(2));
         }
     }
-    false
 }
 
 /// 補給切れクラスタの種別
@@ -1118,21 +1165,39 @@ impl From<HashMap<usize, CellEncirclement>> for EncirclementRecords {
 impl EncirclementRecords {
     pub(crate) fn into_map(self) -> HashMap<usize, CellEncirclement> { self.records }
 
-    // DB 確定後にだけ公開。停戦で同じキーが再変更されても最終値を採用する。
-    pub(crate) fn publish_tick(&mut self, next: HashMap<usize, CellEncirclement>, changes: &[usize]) {
-        if next.is_empty() {
-            self.clear();
-        } else if self.owners.get().is_some() {
-            for i in changes {
-                if let Some(&entry) = next.get(i) {
-                    self.insert(*i, entry);
-                } else {
-                    self.remove(i);
+    // 大差分は最終値から write ロック外で構築する。経過値のみの更新は既存索引を維持。
+    pub(crate) fn prepare_tick(next: HashMap<usize, CellEncirclement>, changes: &[usize]) -> Self {
+        let prepared = Self::from(next);
+        if prepared.is_empty() || (changes.len() >= 1024 && changes.len() >= prepared.len() / 2) {
+            prepared.by_owner();
+        }
+        prepared
+    }
+
+    // DB 確定後にだけ公開。旧 Map は変更せず、ロック解放後に破棄する。
+    pub(crate) fn publish_tick(&mut self, mut next: Self, changes: &[usize]) -> Self {
+        if next.owners.get().is_none() {
+            if let Some(mut owners) = self.owners.take() {
+                for i in changes {
+                    let old = self.records.get(i).map(|e| e.owner_faction_id);
+                    let new = next.records.get(i).map(|e| e.owner_faction_id);
+                    if old == new { continue; }
+                    if let Some(id) = old {
+                        if let Some(keys) = owners.get_mut(&id) {
+                            keys.remove(i);
+                            if keys.is_empty() { owners.remove(&id); }
+                        }
+                    }
+                    if let Some(id) = new {
+                        owners.entry(id).or_default().insert(*i);
+                    }
                 }
+                next.owners = owners.into();
+            } else {
+                next.by_owner();
             }
         }
-        self.records = next;
-        self.by_owner();
+        std::mem::replace(self, next)
     }
 
     pub(crate) fn by_owner(&self) -> &HashMap<u16, HashSet<usize>> {
@@ -1687,7 +1752,46 @@ where
 thread_local! {
     pub(crate) static MANUAL_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIAGNOSTIC_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SUPPORT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn mass_progress_swaps_unchanged_old_map() {
+    let board = parking_lot::RwLock::new(Board::from_terrain(1000, 500, &vec![1; 500_000]));
+    board.read().cell_encirclement.by_owner();
+    for start in [0, 50_000] {
+        let next: HashMap<_, _> = (start..start+50_000).map(|i| (i, CellEncirclement { owner_faction_id: 1, ticks: 1 })).collect();
+        let previous = board.read().cell_encirclement.records.clone();
+        let diff = crate::db::prepare_encirclement_diff(&previous, &next);
+        let mut baseline = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        baseline.cell_encirclement = previous.clone().into();
+        baseline.cell_encirclement.by_owner();
+        let baseline = parking_lot::RwLock::new(baseline);
+        let copy = next.clone();
+        let mut guard = baseline.write();
+        let clock = std::time::Instant::now();
+        for i in &diff.owner_changes {
+            if let Some(&entry) = copy.get(i) { guard.cell_encirclement.insert(*i, entry); }
+            else { guard.cell_encirclement.remove(i); }
+        }
+        guard.cell_encirclement.records = copy;
+        let before = clock.elapsed();
+        drop(guard);
+        let prepared = EncirclementRecords::prepare_tick(next, &diff.owner_changes);
+        assert!(prepared.owners.get().is_some());
+        assert_eq!(board.read().cell_encirclement.records, previous);
+        let mut guard = board.write();
+        let clock = std::time::Instant::now();
+        let old = guard.cell_encirclement.publish_tick(prepared, &diff.owner_changes);
+        let after = clock.elapsed();
+        drop(guard);
+        eprintln!("start={start} write {before:?} -> {after:?}");
+        assert_eq!(old.records, previous);
+        assert_eq!(board.read().cell_encirclement.records, baseline.read().cell_encirclement.records);
+        assert_eq!(board.read().cell_encirclement.by_owner(), baseline.read().cell_encirclement.by_owner());
+    }
 }
 
 #[test]
@@ -1695,19 +1799,19 @@ fn tick_progress_reuses_owner_index() {
     let mut records = EncirclementRecords::default();
     let mut next: HashMap<_, _> = (0..50_000).map(|i| (i, CellEncirclement { owner_faction_id: 1, ticks: 1 })).collect();
     PROGRESS_READS.with(|n| n.set(0));
-    records.publish_tick(next.clone(), &[]);
+    records.publish_tick(next.clone().into(), &[]);
     for _ in 0..10 {
         for e in next.values_mut() { e.ticks += 1; }
         let diff = crate::db::prepare_encirclement_diff(&records, &next);
         assert!(diff.owner_changes.is_empty());
-        records.publish_tick(next.clone(), &diff.owner_changes);
+        records.publish_tick(next.clone().into(), &diff.owner_changes);
     }
     next.remove(&0);
     next.get_mut(&1).unwrap().owner_faction_id = 2;
     next.insert(50000, next[&1]);
     let diff = crate::db::prepare_encirclement_diff(&records, &next);
     assert_eq!(records.by_owner()[&1].len(), 50000);
-    records.publish_tick(next, &diff.owner_changes);
+    records.publish_tick(next.into(), &diff.owner_changes);
     assert_eq!(records.by_owner()[&2], HashSet::from([1, 50000]));
     assert_eq!(records.by_owner()[&1].len(), 49998);
     assert_eq!(PROGRESS_READS.with(|n| n.get()), 50000);
@@ -1723,16 +1827,25 @@ fn remote_progress_skips_untracked_expansion() {
     board.cells[499_999].faction_id = 2;
     board.cells[499_999].layers = 1;
     board.cell_encirclement.insert(499_999, CellEncirclement { owner_faction_id: 2, ticks: 3 });
+    let mut support = SeaSupplySupport::new();
+    let group: std::sync::Arc<[u16]> = (2..17).collect();
+    for owner in 2..17 {
+        for enemy in 17..32 { support.insert((owner, enemy), group.clone()); }
+    }
+    let index = port_beneficiaries(&support);
+    assert_eq!(index[&3].len(), 14);
+    SUPPORT_SCANS.set(0);
     SYNC_VISITS.set(0);
     for x in 0..200 {
         let cell = board.cells[0];
-        let plan = plan_supply_tick_sync_after_cell_changes(
-            &board, &[(x, 100, cell)], &HashSet::new(), None, true,
+        let plan = plan_supply_indexed(
+            &board, &[(x, 100, cell)], &HashSet::new(), Some(&support), true, false, Some(&index),
         );
         assert!(plan.removed.is_empty() && plan.upserts.is_empty());
         board.cells[100_000 + x as usize] = cell;
     }
     assert_eq!(SYNC_VISITS.get(), 0);
+    assert_eq!(SUPPORT_SCANS.get(), 0);
 }
 
 /// 盤面変更（`changed_cells` をオーバーライドとして反映）後に、影響を受ける自領成分の
@@ -1758,6 +1871,32 @@ pub(crate) fn plan_supply_sync(
     support: Option<&SeaSupplySupport>,
     supply_cut_enabled: bool,
     diplomacy_changed: bool,
+) -> SupplyTickSyncPlan {
+    plan_supply_indexed(board, changed_cells, wars, support, supply_cut_enabled, diplomacy_changed, None)
+}
+
+pub(crate) type PortBeneficiaries = HashMap<u16, HashSet<u16>>;
+
+pub(crate) fn port_beneficiaries(support: &SeaSupplySupport) -> PortBeneficiaries {
+    let mut result = PortBeneficiaries::new();
+    let mut seen = HashSet::new();
+    for (&(owner, enemy), allies) in support {
+        if enemy == 0 || !seen.insert((owner, allies.as_ptr())) { continue; }
+        for &port in allies.iter() {
+            if port != owner { result.entry(port).or_default().insert(owner); }
+        }
+    }
+    result
+}
+
+pub(crate) fn plan_supply_indexed(
+    board: &Board,
+    changed_cells: &[(u16, u16, Cell)],
+    wars: &HashSet<(u16, u16)>,
+    support: Option<&SeaSupplySupport>,
+    supply_cut_enabled: bool,
+    diplomacy_changed: bool,
+    beneficiaries: Option<&PortBeneficiaries>,
 ) -> SupplyTickSyncPlan {
     if board.cell_encirclement.is_empty() || (!diplomacy_changed && changed_cells.is_empty()) {
         return SupplyTickSyncPlan::default();
@@ -1821,7 +1960,13 @@ pub(crate) fn plan_supply_sync(
         }
     } else if !sea_refresh_factions.is_empty() {
         // 参戦同盟国の港へ至る内陸経路が変化した場合も、その同盟港を利用する遠隔の孤立成分を再評価する
-        if let Some(sup) = support {
+        if let Some(index) = beneficiaries {
+            let affected: Vec<_> = sea_refresh_factions.iter()
+                .filter_map(|id| index.get(id)).collect();
+            for group in affected { sea_refresh_factions.extend(group); }
+        } else if let Some(sup) = support {
+            #[cfg(test)]
+            SUPPORT_SCANS.set(SUPPORT_SCANS.get() + sup.len());
             let mut ally_beneficiaries = Vec::new();
             for (&(beneficiary, _enemy), allies) in sup {
                 if allies.iter().any(|ally| sea_refresh_factions.contains(ally)) {

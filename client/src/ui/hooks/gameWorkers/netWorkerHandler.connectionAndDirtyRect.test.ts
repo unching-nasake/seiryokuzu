@@ -295,6 +295,23 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
       .toEqual([false, false, true, true]);
   });
 
+  it.each([2, 7])('モード%dで全量反映後の旧通知を無視し前方欠落を更新する', mode => {
+    const { deps } = makeDeps();
+    const buf = deps.params.buffersRef.current!;
+    Object.assign(buf, { ctrl: new Int32Array(new SharedArrayBuffer(16)), sabEnabled: true });
+    Object.assign(deps.renderer, { camera: { zoom: 20, cx: 1, cy: 1 }, overlayMode: mode,
+      getCssSize: () => ({ width: 100, height: 100 }), visibleLayerRevision: 0, visibleDevRevision: 0,
+      lastCommittedSabSeq: 20, coversSabUpdate: (_gpu: unknown, _ctrl: unknown, seq: number) => seq <= 20 });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const dirty = (writtenSeq: number) => handler({ data: { type: 'dirtyRect', minX: 0, minY: 0,
+      maxX: 1, maxY: 1, writtenSeq, hasFactionChange: false, ownerRects: [[1,1,1,1]], layerRects: [] } } as MessageEvent);
+    const count = () => deps.renderer.visibleLayerRevision + deps.renderer.visibleDevRevision;
+    for (const seq of [12, 14, 16]) dirty(seq);
+    expect(count()).toBe(0);
+    dirty(24);
+    expect(count()).toBe(1);
+  });
+
   it('画面を挟む更新と層数だけの開発度表示は再生成せず、遠隔の領有変更は全景へ通知する', () => {
     const { deps } = makeDeps();
     Object.assign(deps.renderer, { camera: { zoom: 20, cx: 500, cy: 200 }, overlayMode: 2,
@@ -314,6 +331,18 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
     expect(deps.renderer.visibleDevRevision).toBe(0);
     dirty(visible, []);
     expect(deps.renderer.visibleDevRevision).toBe(1);
+    const compact = (numeric: number) => handler({ data: { type: 'dirtyRect', minX: 0, minY: 0,
+      maxX: 999, maxY: 200, numeric: 0, dirtyRects: [
+        { minX: 0, minY: 0, maxX: 1, maxY: 1, numeric: 3 },
+        { minX: 500, minY: 200, maxX: 500, maxY: 200, numeric },
+      ] } } as MessageEvent);
+    compact(1);
+    expect(deps.renderer.visibleDevRevision).toBe(1);
+    compact(3);
+    expect(deps.renderer.visibleDevRevision).toBe(2);
+    Object.assign(deps.renderer, { overlayMode: 2 });
+    compact(1);
+    expect(deps.renderer.visibleLayerRevision).toBe(2);
   });
 
   it('レイヤー数値の表示倍率以上でだけ差分による再描画を要求する', () => {

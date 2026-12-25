@@ -425,6 +425,11 @@ const FRAME_CACHE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 const FRAME_CACHE_MAX_ENTRIES: usize = 16;
 
 pub(crate) type DeltaResponse = Result<(axum::body::Bytes, String), String>;
+pub(crate) type DeltaCandidate = (i64, i64, i64, String);
+pub(crate) type PreparedDelta = (FrameKey, tokio::sync::watch::Receiver<Option<DeltaResponse>>);
+pub(crate) type DeltaPreparations = std::collections::HashMap<
+    DeltaCandidate, tokio::sync::watch::Receiver<Option<PreparedDelta>>,
+>;
 pub(crate) type DeltaFlights = std::collections::HashMap<
     (i64, i64, i64, String, FrameKey), tokio::sync::watch::Receiver<Option<DeltaResponse>>,
 >;

@@ -7,6 +7,9 @@ import {
   useCessionController,
 } from './useCessionController';
 
+import { analyzeCession } from './cessionAnalysis';
+let analysis: ReturnType<typeof analyzeCession> = null;
+vi.mock('./useCessionGeometry', () => ({ useCessionGeometry: () => analysis }));
 const hookValues = new Map<number, unknown>();
 let hookIndex = 0;
 vi.mock('preact/hooks', () => ({
@@ -15,7 +18,11 @@ vi.mock('preact/hooks', () => ({
     const initial = typeof init === 'function' ? (init as () => T)() : init;
     return [hookValues.get(index) ?? initial, vi.fn((value: T) => hookValues.set(index, value))];
   },
-  useRef: <T,>(init: T) => ({ current: init }),
+  useRef: <T,>(init: T) => {
+    const index = hookIndex++;
+    if (!hookValues.has(index)) hookValues.set(index, { current: init });
+    return hookValues.get(index);
+  },
   useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
   useMemo: <T,>(fn: () => T) => fn(),
   useEffect: () => {},
@@ -108,7 +115,7 @@ it('失効の通知が連続しても、取り消された提案の遅延応答�
   expect(guard.isCurrent(300, valid)).toBe(true);
 });
 
-function setupCessionController(keepState = false) {
+function setupCessionController(keepState = false, buffer: unknown = null) {
   hookIndex = 0;
   if (!keepState) hookValues.clear();
   const user = {
@@ -131,7 +138,7 @@ function setupCessionController(keepState = false) {
   const ctrl = useCessionController({
     openFactionCessionModal,
     stateRef: { current: { user: user as never, boardWidth: 10, boardHeight: 10 } },
-    buffersRef: { current: null },
+    buffersRef: { current: buffer },
     factionMapRef: { current: new Map([[10, f10 as never], [20, f20 as never]]) },
     user: user as never,
     factions: [f10 as never, f20 as never],
@@ -162,6 +169,45 @@ function setupCessionController(keepState = false) {
   return { ctrl, openFactionCessionModal, closeModal, setSelectedCell, setPinnedFactionId, addToast, forceRefreshMetadata };
 }
 
+function prepareOffer() {
+  const rawCells = new Uint8Array(100 * 8);
+  for (let i = 0; i < 100; i++) rawCells[i * 8] = 1;
+  rawCells[4] = 10;
+  rawCells[12] = 20;
+  rawCells[84] = 10;
+  rawCells[83] = 1;
+  const buffer = { rawCells, boardWidth: 10, boardHeight: 10, geographyRev: 1, ctrl: null };
+  const refresh = () => {
+    analysis = analyzeCession({ ...buffer, ctrl: undefined, faction: 10, direction: 'offer', rev: buffer.geographyRev } as never);
+  };
+  refresh();
+  const render = () => setupCessionController(true, buffer);
+  const { ctrl } = setupCessionController(false, buffer);
+  ctrl.startCessionEdit();
+  ctrl.setCessionTargetFactionId(20);
+  ctrl.syncCessionSelectedKeys(new Set([0]));
+  render().ctrl.openCessionProposeConfirm({ kind: 'propose', direction: 'offer', mode: 'partial',
+    cellCount: 1, coreCount: 0, targetFactionId: 20, annexationMembers: null, spans: [[0, 0, 0]] });
+  return { render, refresh, buffer };
+}
+
+it.each([[99, 30, 1], [0, 30, 0], [1, 30, 0], [10, 30, 0]])(
+  '再解析中は保留し変更マス%dに応じて送信する', async (key, owner, sends) => {
+    const { buffer, render, refresh } = prepareOffer();
+    const spy = vi.spyOn(api, 'proposeCession').mockResolvedValue({ mode: 'partial', cell_count: 1 } as never);
+    try {
+      buffer.geographyRev++;
+      buffer.rawCells[key * 8 + 4] = owner;
+      const pending = render().ctrl;
+      expect(pending.cessionConfirm).toMatchObject({ checking: true });
+      await pending.confirmCessionAction();
+      expect(spy).not.toHaveBeenCalled();
+      refresh();
+      await render().ctrl.confirmCessionAction();
+      expect(spy).toHaveBeenCalledTimes(sends);
+    } finally { spy.mockRestore(); analysis = null; }
+  });
+
 it.each([
   ['accept', false], ['accept', true], ['propose', false], ['propose', true],
 ] as const)('割譲%sの送信後に確認が終了したら別画面を変更しない (失敗=%s)', async (kind, fail) => {
@@ -169,10 +215,8 @@ it.each([
   const owner = { id: 1, faction_id: 10, logout_id: 'sess-1' };
   const base = { owner, direction: 'offer' as const, mode: 'partial' as const, cellCount: 1,
     coreCount: 0, annexationMembers: null };
-  ctrl.setCessionConfirm(kind === 'accept'
-    ? { ...base, kind, proposalId: 5, fromFactionId: 20, toFactionId: 10, confirmationToken: 'ok' }
-    : { ...base, kind, targetFactionId: 20, spans: [] });
-  const h = setupCessionController(true);
+  if (kind === 'accept') ctrl.setCessionConfirm({ ...base, kind, proposalId: 5, fromFactionId: 20, toFactionId: 10, confirmationToken: 'ok' });
+  const h = kind === 'accept' ? setupCessionController(true) : prepareOffer().render();
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
   const spy = vi.spyOn(api, kind === 'accept' ? 'respondCession' : 'proposeCession')

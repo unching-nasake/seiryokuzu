@@ -1082,7 +1082,12 @@ pub async fn get_board_cell(
         return r;
     }
 
-    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid, development) = {
+    let versions = || (
+        state.snapshot_version.load(std::sync::atomic::Ordering::Acquire),
+        state.dev_snapshot_version.load(std::sync::atomic::Ordering::Acquire),
+        state.diplomacy_cache_epoch.load(std::sync::atomic::Ordering::Acquire),
+    );
+    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid, development, local) = {
         let board = state.board.read();
         let season_id = state.current_season_id();
         let map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
@@ -1098,7 +1103,16 @@ pub async fn get_board_cell(
         let cell = board.cells[board.idx(ux, uy)];
         let painter = board.painter_at(ux, uy);
         let dev = board.development_at(ux, uy);
-        (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter, dev)
+        // 同一読取ロックで対象と8近傍を確認。自国中核までの最短距離は必ず1。
+        let adjacent = cell.is_land() && cell.faction_id != 0 && !cell.is_core()
+            && (uy.saturating_sub(1)..=(uy+1).min(board.height-1)).any(|y| {
+                (ux.saturating_sub(1)..=(ux+1).min(board.width-1)).any(|x| {
+                    let c = board.cells[board.idx(x, y)];
+                    c.is_land() && c.faction_id == cell.faction_id && c.is_core()
+                })
+            });
+        (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter, dev,
+            adjacent.then(|| (cell, versions())))
     };
 
     let (painter_user_id, painter_username) = if is_land && faction_id != 0 && painter_uid != 0 {
@@ -1122,47 +1136,14 @@ pub async fn get_board_cell(
     let encirclement_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
     let mut encirclement_pending = false;
     let mut cached_support: Option<crate::db::support::Support> = None;
-    let encirclement_json = if (encirclement_required > 0 || encirclement_discount_pct > 0)
+    let encirclement_json = if local.is_none() && (encirclement_required > 0 || encirclement_discount_pct > 0)
         && is_land
         && faction_id != 0
         && !is_core
     {
-        let fid_i64 = i64::from(faction_id);
-        let enemy_fids = if let Ok(cached) =
-            state.read_diplomacy_cache(season_id, std::time::Duration::from_secs(2))
-        {
-            let extinct_factions =
-                match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
-                    Ok(set) => set,
-                    Err(e) => return api_internal_err("包囲判定用解散待ち勢力の取得失敗", e),
-                };
-            if extinct_factions.contains(&faction_id) {
-                std::collections::HashSet::new()
-            } else {
-                let mut set = std::collections::HashSet::new();
-                for w in &cached.wars {
-                    let fa = w.get("faction_a").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let fb = w.get("faction_b").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let other = if fa == fid_i64 {
-                        fb
-                    } else if fb == fid_i64 {
-                        fa
-                    } else {
-                        0
-                    };
-                    if let Ok(ef) = u16::try_from(other) {
-                        if ef != 0 && !extinct_factions.contains(&ef) {
-                            set.insert(ef);
-                        }
-                    }
-                }
-                set
-            }
-        } else {
-            match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
-                Ok(set) => set,
-                Err(e) => return api_internal_err("包囲判定用戦争情報の取得失敗", e),
-            }
+        let enemy_fids = match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
+            Ok(set) => set,
+            Err(e) => return api_internal_err("包囲判定用戦争情報の取得失敗", e),
         };
         let obviously_not_encircled = if enemy_fids.is_empty() {
             true
@@ -1390,214 +1371,220 @@ pub async fn get_board_cell(
     let mut encirclement_json = encirclement_json;
     let (settlement_upkeep, upkeep_no_own_port, upkeep_enemy_old_core, supply_status, supply_elapsed_ticks, supply_limit_ticks) =
         if is_land && faction_id != 0 && !is_core {
-            let (wars, _protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
+            let enemy_fids = match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
                 Ok(data) => data,
                 Err(e) => return api_internal_err("マス詳細用外交情報の取得失敗", e),
             };
-            let support_opt = if let Some(s) = cached_support.take() {
-                Some(s)
-            } else if !wars.is_empty() {
-                // 戦役に属さない旧形式の戦争だけなら共同参戦支援は成立しない。
-                match sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM diplomacy_wars
-                     WHERE season_id = ?1 AND ?2 IN (faction_a, faction_b) AND war_id IS NOT NULL)",
-                )
-                .bind(season_id)
-                .bind(faction_id)
-                .fetch_one(&state.pool)
-                .await
+            if let Some((cell, version)) = local {
+                let board = state.board.read();
+                if state.current_season_id() != season_id
+                    || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
+                    || versions() != version || ux >= board.width || uy >= board.height
+                    || board.cells[board.idx(ux, uy)] != cell
+                    || board.development_at(ux, uy) != development || board.painter_at(ux, uy) != painter_uid
                 {
-                    Ok(false) => None,
-                    Ok(true) => match crate::db::support::for_faction_and_enemies(
-                        &state.pool, season_id, faction_id,
-                    ).await {
-                        Ok(data) => Some(data),
-                        Err(e) => return api_internal_err("マス詳細用支援情報の取得失敗", e),
-                    },
-                    Err(e) => return api_internal_err("マス詳細用戦役情報の取得失敗", e),
+                    return api_err(StatusCode::CONFLICT, "マスの状態が更新されました。再取得してください");
                 }
+                let old = cell.has_old_core_history() && enemy_fids.contains(&cell.old_core_faction);
+                let cost = crate::board::occupied_cell_upkeep(1, rules_cfg.occupied_base_upkeep, &cost_cfg, false, old);
+                (cost, false, old, "normal", 0, 0)
             } else {
-                None
-            };
-            let enemy_fids: std::collections::HashSet<u16> = wars
-                .iter()
-                .filter_map(|&(a, b)| {
-                    if a == faction_id {
-                        Some(b)
-                    } else if b == faction_id {
-                        Some(a)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let state_bg = Arc::clone(&state);
-            let enc_req = rules_cfg.encirclement_capture_ticks;
-            let sc_req = rules_cfg.supply_cut_abandon_ticks;
-            let rules_bg = rules_cfg;
-            let cost_bg = cost_cfg;
-            let detail_res = tokio::task::spawn_blocking(move || {
-                // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給・港計算はロック外で実行する
-                let (cell_idx, cells_snap, dev_snap, width, height, topo, enc_snap) = {
-                    let board = state_bg.board.read();
-                    let cur_season = state_bg.current_season_id();
-                    let cur_map_gen = state_bg
-                        .map_generation
-                        .load(std::sync::atomic::Ordering::Acquire);
-                    let still_same = cur_season == season_id
-                        && cur_map_gen == map_gen
-                        && ux < board.width
-                        && uy < board.height
-                        && {
-                            let c = board.cells[board.idx(ux, uy)];
-                            c.is_land() == is_land
-                                && c.faction_id == faction_id
-                                && c.is_core() == is_core
-                                && board.painter_at(ux, uy) == painter_uid
-                                && board.development_at(ux, uy) == development
-                        };
-                    if !still_same {
-                        return None;
-                    }
-                    let cell_idx = board.idx(ux, uy);
-                    let topo = board.get_or_build_terrain_topology();
-                    let enc_snap = board.cell_encirclement.clone();
-                    (
-                        cell_idx,
-                        board.cells.clone(),
-                        board.cell_development.clone(),
-                        board.width,
-                        board.height,
-                        topo,
-                        enc_snap,
+                let support_opt = if let Some(s) = cached_support.take() {
+                    Some(s)
+                } else if !enemy_fids.is_empty() {
+                    // 戦役に属さない旧形式の戦争だけなら共同参戦支援は成立しない。
+                    match sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM diplomacy_wars
+                         WHERE season_id = ?1 AND ?2 IN (faction_a, faction_b) AND war_id IS NOT NULL)",
                     )
+                    .bind(season_id)
+                    .bind(faction_id)
+                    .fetch_one(&state.pool)
+                    .await
+                    {
+                        Ok(false) => None,
+                        Ok(true) => match crate::db::support::for_faction_and_enemies(
+                            &state.pool, season_id, faction_id,
+                        ).await {
+                            Ok(data) => Some(data),
+                            Err(e) => return api_internal_err("マス詳細用支援情報の取得失敗", e),
+                        },
+                        Err(e) => return api_internal_err("マス詳細用戦役情報の取得失敗", e),
+                    }
+                } else {
+                    None
                 };
-                // 単一マスの内訳には決算後の上納額を使わない。港の資格は下の補給判定で確認する。
-                let targets = std::collections::HashSet::from([faction_id]);
-                let econ = crate::board::compute_board_economy(
-                    &cells_snap,
-                    &dev_snap,
-                    width,
-                    height,
-                    Some(topo.as_ref()),
-                    &wars,
-                    &[],
-                    &cost_bg,
-                    &rules_bg,
-                    None,
-                    Some(&targets),
-                    crate::board::UpkeepDetails::Cell(cell_idx),
-                );
-                let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
-                let status = crate::board::inspect_cell_supply_status_on_snapshot(
-                    &cells_snap,
-                    width,
-                    height,
-                    &enc_snap,
-                    topo.as_ref(),
-                    ux,
-                    uy,
-                    faction_id,
-                    &enemy_fids,
-                    enc_req,
-                    sc_req,
-                    |topo_ref| {
-                        // 非中核・非接続・沿岸マスで実際に海上補給確認が必要なときだけ港海域を取得する
-                        let port_factions = crate::board::collect_sea_supply_factions(
-                            faction_id,
-                            &enemy_fids,
-                            support_opt.as_ref(),
-                        );
+                let wars = enemy_fids.iter().map(|&enemy| crate::board::war_pair_u16(faction_id, enemy)).collect();
+                let state_bg = Arc::clone(&state);
+                let enc_req = rules_cfg.encirclement_capture_ticks;
+                let sc_req = rules_cfg.supply_cut_abandon_ticks;
+                let rules_bg = rules_cfg;
+                let cost_bg = cost_cfg;
+                let detail_res = tokio::task::spawn_blocking(move || {
+                    // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給・港計算はロック外で実行する
+                    let (cell_idx, cells_snap, dev_snap, width, height, topo, enc_snap) = {
                         let board = state_bg.board.read();
-                        state_bg.get_or_build_factions_port_seas(
-                            &board,
-                            season_id,
-                            map_gen,
-                            topo_ref,
-                            &port_factions,
+                        let cur_season = state_bg.current_season_id();
+                        let cur_map_gen = state_bg
+                            .map_generation
+                            .load(std::sync::atomic::Ordering::Acquire);
+                        let still_same = cur_season == season_id
+                            && cur_map_gen == map_gen
+                            && ux < board.width
+                            && uy < board.height
+                            && {
+                                let c = board.cells[board.idx(ux, uy)];
+                                c.is_land() == is_land
+                                    && c.faction_id == faction_id
+                                    && c.is_core() == is_core
+                                    && board.painter_at(ux, uy) == painter_uid
+                                    && board.development_at(ux, uy) == development
+                            };
+                        if !still_same {
+                            return None;
+                        }
+                        let cell_idx = board.idx(ux, uy);
+                        #[cfg(test)]
+                        state.detail_snapshots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let topo = board.get_or_build_terrain_topology();
+                        let enc_snap = board.cell_encirclement.clone();
+                        (
+                            cell_idx,
+                            board.cells.clone(),
+                            board.cell_development.clone(),
+                            board.width,
+                            board.height,
+                            topo,
+                            enc_snap,
                         )
-                    },
-                    support_opt.as_ref(),
-                );
-                let (st_str, st_elapsed, st_limit, synced_enc_json) = match status {
-                    crate::board::CellSupplyStatus::Normal => {
-                        ("normal", 0u8, 0u8, Some(serde_json::Value::Null))
-                    }
-                    crate::board::CellSupplyStatus::SupplyCut {
-                        elapsed_ticks,
-                        limit_ticks,
-                    } => (
-                        "supply_cut",
-                        elapsed_ticks,
-                        limit_ticks,
-                        Some(serde_json::Value::Null),
-                    ),
-                    crate::board::CellSupplyStatus::Encircled {
-                        elapsed_ticks,
-                        limit_ticks,
-                        capturing_faction_id,
-                    } => {
-                        let enc_json = if enc_req == 0
-                            && cost_bg.encirclement_attack_discount_pct == 0
-                        {
-                            serde_json::Value::Null
-                        } else {
-                            serde_json::json!({
-                                "is_encircled": true,
-                                "ticks": if limit_ticks == 0 { 0 } else { elapsed_ticks },
-                                "required_ticks": limit_ticks,
-                                "capturing_faction_id": capturing_faction_id,
-                                "has_sea_supply": false,
-                            })
-                        };
-                        ("encircled", elapsed_ticks, limit_ticks, Some(enc_json))
-                    }
-                };
-                Some((
-                    upkeep_detail.upkeep,
-                    upkeep_detail.no_own_port,
-                    upkeep_detail.enemy_old_core,
-                    st_str,
-                    st_elapsed,
-                    st_limit,
-                    synced_enc_json,
-                ))
-            })
-            .await;
-            match detail_res {
-                Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
-                    if let Some(next_enc) = synced_enc {
-                        // 供給状態と同じスナップショットから包囲表示を同期し、旧「完全包囲」と新「補給切れ」の混在を防ぐ
-                        // （診断枠待ち encirclement_pending 時は未確定表示のまま維持する）
-                        if !encirclement_pending
-                            && !(st_str == "normal"
-                                && encirclement_json
-                                    .get("has_sea_supply")
-                                    .and_then(|v| v.as_bool())
-                                    == Some(true))
-                        {
-                            let prev_cluster_size = encirclement_json
-                                .get("cluster_size")
-                                .and_then(|v| v.as_u64());
-                            encirclement_json = next_enc;
-                            if st_str == "encircled" {
-                                if let (Some(obj), Some(cs)) =
-                                    (encirclement_json.as_object_mut(), prev_cluster_size)
-                                {
-                                    obj.insert("cluster_size".into(), serde_json::json!(cs));
+                    };
+                    // 単一マスの内訳には決算後の上納額を使わない。港の資格は下の補給判定で確認する。
+                    let targets = std::collections::HashSet::from([faction_id]);
+                    let econ = crate::board::compute_board_economy(
+                        &cells_snap,
+                        &dev_snap,
+                        width,
+                        height,
+                        Some(topo.as_ref()),
+                        &wars,
+                        &[],
+                        &cost_bg,
+                        &rules_bg,
+                        None,
+                        Some(&targets),
+                        crate::board::UpkeepDetails::Cell(cell_idx),
+                    );
+                    let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
+                    let status = crate::board::inspect_cell_supply_status_on_snapshot(
+                        &cells_snap,
+                        width,
+                        height,
+                        &enc_snap,
+                        topo.as_ref(),
+                        ux,
+                        uy,
+                        faction_id,
+                        &enemy_fids,
+                        enc_req,
+                        sc_req,
+                        |topo_ref| {
+                            // 非中核・非接続・沿岸マスで実際に海上補給確認が必要なときだけ港海域を取得する
+                            let port_factions = crate::board::collect_sea_supply_factions(
+                                faction_id,
+                                &enemy_fids,
+                                support_opt.as_ref(),
+                            );
+                            let board = state_bg.board.read();
+                            state_bg.get_or_build_factions_port_seas(
+                                &board,
+                                season_id,
+                                map_gen,
+                                topo_ref,
+                                &port_factions,
+                            )
+                        },
+                        support_opt.as_ref(),
+                    );
+                    let (st_str, st_elapsed, st_limit, synced_enc_json) = match status {
+                        crate::board::CellSupplyStatus::Normal => {
+                            ("normal", 0u8, 0u8, Some(serde_json::Value::Null))
+                        }
+                        crate::board::CellSupplyStatus::SupplyCut {
+                            elapsed_ticks,
+                            limit_ticks,
+                        } => (
+                            "supply_cut",
+                            elapsed_ticks,
+                            limit_ticks,
+                            Some(serde_json::Value::Null),
+                        ),
+                        crate::board::CellSupplyStatus::Encircled {
+                            elapsed_ticks,
+                            limit_ticks,
+                            capturing_faction_id,
+                        } => {
+                            let enc_json = if enc_req == 0
+                                && cost_bg.encirclement_attack_discount_pct == 0
+                            {
+                                serde_json::Value::Null
+                            } else {
+                                serde_json::json!({
+                                    "is_encircled": true,
+                                    "ticks": if limit_ticks == 0 { 0 } else { elapsed_ticks },
+                                    "required_ticks": limit_ticks,
+                                    "capturing_faction_id": capturing_faction_id,
+                                    "has_sea_supply": false,
+                                })
+                            };
+                            ("encircled", elapsed_ticks, limit_ticks, Some(enc_json))
+                        }
+                    };
+                    Some((
+                        upkeep_detail.upkeep,
+                        upkeep_detail.no_own_port,
+                        upkeep_detail.enemy_old_core,
+                        st_str,
+                        st_elapsed,
+                        st_limit,
+                        synced_enc_json,
+                    ))
+                })
+                .await;
+                match detail_res {
+                    Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
+                        if let Some(next_enc) = synced_enc {
+                            // 供給状態と同じスナップショットから包囲表示を同期し、旧「完全包囲」と新「補給切れ」の混在を防ぐ
+                            // （診断枠待ち encirclement_pending 時は未確定表示のまま維持する）
+                            if !encirclement_pending
+                                && !(st_str == "normal"
+                                    && encirclement_json
+                                        .get("has_sea_supply")
+                                        .and_then(|v| v.as_bool())
+                                        == Some(true))
+                            {
+                                let prev_cluster_size = encirclement_json
+                                    .get("cluster_size")
+                                    .and_then(|v| v.as_u64());
+                                encirclement_json = next_enc;
+                                if st_str == "encircled" {
+                                    if let (Some(obj), Some(cs)) =
+                                        (encirclement_json.as_object_mut(), prev_cluster_size)
+                                    {
+                                        obj.insert("cluster_size".into(), serde_json::json!(cs));
+                                    }
                                 }
                             }
                         }
+                        (u, no_port, old_core, st_str, st_el, st_lim)
                     }
-                    (u, no_port, old_core, st_str, st_el, st_lim)
+                    Ok(None) => {
+                        return api_err(
+                            StatusCode::CONFLICT,
+                            "マスの状態が更新されました。再取得してください",
+                        );
+                    }
+                    Err(e) => return api_internal_err("マス詳細の集計失敗", e),
                 }
-                Ok(None) => {
-                    return api_err(
-                        StatusCode::CONFLICT,
-                        "マスの状態が更新されました。再取得してください",
-                    );
-                }
-                Err(e) => return api_internal_err("マス詳細の集計失敗", e),
             }
         } else {
             (0, false, false, "normal", 0, 0)

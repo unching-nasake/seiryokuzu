@@ -1025,6 +1025,7 @@ export function GameModalsHost({
           return (
             <CessionConfirmModal
               kind="propose"
+              checking={cessionConfirm.checking}
               direction={cessionConfirm.direction}
               mode={cessionConfirm.mode}
               fromFactionName={isRequest ? targetName : myFaction.name}

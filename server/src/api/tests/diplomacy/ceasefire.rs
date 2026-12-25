@@ -20,6 +20,47 @@ async fn stale_campaign_and_ceasefire_actor_is_rejected_before_mutation() {
 }
 
 #[tokio::test]
+async fn expired_cession_approval_preserves_proposal_and_war() {
+    use crate::db::ceasefire_terms::{serialize_terms, terms_version_token, CeasefireTerm};
+    let (state, addr) = two_leaders().await;
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for cell in &mut board.cells[..100_000] {
+        cell.faction_id = 2;
+        cell.layers = 1;
+    }
+    board.cells[0].set_core(true);
+    board.cells[100_000].faction_id = 1;
+    board.cells[100_000].layers = 1;
+    board.cells[100_000].set_core(true);
+    board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    *state.board.write() = board;
+    let terms = serialize_terms(&[CeasefireTerm::Cession {
+        from_faction_id: 1, to_faction_id: 2, cell_count: 100_000, core_count: 0,
+        spans: (0..100).map(|y| [y, 0, 999]).collect(), bbox: Some([0, 0, 999, 99]),
+    }]).unwrap();
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO ceasefire_proposals(season_id,from_faction_id,to_faction_id,proposed_by,created_at,expires_tick,effective_tick,terms_json)
+         VALUES(1,1,2,1,'2026',10,20,?) RETURNING id",
+    ).bind(&terms).fetch_one(&state.pool).await.unwrap();
+    let resp = respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
+        Path(id), Json(CeasefireRespondPayload {
+            accept: true, expected_proposal_id: Some(id),
+            expected_terms_version: Some(terms_version_token(&terms)), terms_display_version: Some(2),
+        })).await;
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
+    assert!(std::str::from_utf8(&body).unwrap().contains("割譲対象の領土が残っていません"));
+    let saved: (String, i64, i64) = sqlx::query_as(
+        "SELECT terms_json,(SELECT COUNT(*) FROM diplomacy_wars),(SELECT COUNT(*) FROM ceasefire_schedules)
+         FROM ceasefire_proposals WHERE id=?",
+    ).bind(id).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(saved, (terms, 1, 0));
+}
+
+#[tokio::test]
 async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     let (state, addr) = two_leaders().await;
     sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")

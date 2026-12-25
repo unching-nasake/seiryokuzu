@@ -516,6 +516,22 @@ async fn full_timelapse_frame_rejects_invalid_gzip_length_and_stale_content() {
     let hash = crate::state::compute_timelapse_content_hash(4, 2, &raw);
     let gzip = |bytes: &[u8]| crate::timelapse::compress_gzip_fast(bytes).unwrap();
     let valid = gzip(&raw);
+    for stored in [Some(&hash), None] {
+        sqlx::query("INSERT OR REPLACE INTO timelapse_frames
+            (id, season_id, tick_number, board_width, board_height, snapshot_gz, content_hash, created_at)
+            VALUES (1,1,0,4,2,?,?,'now')").bind(&valid).bind(stored).execute(&state.pool).await.unwrap();
+        let reads = || crate::api::timelapse_api::FULL_READS.get();
+        let before = reads();
+        let get = |v| get_timelapse_frame(axum::extract::Query(TimelapseQuery { season_id: Some(1), v }),
+            ConnectInfo(addr), State(state.clone()), HeaderMap::new(), Path(1));
+        let held = state.timelapse_full_frame_sem.acquire_many(8).await.unwrap();
+        assert_eq!(get(Some("stale".into())).await.status(), StatusCode::CONFLICT);
+        assert_eq!(get(None).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reads(), before);
+        drop(held);
+        assert_eq!(get(None).await.status(), StatusCode::OK);
+        assert_eq!(reads(), before + 1);
+    }
     for (data, expected) in [
         (valid.clone(), StatusCode::OK),
         (gzip(&[1; 64]), StatusCode::CONFLICT),
@@ -749,6 +765,25 @@ async fn get_timelapse_frame_reconstructs_delta_chain_into_full_gzip_snapshot() 
                 ConnectInfo(addr), State(state), HeaderMap::new(), Path(id)).await
         })
     };
+    let seven = state.timelapse_frame_sem.acquire_many(7).await.unwrap();
+    let preparing = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Notify::new());
+    *state.prepare_gate.lock() = Some((preparing.clone(), release.clone()));
+    let first = get(ids_and_enc[1].0);
+    preparing.acquire().await.unwrap().forget();
+    let second = get(ids_and_enc[1].0);
+    preparing.acquire().await.unwrap().forget();
+    assert!(state.delta_flights.lock().is_empty());
+    assert_eq!(get(ids_and_enc[2].0).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(state.delta_chain_reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+    release.notify_one();
+    joined.acquire_many(2).await.unwrap().forget();
+    assert_eq!(state.delta_flights.lock().len(), 1);
+    assert!(state.delta_preparing.lock().is_empty());
+    resume.notify_one();
+    for task in [first, second] { assert_eq!(task.await.unwrap().status(), StatusCode::OK); }
+    *state.prepare_gate.lock() = None;
+    drop(seven);
     let requests: Vec<_> = (0..8).map(|_| get(ids_and_enc[1].0)).collect();
     tokio::time::timeout(std::time::Duration::from_secs(10), joined.acquire_many(8))
         .await.unwrap().unwrap().forget();

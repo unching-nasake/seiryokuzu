@@ -38,7 +38,7 @@ function setBoardCell(
   raw[off + 7] = (oldFid >> 8) & 0xff;
 }
 
-async function setupLogicWorker(boardSize: number, raw: Uint8Array) {
+async function setupLogicWorker(boardSize: number, raw: Uint8Array, height = boardSize) {
   vi.resetModules();
   const mockSelf: MockSelf = {
     postMessage: vi.fn(),
@@ -52,7 +52,7 @@ async function setupLogicWorker(boardSize: number, raw: Uint8Array) {
   mockSelf.onmessage!({
     data: {
       type: 'init',
-      boardWidth: boardSize, boardHeight: boardSize,
+      boardWidth: boardSize, boardHeight: height,
       rawCellsBuffer: raw.buffer,
       skipInitialLabels: true,
       labelGen: 1,
@@ -166,6 +166,18 @@ describe('logic.worker inspectCell', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('100交戦ペアの自国中核ホバー100回で外交表を列挙しない', async () => {
+    const raw = new Uint8Array(1000 * 500 * CELL_BYTES);
+    setBoardCell(raw, 1000, 1, 1, { factionId: 1, layers: 1, isCore: true });
+    const { mockSelf, inspect } = await setupLogicWorker(1000, raw, 500);
+    let enumerations = 0;
+    const support = new Proxy(Object.fromEntries(Array.from({ length: 100 }, (_, i) =>
+      [`1:${i + 2}`, [102]])), { ownKeys(target) { enumerations++; return Reflect.ownKeys(target); } });
+    mockSelf.onmessage!({ data: { type: 'setSeaSupplySupport', support } } as MessageEvent);
+    for (let i = 0; i < 100; i++) expect(inspect({ x: 1, y: 1 }).canExecute).toBe(true);
+    expect(enumerations).toBe(0);
   });
 
   it('共同参戦の変更・隣接敵・発進港の中核変更で孤立判定を更新する', async () => {
