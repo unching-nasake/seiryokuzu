@@ -260,11 +260,11 @@ function StandaloneTimelapseApp({
   );
   const currentProtectoratesRef = useRef(currentProtectorates);
   currentProtectoratesRef.current = currentProtectorates;
-  const { frameEvents, cumulativeEvents } = useMemo(
+  const { frameEvents } = useMemo(
     () =>
       displayedIndex === null
         ? { frameEvents: [], cumulativeEvents: [] }
-        : resolveTimelapseFrameEvents(meta.events, meta.frames, displayedIndex),
+        : resolveTimelapseFrameEvents(meta.events, meta.frames, displayedIndex, { includeCumulative: false }),
     [meta.events, meta.frames, displayedIndex]
   );
   const eventMarkers = useMemo(
@@ -952,7 +952,8 @@ function StandaloneTimelapseApp({
           prevAlliances={prevRankingAlliances}
           hasAllianceData={hasAllianceData}
           frameEvents={frameEvents}
-          cumulativeEvents={cumulativeEvents}
+          cumulativeEvents={meta.events}
+          lastEventId={displayedIndex === null ? 0 : meta.frames[displayedIndex]?.last_event_id ?? 0}
           eventFrameIdMap={eventFrameIdMap}
           onSeekToEvent={(eventId) => {
             const targetIdx = findFrameIndexForEvent(meta.frames, eventId);

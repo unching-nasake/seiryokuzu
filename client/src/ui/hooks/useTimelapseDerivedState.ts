@@ -107,9 +107,9 @@ export function useTimelapseDerivedState({
       })),
     [currentTimelapseDiplomacySnapshot]
   );
-  const { frameEvents: timelapseFrameEvents, cumulativeEvents: timelapseCumulativeEvents } =
+  const { frameEvents: timelapseFrameEvents } =
     useMemo(
-      () => resolveTimelapseFrameEvents(timelapseEvents, timelapseFrames, timelapseDisplayedIndex),
+      () => resolveTimelapseFrameEvents(timelapseEvents, timelapseFrames, timelapseDisplayedIndex, { includeCumulative: false }),
       [timelapseEvents, timelapseFrames, timelapseDisplayedIndex]
     );
   const timelapseEventMarkers = useMemo(
@@ -147,7 +147,6 @@ export function useTimelapseDerivedState({
     currentTimelapseWars,
     currentTimelapseProtectorates,
     timelapseFrameEvents,
-    timelapseCumulativeEvents,
     timelapseEventMarkers,
     timelapseEventFrameIdMap,
     toggleTimelapseWarLines,

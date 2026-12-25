@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'preact/hooks';
+import { memo } from 'preact/compat';
+import { upperBoundEventId } from '../shared/timelapse/events';
+import { useMemo, useState, useRef } from 'preact/hooks';
 import {
   PALETTE_HEX,
   TimelapseAllianceSnapshotEntry,
@@ -18,6 +20,32 @@ import {
 } from '../shared/timelapse';
 
 const DEFAULT_VISIBLE_LIMIT = 10;
+const PAGE_SIZE = 40;
+
+const EventRow = memo(function EventRow({ ev, factionMap, eventFrameId, isCurrent, seek }: {
+  ev: TimelapseEvent;
+  factionMap: ReadonlyMap<number, TimelapseFactionMeta>;
+  eventFrameId: number;
+  isCurrent: boolean;
+  seek: { current: ((id: number) => void) | undefined };
+}) {
+  const formatted = useMemo(() => formatTimelapseEventSummary(ev, factionMap, eventFrameId),
+    [ev, factionMap, eventFrameId]);
+  return (
+    <li key={ev.id} class={`tl-event-item ${isCurrent ? 'is-current' : ''}`}>
+      <button
+        type="button"
+        class="tl-event-btn"
+        title="クリックしてこの出来事のフレームへ移動"
+        onClick={() => seek.current?.(ev.id)}
+      >
+        <span class={`tl-event-badge tone-${formatted.tone}`}>{formatted.badge}</span>
+        <span class="tl-event-tick">T#{ev.tick_number}</span>
+        <span class="tl-event-text">{formatted.text}</span>
+      </button>
+    </li>
+  );
+});
 
 type LeaderboardTab = 'ranking' | 'diplomacy' | 'events';
 type EventFilter = 'all' | 'war' | 'other';
@@ -35,6 +63,7 @@ export interface TimelapseLeaderboardProps {
   hasAllianceData?: boolean;
   frameEvents?: readonly TimelapseEvent[];
   cumulativeEvents?: readonly TimelapseEvent[];
+  lastEventId?: number;
   eventFrameIdMap?: ReadonlyMap<number, number>;
   onSeekToEvent?: (eventId: number) => void;
 }
@@ -53,6 +82,7 @@ export function TimelapseLeaderboard({
   hasAllianceData = false,
   frameEvents = [],
   cumulativeEvents = [],
+  lastEventId,
   eventFrameIdMap,
   onSeekToEvent,
 }: TimelapseLeaderboardProps) {
@@ -127,9 +157,15 @@ export function TimelapseLeaderboard({
 
   const frameEventIdSet = useMemo(() => new Set(frameEvents.map((e) => e.id)), [frameEvents]);
 
+  const [page, setPage] = useState(0);
+  const seek = useRef(onSeekToEvent);
+  seek.current = onSeekToEvent;
+  const open = effectiveTab === 'events' && !!visible;
   const filteredEvents = useMemo(() => {
+    if (!open) return [];
     const list: TimelapseEvent[] = [];
-    for (let i = cumulativeEvents.length - 1; i >= 0; i--) {
+    const end = lastEventId === undefined ? cumulativeEvents.length : upperBoundEventId(cumulativeEvents, lastEventId);
+    for (let i = end - 1; i >= 0; i--) {
       const ev = cumulativeEvents[i];
       if (eventFilter === 'war') {
         if (ev.kind !== 'war_declared' && ev.kind !== 'war_joined' && ev.kind !== 'war_pair_started' && ev.kind !== 'war_ended') {
@@ -143,7 +179,9 @@ export function TimelapseLeaderboard({
       list.push(ev);
     }
     return list;
-  }, [cumulativeEvents, eventFilter]);
+  }, [open, cumulativeEvents, lastEventId, eventFilter]);
+  const pages = Math.ceil(filteredEvents.length / PAGE_SIZE);
+  const currentPage = Math.max(0, Math.min(page, pages - 1));
 
   if (!visible) return null;
   const { current, tickNumber, frameId } = visible;
@@ -547,35 +585,30 @@ export function TimelapseLeaderboard({
                 key={key}
                 type="button"
                 class={`tl-events-filter-btn ${eventFilter === key ? 'is-active' : ''}`}
-                onClick={() => setEventFilter(key)}
+                onClick={() => { setPage(0); setEventFilter(key); }}
               >
                 {label}
               </button>
             ))}
           </div>
+          {pages > 1 && (
+            <div class="tl-events-filter">
+              <button type="button" class="tl-events-filter-btn" disabled={!currentPage}
+                onClick={() => setPage(currentPage - 1)}>新しい出来事</button>
+              <span>{currentPage + 1} / {pages}</span>
+              <button type="button" class="tl-events-filter-btn" disabled={currentPage + 1 >= pages}
+                onClick={() => setPage(currentPage + 1)}>古い出来事</button>
+            </div>
+          )}
           {filteredEvents.length === 0 ? (
             <div class="tl-lb-empty">この時点までの出来事はありません</div>
           ) : (
             <ul class="tl-events-list">
-              {filteredEvents.map((ev) => {
-                const eventFrameId = eventFrameIdMap?.get(ev.id) ?? frameId;
-                const formatted = formatTimelapseEventSummary(ev, factionMap, eventFrameId);
-                const isCurrent = frameEventIdSet.has(ev.id);
-                return (
-                  <li key={ev.id} class={`tl-event-item ${isCurrent ? 'is-current' : ''}`}>
-                    <button
-                      type="button"
-                      class="tl-event-btn"
-                      title="クリックしてこの出来事のフレームへ移動"
-                      onClick={() => onSeekToEvent?.(ev.id)}
-                    >
-                      <span class={`tl-event-badge tone-${formatted.tone}`}>{formatted.badge}</span>
-                      <span class="tl-event-tick">T#{ev.tick_number}</span>
-                      <span class="tl-event-text">{formatted.text}</span>
-                    </button>
-                  </li>
-                );
-              })}
+              {filteredEvents.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map(ev => (
+                <EventRow key={ev.id} ev={ev} factionMap={factionMap}
+                  eventFrameId={eventFrameIdMap?.get(ev.id) ?? frameId}
+                  isCurrent={frameEventIdSet.has(ev.id)} seek={seek} />
+              ))}
             </ul>
           )}
         </div>

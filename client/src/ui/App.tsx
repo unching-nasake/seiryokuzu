@@ -557,7 +557,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     currentTimelapseWars,
     currentTimelapseProtectorates,
     timelapseFrameEvents,
-    timelapseCumulativeEvents,
     timelapseEventMarkers,
     timelapseEventFrameIdMap,
     toggleTimelapseWarLines,
@@ -2299,7 +2298,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           prevAlliances={prevTimelapseRankingAlliances}
           hasAllianceData={hasTimelapseAllianceData}
           frameEvents={timelapseFrameEvents}
-          cumulativeEvents={timelapseCumulativeEvents}
+          cumulativeEvents={timelapseEvents}
+          lastEventId={timelapseDisplayedIndex === null ? 0 : timelapseFrames[timelapseDisplayedIndex]?.last_event_id ?? 0}
           eventFrameIdMap={timelapseEventFrameIdMap}
           onSeekToEvent={handleSeekToTimelapseEvent}
           onClose={() => handleToggleTimelapseLeaderboard(false)}

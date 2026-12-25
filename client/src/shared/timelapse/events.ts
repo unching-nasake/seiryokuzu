@@ -150,7 +150,7 @@ const cumulativeEventsCache = new WeakMap<
 >();
 
 /** events (id 昇順) のうち id <= maxId を満たす要素数（upper bound）を二分探索で返す */
-function upperBoundEventId(events: readonly TimelapseEvent[], maxId: number): number {
+export function upperBoundEventId(events: readonly TimelapseEvent[], maxId: number): number {
   let lo = 0;
   let hi = events.length;
   while (lo < hi) {
