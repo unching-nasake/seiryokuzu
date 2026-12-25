@@ -1096,6 +1096,75 @@ where
     )
 }
 
+/// 盤面の経過記録。読取のみ Deref で公開し、更新時は所有者索引も同時に更新する。
+/// Tick 等の一時盤面では索引を利用しない限り構築しない。
+#[derive(Default, Debug)]
+pub struct EncirclementRecords {
+    records: HashMap<usize, CellEncirclement>,
+    owners: std::sync::OnceLock<HashMap<u16, HashSet<usize>>>,
+}
+
+impl std::ops::Deref for EncirclementRecords {
+    type Target = HashMap<usize, CellEncirclement>;
+    fn deref(&self) -> &Self::Target { &self.records }
+}
+
+impl From<HashMap<usize, CellEncirclement>> for EncirclementRecords {
+    fn from(records: HashMap<usize, CellEncirclement>) -> Self {
+        Self { records, owners: Default::default() }
+    }
+}
+
+impl EncirclementRecords {
+    pub(crate) fn into_map(self) -> HashMap<usize, CellEncirclement> { self.records }
+
+    pub(crate) fn by_owner(&self) -> &HashMap<u16, HashSet<usize>> {
+        self.owners.get_or_init(|| {
+            let mut owners = HashMap::<u16, HashSet<usize>>::new();
+            for (&i, e) in &self.records {
+                owners.entry(e.owner_faction_id).or_default().insert(i);
+            }
+            owners
+        })
+    }
+
+    pub fn remove(&mut self, i: &usize) -> Option<CellEncirclement> {
+        let old = self.records.remove(i)?;
+        if let Some(owners) = self.owners.get_mut() {
+            if let Some(keys) = owners.get_mut(&old.owner_faction_id) {
+                keys.remove(i);
+                if keys.is_empty() { owners.remove(&old.owner_faction_id); }
+            }
+        }
+        Some(old)
+    }
+
+    pub fn insert(&mut self, i: usize, entry: CellEncirclement) -> Option<CellEncirclement> {
+        let old = self.remove(&i);
+        self.records.insert(i, entry);
+        if let Some(owners) = self.owners.get_mut() {
+            owners.entry(entry.owner_faction_id).or_default().insert(i);
+        }
+        old
+    }
+
+    pub fn clear(&mut self) {
+        self.owners.take();
+        self.records.clear();
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&usize, &mut CellEncirclement) -> bool) {
+        self.owners.take();
+        self.records.retain(keep);
+    }
+
+    #[cfg(test)]
+    pub fn get_mut(&mut self, i: &usize) -> Option<&mut CellEncirclement> {
+        self.owners.take();
+        self.records.get_mut(i)
+    }
+}
+
 /// 変更セルの8近傍に現在包囲経過を持つセルがある場合、その所有者勢力ID一覧を返す。
 /// 包囲中の領土と無関係な通常操作では近傍8マスのハッシュ参照だけで即座に空配列を返す。
 pub fn collect_adjacent_encircled_owners(
@@ -1108,12 +1177,7 @@ pub fn collect_adjacent_encircled_owners(
     let width = board.width;
     let height = board.height;
     let mut owners: Vec<u16> = Vec::new();
-    let mut enc_owners: HashSet<u16> = HashSet::new();
-    for enc in board.cell_encirclement.values() {
-        if enc.owner_faction_id != 0 {
-            enc_owners.insert(enc.owner_faction_id);
-        }
-    }
+    let enc_owners = board.cell_encirclement.by_owner();
     for &(cx_u16, cy_u16, next_cell) in changed_cells {
         let cx = cx_u16 as usize;
         let cy = cy_u16 as usize;
@@ -1125,7 +1189,7 @@ pub fn collect_adjacent_encircled_owners(
         // 内陸経由で中核→港の陸上接続が復旧した場合も遠隔の孤立成分を再評価するため、
         // 変更セル自身の旧・新所有勢力が経過Tick記録を持つ場合は対象に含める
         for fid in [prev_fid, next_cell.faction_id] {
-            if fid != 0 && enc_owners.contains(&fid) && !owners.contains(&fid) {
+            if fid != 0 && enc_owners.contains_key(&fid) && !owners.contains(&fid) {
                 owners.push(fid);
             }
         }
@@ -1706,7 +1770,7 @@ pub(crate) fn plan_supply_sync(
     }
 
     if diplomacy_changed {
-        for (&idx, enc) in &board.cell_encirclement {
+        for (&idx, enc) in board.cell_encirclement.iter() {
             if seen_seeds.insert(idx) {
                 seeds.push((idx, enc.owner_faction_id));
             }
@@ -1724,9 +1788,12 @@ pub(crate) fn plan_supply_sync(
                 sea_refresh_factions.insert(beneficiary);
             }
         }
-        for (&eidx, enc) in &board.cell_encirclement {
-            if sea_refresh_factions.contains(&enc.owner_faction_id) && seen_seeds.insert(eidx) {
-                seeds.push((eidx, enc.owner_faction_id));
+        let owners = board.cell_encirclement.by_owner();
+        for fid in sea_refresh_factions {
+            if let Some(indices) = owners.get(&fid) {
+                for &idx in indices {
+                    if seen_seeds.insert(idx) { seeds.push((idx, fid)); }
+                }
             }
         }
     }

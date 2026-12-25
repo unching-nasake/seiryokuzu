@@ -430,7 +430,7 @@ impl AppState {
                     tmp_board.cells,
                     tmp_board.cell_painters,
                     tmp_board.cell_development,
-                    tmp_board.cell_encirclement,
+                    tmp_board.cell_encirclement.into_map(),
                     report,
                     updated_topo,
                     wars_for_tick,
@@ -865,6 +865,8 @@ impl AppState {
                 resume.notified().await;
             }
         }
+        let indexed: crate::board::EncirclementRecords = tick_encirclement.into();
+        indexed.by_owner();
         let PreparedTickPayloads {
             final_cells,
             final_painters,
@@ -922,7 +924,7 @@ impl AppState {
                     .filter(|u| u.painted > 0 || u.reinforced > 0 || u.recolored > 0)
                     .filter_map(|u| u32::try_from(u.uid).ok()),
             );
-            board.cell_encirclement = tick_encirclement;
+            board.cell_encirclement = indexed;
             if report.encirclement_changed || !cleared_enc_ids.is_empty() {
                 board.clear_encirclement_cleared_cells();
             }

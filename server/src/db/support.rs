@@ -97,6 +97,24 @@ pub async fn load(
     load_in_tx(&mut conn, season, excluded).await
 }
 
+/// 港を利用し得る直接の同盟国・宗主国・保護国を広めに抽出する。
+/// 実際の資格は同一書込TX内で戦争ごとの加盟記録から判定する。
+pub(crate) async fn potential_port_users(
+    conn: &mut sqlx::SqliteConnection,
+    season: i64,
+    ids: &[u16],
+) -> Result<Vec<u16>, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH changed(id) AS (SELECT value FROM json_each(?2))
+         SELECT faction_id FROM alliance_members WHERE season_id=?1 AND alliance_id IN
+            (SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id IN changed)
+         UNION SELECT suzerain_faction_id FROM protectorates
+            WHERE season_id=?1 AND protectorate_faction_id IN changed
+         UNION SELECT protectorate_faction_id FROM protectorates
+            WHERE season_id=?1 AND suzerain_faction_id IN changed",
+    ).bind(season).bind(serde_json::json!(ids).to_string()).fetch_all(conn).await
+}
+
 pub async fn load_in_tx(
     conn: &mut sqlx::SqliteConnection,
     season: i64,
@@ -104,12 +122,23 @@ pub async fn load_in_tx(
 ) -> Result<Support, sqlx::Error> {
     #[cfg(test)]
     let _ = SUPPORT_READS.try_with(|count| count.set(count.get() + 1));
-    let members = sqlx::query_as::<_, (u16, i64)>(
+    load_scoped_in_tx(conn, season, excluded, None).await
+}
+
+pub(crate) async fn load_scoped_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    season: i64,
+    excluded: &HashSet<u16>,
+    owners: Option<&[u16]>,
+) -> Result<Support, sqlx::Error> {
+    // 双方向の支援（包囲側の同盟判定を含む）が必要なので、対象戦争の両陣営を保持する。
+    let scope = owners.map(|ids| serde_json::json!(ids).to_string());
+    let members = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (u16, i64)>(
         "SELECT faction_id,alliance_id FROM alliance_members WHERE season_id=?",
     )
     .bind(season)
     .fetch_all(&mut *conn)
-    .await?;
+    .await? };
     let mut by_owner_enemy: HashMap<(u16, u16), HashSet<u16>> = HashMap::new();
     let mut alliance_groups: HashMap<(i64, i64, u16), Vec<u16>> = HashMap::new();
     for &(id, a) in &members {
@@ -117,15 +146,19 @@ pub async fn load_in_tx(
             alliance_groups.entry((a, 0, 0)).or_default().push(id);
         }
     }
-    if members.len() > 1 {
+    if owners.is_some() || members.len() > 1 {
         // 交戦ペアから両当事国の加盟記録を引く順番に固定する。
         let rows = sqlx::query_as::<_, (i64, i64, u16, u16)>(
             "SELECT m.alliance_id,p.war_id,p.fid,
             CASE WHEN w.faction_a=p.fid THEN w.faction_b ELSE w.faction_a END enemy
             FROM diplomacy_wars w CROSS JOIN war_members p ON p.war_id=w.war_id AND p.fid IN(w.faction_a,w.faction_b)
-            JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1",
+            JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1
+              AND (?2 IS NULL OR w.war_id IN (
+                SELECT war_id FROM diplomacy_wars WHERE season_id=?1 AND
+                (faction_a IN (SELECT value FROM json_each(?2)) OR faction_b IN (SELECT value FROM json_each(?2)))))",
         )
         .bind(season)
+        .bind(&scope)
         .fetch_all(&mut *conn)
         .await?;
         for (a, war, id, enemy) in rows {
@@ -145,13 +178,13 @@ pub async fn load_in_tx(
     }
 
     // 保護国⇔宗主国の空き地支援および共同参戦支援を統合
-    let prot_rows = sqlx::query_as::<_, (i64, u16, u16)>(
+    let prot_rows = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (i64, u16, u16)>(
         "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id=?1",
     )
     .bind(season)
     .fetch_all(&mut *conn)
-    .await?;
-    if !prot_rows.is_empty() {
+    .await? };
+    if owners.is_some() || !prot_rows.is_empty() {
         for &(_, suz, sub) in &prot_rows {
             if !excluded.contains(&suz) && !excluded.contains(&sub) {
                 by_owner_enemy.entry((suz, 0)).or_default().extend([suz, sub]);
@@ -169,9 +202,12 @@ pub async fn load_in_tx(
              JOIN diplomacy_wars wp ON wp.season_id=pr.season_id AND wp.war_id=wm_suz.war_id
                AND wp.faction_a=min(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
                AND wp.faction_b=max(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
-             WHERE pr.season_id=?1",
+             WHERE pr.season_id=?1 AND (?2 IS NULL OR ws.war_id IN (
+                SELECT war_id FROM diplomacy_wars WHERE season_id=?1 AND
+                (faction_a IN (SELECT value FROM json_each(?2)) OR faction_b IN (SELECT value FROM json_each(?2)))))",
         )
         .bind(season)
+        .bind(&scope)
         .fetch_all(&mut *conn)
         .await?;
         for (suz, sub, enemy) in prot_war_rows {

@@ -584,7 +584,7 @@ impl AppState {
             *final_cells = board.cells;
             *final_painters = board.cell_painters;
             *final_development = board.cell_development;
-            *tick_encirclement = board.cell_encirclement;
+            *tick_encirclement = board.cell_encirclement.into_map();
         }
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。

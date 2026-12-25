@@ -491,6 +491,8 @@ impl AppState {
         season_id: i64,
         turnstile_http_client: reqwest::Client,
     ) -> Self {
+        // 手動操作の書込TX中に全経過の索引を構築しない。
+        board.cell_encirclement.by_owner();
         config.allowed_origins = crate::config::normalize_allowed_origins(config.allowed_origins);
         let (broadcast_tx, _) = broadcast::channel(2048);
         let (broadcast_diff_tx, _) = broadcast::channel(4096);

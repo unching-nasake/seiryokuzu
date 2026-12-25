@@ -236,7 +236,7 @@ pub struct Board {
     /// マスごとの開発度 (0..=255)
     pub cell_development: Vec<u8>,
     /// マスごとの包囲経過状態（セルインデックス -> CellEncirclement、非包囲セルはエントリなし）
-    pub cell_encirclement: HashMap<usize, CellEncirclement>,
+    pub cell_encirclement: EncirclementRecords,
     /// ティック間に解除された cell_encirclement のセルインデックス集合（DB 同期用）
     encirclement_cleared_cells: RwLock<HashSet<usize>>,
     /// 盤面上に 1 マス以上塗抹履歴を持つユーザーID集合（脱退・追放時の不要な全盤面走査スキップ用）
@@ -282,7 +282,7 @@ impl Board {
             cells,
             cell_painters,
             cell_development,
-            cell_encirclement: HashMap::new(),
+            cell_encirclement: EncirclementRecords::default(),
             encirclement_cleared_cells: RwLock::new(HashSet::new()),
             painted_user_ids: RwLock::new(HashSet::new()),
             dirty_chunks,
@@ -369,7 +369,7 @@ impl Board {
             cells,
             cell_painters,
             cell_development,
-            cell_encirclement,
+            cell_encirclement: cell_encirclement.into(),
             encirclement_cleared_cells: RwLock::new(HashSet::new()),
             painted_user_ids: RwLock::new(HashSet::new()),
             dirty_chunks,

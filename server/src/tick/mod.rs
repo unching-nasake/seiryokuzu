@@ -572,8 +572,8 @@ fn run_board_tick_internal(
             }
         }
 
-        encirclement_changed = board.cell_encirclement != next_encirclement;
-        board.cell_encirclement = next_encirclement;
+        encirclement_changed = *board.cell_encirclement != next_encirclement;
+        board.cell_encirclement = next_encirclement.into();
         if !supply_diffs.is_empty() {
             if changed_cells.is_empty() {
                 changed_cells = supply_diffs;

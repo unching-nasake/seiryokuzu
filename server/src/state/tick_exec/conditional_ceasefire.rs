@@ -562,7 +562,7 @@ impl AppState {
                     tmp_board.cells,
                     tmp_board.cell_painters,
                     tmp_board.cell_development,
-                    tmp_board.cell_encirclement,
+                    tmp_board.cell_encirclement.into_map(),
                     plans_out,
                     changed_cells,
                     painter_dirty,

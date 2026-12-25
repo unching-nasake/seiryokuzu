@@ -38,6 +38,14 @@ async fn inland_paint_skips_support_reads() {
         board.cells[idx].set_core(true);
         board.mark_chunk_dirty(x, 100);
     }
+    // 無関係な第三国の経過を保持したまま、実際の確定入口を200回通す。
+    for i in 400_000..500_000 {
+        board.cells[i].faction_id = 4;
+        board.cells[i].layers = 1;
+        board.cell_encirclement.insert(i, crate::board::CellEncirclement {
+            owner_faction_id: 4, ticks: 2,
+        });
+    }
     let state = AppState::new(
         test_config(),
         pool,
@@ -65,6 +73,7 @@ async fn inland_paint_skips_support_reads() {
                     String::from_utf8_lossy(&result)
                 );
             }
+            assert_eq!(state.board.read().cell_encirclement.len(), 100_000);
             assert_eq!(SUPPORT_READS.with(std::cell::Cell::get), 0);
         })
         .await;
@@ -136,6 +145,41 @@ async fn disabled_attack_support_keeps_joint_ports_until_diplomacy_changes() {
         .await
         .unwrap();
     assert_eq!(reinforce().await[1], STATUS_ERROR);
+}
+
+#[tokio::test]
+async fn inland_bridge_opens_remote_joint_port_on_manual_commit() {
+    let pool = setup_alliance_paint().await.pool.clone();
+    let mut terrain = vec![1; 100 * 100];
+    terrain[200..300].fill(0);
+    let mut board = Board::from_terrain(100, 100, &terrain);
+    for (x, y, fid, core) in [
+        (4, 5, 1, true), (4, 3, 1, false), (80, 1, 3, false),
+        (81, 1, 2, true), (90, 9, 3, true),
+    ] {
+        let i = board.idx(x, y);
+        board.cells[i].faction_id = fid;
+        board.cells[i].layers = 1;
+        board.cells[i].color_id = fid as u8;
+        board.cells[i].set_core(core);
+        board.mark_chunk_dirty(x, y);
+    }
+    board.cell_encirclement.insert(180, crate::board::CellEncirclement { owner_faction_id: 3, ticks: 2 });
+    sqlx::raw_sql(
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+         VALUES (1,1,2,'',1),(1,2,3,'',1);
+         INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+         SELECT 1,faction_id,'ally',id,1,1 FROM alliance_members WHERE alliance_id=1;
+         INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,180,3,2);",
+    ).execute(&pool).await.unwrap();
+    let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let response = process_cell_action_for_user(&state, "127.0.0.1", 1, paint(4, 4)).await;
+    assert_eq!(response[1], STATUS_OK);
+    assert!(state.board.read().cell_encirclement.is_empty());
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM cell_encirclement WHERE cell_idx=180")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(remaining, 0);
 }
 
 #[tokio::test]

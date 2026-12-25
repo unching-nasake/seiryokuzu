@@ -1053,7 +1053,7 @@ impl AppState {
                 updated_cells: world.board.cells,
                 updated_painters: world.board.cell_painters,
                 updated_development: world.board.cell_development,
-                updated_encirclement: Some(world.board.cell_encirclement),
+                updated_encirclement: Some(world.board.cell_encirclement.into_map()),
                 painter_dirty_cids,
                 development_dirty_cids,
                 changed_cells: world.changed_cells,
@@ -1200,7 +1200,7 @@ impl AppState {
             }
             board.cell_painters = sim.updated_painters;
             if let Some(updated_enc) = sim.updated_encirclement {
-                board.cell_encirclement = updated_enc;
+                board.cell_encirclement = updated_enc.into();
             }
             board.record_painted_user_ids(
                 sim.user_updates
