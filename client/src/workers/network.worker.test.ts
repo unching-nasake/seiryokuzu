@@ -663,9 +663,11 @@ describe('network.worker snapshot & cell diff sync', () => {
     const msgSplit = posted.find((m) => (m as { type?: string }).type === 'dirtyRectFallback') as
       | { dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }> }
       | undefined;
+    expect(msgSplit).not.toHaveProperty('ownerRects');
+    expect(msgSplit).not.toHaveProperty('layerRects');
     expect(msgSplit?.dirtyRects).toEqual([
-      { minX: 5, minY: 5, maxX: 5, maxY: 5 },
-      { minX: 900, minY: 900, maxX: 900, maxY: 900 },
+      { minX: 5, minY: 5, maxX: 5, maxY: 5, numeric: 3 },
+      { minX: 900, minY: 900, maxX: 900, maxY: 900, numeric: 3 },
     ]);
 
     // 2) 65個の異なる64x64タイル更新時は dirtyRects を保持する

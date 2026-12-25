@@ -412,7 +412,8 @@ function finalizeDirtyRectUpdate(
   buf: SharedBoardBuffers,
   msg: {
     gpuDirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
-    dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
+    numeric?: number;
+    dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number; numeric?: number }>;
     minX: number;
     minY: number;
     maxX: number;
@@ -470,9 +471,11 @@ function finalizeDirtyRectUpdate(
     if ((renderer.overlayMode !== 2 && renderer.overlayMode !== 7) || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
     const seq = beforeSeq;
-    if ((msg.ownerRects === undefined && msg.layerBounds === undefined) || (buf.sabEnabled && msg.writtenSeq === undefined) ||
+    if ((msg.numeric === undefined && msg.ownerRects === undefined && msg.layerBounds === undefined) || (buf.sabEnabled && msg.writtenSeq === undefined) ||
         (msg.writtenSeq !== undefined && (seq == null || ((seq + 2) | 0) !== msg.writtenSeq))) return true;
-    if (!msg.ownerRects && !msg.layerBounds) return false;
+    const mask = renderer.overlayMode === 2 ? 1 : 2;
+    if (msg.numeric === undefined && !msg.ownerRects && !msg.layerBounds) return false;
+    if (msg.numeric !== undefined && !msg.dirtyRects?.length && !(msg.numeric & mask)) return false;
     const { width, height } = renderer.getCssSize();
     const { cx, cy, zoom } = renderer.camera;
     const dx = Math.max(1, width) / (2 * zoom);
@@ -480,6 +483,11 @@ function finalizeDirtyRectUpdate(
     const intersects = ([x1, y1, x2, y2]: [number, number, number, number]) =>
       x1 <= Math.floor(cx + dx) && x2 >= Math.floor(cx - dx) &&
       y1 <= Math.floor(cy + dy) && y2 >= Math.floor(cy - dy);
+    if (msg.numeric !== undefined) {
+      if (!msg.dirtyRects?.length) return intersects([msg.minX, msg.minY, msg.maxX, msg.maxY]);
+      return msg.dirtyRects.some(r => ((r.numeric ?? 3) & mask) !== 0 &&
+        intersects([r.minX, r.minY, r.maxX, r.maxY]));
+    }
     if (!msg.ownerRects) return !!msg.layerBounds && intersects(msg.layerBounds);
     return msg.ownerRects.some(intersects) ||
       (renderer.overlayMode === 2 && (msg.layerRects?.some(intersects) ?? true));

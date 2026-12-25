@@ -331,6 +331,18 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
     expect(deps.renderer.visibleDevRevision).toBe(0);
     dirty(visible, []);
     expect(deps.renderer.visibleDevRevision).toBe(1);
+    const compact = (numeric: number) => handler({ data: { type: 'dirtyRect', minX: 0, minY: 0,
+      maxX: 999, maxY: 200, numeric: 0, dirtyRects: [
+        { minX: 0, minY: 0, maxX: 1, maxY: 1, numeric: 3 },
+        { minX: 500, minY: 200, maxX: 500, maxY: 200, numeric },
+      ] } } as MessageEvent);
+    compact(1);
+    expect(deps.renderer.visibleDevRevision).toBe(1);
+    compact(3);
+    expect(deps.renderer.visibleDevRevision).toBe(2);
+    Object.assign(deps.renderer, { overlayMode: 2 });
+    compact(1);
+    expect(deps.renderer.visibleLayerRevision).toBe(2);
   });
 
   it('レイヤー数値の表示倍率以上でだけ差分による再描画を要求する', () => {
