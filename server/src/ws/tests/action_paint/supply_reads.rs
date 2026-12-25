@@ -263,6 +263,38 @@ async fn manual_port_checks_follow_factions_instead_of_border_length() {
 }
 
 #[tokio::test]
+async fn scoped_campaign_shares_enemy_groups() {
+    use crate::db::support::{load_in_tx, load_scoped_in_tx, SCOPED_COUNTS};
+    let pool = setup_alliance_paint().await.pool.clone();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM alliance_members;
+         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<30)
+         INSERT INTO alliance_members(alliance_id,season_id,faction_id) SELECT 1+(n>15),1,n FROM ids;
+         INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+         SELECT 1,a.faction_id,b.faction_id,'',1 FROM alliance_members a CROSS JOIN alliance_members b
+         WHERE a.alliance_id=1 AND b.alliance_id=2;
+         INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+         SELECT 1,faction_id,'ally',id,alliance_id=1,1 FROM alliance_members;",
+    ).execute(&mut *tx).await.unwrap();
+    let excluded = Default::default();
+    let full = load_in_tx(&mut tx, 1, &excluded).await.unwrap();
+    assert_eq!(full.keys().filter(|k| k.1 != 0).count(), 450);
+    SCOPED_COUNTS.scope(std::cell::Cell::default(), async {
+        for _ in 0..10 {
+            let local = load_scoped_in_tx(&mut tx, 1, &excluded, Some(&[1])).await.unwrap();
+            assert_eq!(local.len(), 30);
+            assert!(Arc::ptr_eq(&local[&(16, 1)], &local[&(30, 1)]));
+            for (pair, ids) in local {
+                assert!(pair.0 == 1 || pair.1 == 1);
+                assert_eq!(full[&pair], ids);
+            }
+        }
+        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (300, 160));
+    }).await;
+}
+
+#[tokio::test]
 async fn hourly_tick_waits_for_prepared_inland_paint() {
     let state = setup_alliance_paint().await;
     let entered = Arc::new(Notify::new());

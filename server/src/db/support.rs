@@ -6,6 +6,7 @@ pub type Support = HashMap<(u16, u16), Arc<[u16]>>;
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static SCOPED_COUNTS: std::cell::Cell<(usize, usize)>;
     pub(crate) static SUPPORT_READS: std::cell::Cell<usize>;
 }
 
@@ -131,7 +132,8 @@ pub(crate) async fn load_scoped_in_tx(
     excluded: &HashSet<u16>,
     owners: Option<&[u16]>,
 ) -> Result<Support, sqlx::Error> {
-    // 双方向の支援（包囲側の同盟判定を含む）が必要なので、対象戦争の両陣営を保持する。
+    // 対象自身への支援に加え、包囲側の共同参戦判定に使う逆方向も残す。
+    let needed = |id: u16, enemy: u16| owners.is_none_or(|ids| ids.contains(&id) || ids.contains(&enemy));
     let scope = owners.map(|ids| serde_json::json!(ids).to_string());
     let members = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (u16, i64)>(
         "SELECT faction_id,alliance_id FROM alliance_members WHERE season_id=?",
@@ -167,13 +169,26 @@ pub(crate) async fn load_scoped_in_tx(
             }
         }
     }
-    for ((_, _, enemy), ids) in alliance_groups {
+    let mut result = Support::new();
+    for ((_, _, enemy), mut ids) in alliance_groups {
         if ids.len() < 2 {
             continue;
         }
-        for &id in &ids {
-            let entry = by_owner_enemy.entry((id, enemy)).or_default();
-            entry.extend(ids.iter().copied());
+        if !ids.iter().any(|&id| needed(id, enemy)) { continue; }
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() < 2 { continue; }
+        #[cfg(test)]
+        if owners.is_some() {
+            let _ = SCOPED_COUNTS.try_with(|n| n.set((n.get().0, n.get().1 + 1)));
+        }
+        let allies: Arc<[u16]> = ids.into();
+        for &id in allies.iter().filter(|&&id| needed(id, enemy)) {
+            #[cfg(test)]
+            if owners.is_some() {
+                let _ = SCOPED_COUNTS.try_with(|n| n.set((n.get().0 + 1, n.get().1)));
+            }
+            result.insert((id, enemy), allies.clone());
         }
     }
 
@@ -212,14 +227,19 @@ pub(crate) async fn load_scoped_in_tx(
         .await?;
         for (suz, sub, enemy) in prot_war_rows {
             if !excluded.contains(&suz) && !excluded.contains(&sub) && !excluded.contains(&enemy) {
-                by_owner_enemy.entry((suz, enemy)).or_default().extend([suz, sub]);
-                by_owner_enemy.entry((sub, enemy)).or_default().extend([sub, suz]);
+                for id in [suz, sub] {
+                    if needed(id, enemy) {
+                        by_owner_enemy.entry((id, enemy)).or_default().extend([suz, sub]);
+                    }
+                }
             }
         }
     }
 
-    let mut result = Support::new();
-    for ((owner, enemy), set) in by_owner_enemy {
+    for ((owner, enemy), mut set) in by_owner_enemy {
+        if let Some(allies) = result.get(&(owner, enemy)) {
+            set.extend(allies.iter().copied());
+        }
         if set.len() < 2 {
             continue;
         }
