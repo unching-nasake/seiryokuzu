@@ -705,6 +705,30 @@ export function planMultiSelectExecution(
   const isCoreCell = (key: number): boolean =>
     virtualCore.has(key) || (!virtualAcquired.has(key) && (rawCells[key * CELL_BYTES + 3] & 1) !== 0);
 
+  // 初回の孤立探索で接触海域と待機候補を記録。無関係な新港から領土を逆走査しない。
+  type Waiting = { owner: number; cells: readonly number[]; enemies: ReadonlySet<number>; indices: Set<number> };
+  const waitingBySea = new Map<number, Waiting[]>();
+  const indexIsolation = (owner: number, cells: readonly number[], seas: ReadonlySet<number>, enemies: ReadonlySet<number>) => {
+    if (!seas.size) return;
+    const indices = new Set<number>();
+    for (const key of cells) {
+      const x = key % boardWidth;
+      const y = (key - x) / boardWidth;
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(boardHeight - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(boardWidth - 1, x + 1); nx++) {
+          const i = candIdxByKey.get(cellKey(nx, ny, boardWidth));
+          if (i !== undefined && !processed[i]) indices.add(i);
+        }
+      }
+    }
+    const entry = { owner, cells, enemies, indices };
+    for (const sea of seas) {
+      const waiting = waitingBySea.get(sea);
+      if (waiting) waiting.push(entry);
+      else waitingBySea.set(sea, [entry]);
+    }
+  };
+  virtualCorePortSeasByAlly.set(params.myFactionId, virtualCorePortSeas);
   const isOwnCellSuppliedAt = (key: number): boolean => {
     if (virtualSupplied.has(key)) return true;
     if (virtualUnsupplied.has(key)) return false;
@@ -728,7 +752,8 @@ export function planMultiSelectExecution(
       virtualUnsupplied,
       undefined,
       virtualSeaSupplySupport ?? params.seaSupplySupport,
-      virtualCorePortSeasByAlly
+      virtualCorePortSeasByAlly,
+      indexIsolation
     );
     if (ok) {
       virtualSupplied.add(key);
@@ -771,11 +796,13 @@ export function planMultiSelectExecution(
                 adjFid,
                 encScanCache,
                 boardHeight,
-                undefined,
+                virtualCorePortSeasByAlly.get(adjFid),
                 virtualSuppliedByAlly.get(adjFid),
                 allyUnsupplied,
                 undefined,
-                virtualSeaSupplySupport ?? params.seaSupplySupport
+                virtualSeaSupplySupport ?? params.seaSupplySupport,
+                virtualCorePortSeasByAlly,
+                indexIsolation
               ))
           ) {
             if (!ally || adjFid < ally) ally = adjFid;
@@ -855,6 +882,7 @@ export function planMultiSelectExecution(
     return res;
   };
 
+  const openedOwnSeas = new Set<number>();
   const propagateVirtualCoreConnected = (startKey: number): boolean => {
     if (virtualCoreConnected.has(startKey)) return false;
     const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
@@ -884,6 +912,7 @@ export function planMultiSelectExecution(
       for (let i = 0; i < seas.length; i++) {
         if (!virtualCorePortSeas.has(seas[i])) {
           virtualCorePortSeas.add(seas[i]);
+          openedOwnSeas.add(seas[i]);
           addedPortSea = true;
         }
       }
@@ -1056,6 +1085,7 @@ export function planMultiSelectExecution(
     let head = 0;
     while (head < queue.length) {
       const k = queue[head++];
+      virtualUnsuppliedByAlly.get(allyFid)?.delete(k);
       const kx = k % boardWidth;
       const ky = (k - kx) / boardWidth;
       enqueueAdjacentNeighbors(kx, ky);
@@ -1077,44 +1107,21 @@ export function planMultiSelectExecution(
   };
 
   /** 新設された発進港海域が既存の孤立自領候補の補給を回復した場合に、対象成分の負キャッシュのみ失効させて再評価・解放する */
-  const reevaluateUnsuppliedCandidatesForNewPortSea = (addedSeas?: ReadonlySet<number>): void => {
-    if (virtualUnsupplied.size === 0) return;
-    if (addedSeas && addedSeas.size > 0) {
-      const queue: number[] = [];
-      for (const k of virtualUnsupplied) {
-        const kx = k % boardWidth;
-        const ky = (k - kx) / boardWidth;
-        const adjSeas = getCellAdjacentSeaRegions(rawCells, boardWidth, kx, ky, encScanCache, boardHeight);
-        for (let i = 0; i < adjSeas.length; i++) {
-          if (addedSeas.has(adjSeas[i])) {
-            queue.push(k);
-            break;
-          }
-        }
+  const reevaluateUnsuppliedCandidatesForNewPortSea = (portOwner: number, addedSeas: ReadonlySet<number>): void => {
+    const retry = new Set<number>();
+    const support = virtualSeaSupplySupport ?? params.seaSupplySupport;
+    for (const sea of addedSeas) {
+      for (const entry of waitingBySea.get(sea) ?? []) {
+        const { owner, cells, enemies, indices } = entry;
+        const negative = owner === params.myFactionId ? virtualUnsupplied : virtualUnsuppliedByAlly.get(owner);
+        if (!negative?.has(cells[0])) continue;
+        if (owner !== portOwner && !Array.from(enemies).some(enemy =>
+          support?.[`${owner}:${enemy}`]?.includes(portOwner))) continue;
+        for (const key of cells) negative.delete(key);
+        for (const i of indices) retry.add(i);
       }
-      if (queue.length === 0) return;
-      let head = 0;
-      while (head < queue.length) {
-        const k = queue[head++];
-        if (!virtualUnsupplied.delete(k)) continue;
-        const kx = k % boardWidth;
-        const ky = (k - kx) / boardWidth;
-        const minY = Math.max(0, ky - 1);
-        const maxY = Math.min(boardHeight - 1, ky + 1);
-        const minX = Math.max(0, kx - 1);
-        const maxX = Math.min(boardWidth - 1, kx + 1);
-        for (let ny = minY; ny <= maxY; ny++) {
-          for (let nx = minX; nx <= maxX; nx++) {
-            if (nx === kx && ny === ky) continue;
-            const nk = cellKey(nx, ny, boardWidth);
-            if (virtualUnsupplied.has(nk)) queue.push(nk);
-          }
-        }
-      }
-    } else {
-      virtualUnsupplied.clear();
     }
-    for (let i = 0; i < candCount; i++) {
+    for (const i of retry) {
       if (processed[i]) continue;
       const c = candidates[i];
       if (protectedIndices.has(c.targetFactionId)) continue;
@@ -1409,7 +1416,7 @@ export function planMultiSelectExecution(
     const addedPortSeas = new Set<number>();
     if (ally) {
       virtualAllies.set(chosen.key, ally);
-      virtualUnsuppliedByAlly.delete(ally);
+      // 連結した成分だけ propagateVirtualAlliedSupplied で解放する。
       propagateVirtualAlliedSupplied(chosen.key, ally);
       // 味方が非中核で仮取得した沿岸も、味方の中核へ8近傍陸路接続していれば正規発進港として登録する
       let allyCoreConn = virtualCoreConnectedByAlly.get(ally);
@@ -1547,7 +1554,8 @@ export function planMultiSelectExecution(
       propagateVirtualSupplied(chosen.key);
     }
     if (addedNewPortSea) {
-      reevaluateUnsuppliedCandidatesForNewPortSea(addedPortSeas.size > 0 ? addedPortSeas : undefined);
+      reevaluateUnsuppliedCandidatesForNewPortSea(owner, ally ? addedPortSeas : openedOwnSeas);
+      openedOwnSeas.clear();
     }
     if (remainingByOwner[owner] > 0) {
       // 取得先ごとに非中核数を差分更新し、全領土が中核なら連結探索を省く。
@@ -1558,6 +1566,10 @@ export function planMultiSelectExecution(
       }
       if (corePrio === 0) nonCoresByOwner[owner] += 1;
       else if (nonCoresByOwner[owner] > 0) promoteConnectedVirtualCores(chosen.x, chosen.y, owner);
+    }
+    if (openedOwnSeas.size) {
+      reevaluateUnsuppliedCandidatesForNewPortSea(params.myFactionId, openedOwnSeas);
+      openedOwnSeas.clear();
     }
     if (remainingCount === 0) return;
     // 先行手で非戦争勢力を攻撃した場合は、サーバーと同じ自動参戦条件で仮想戦役・交戦関係・海上補給を更新する

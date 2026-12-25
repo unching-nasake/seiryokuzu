@@ -210,6 +210,8 @@ export interface FactionChunkIndexSnapshot {
 
 /** 海域ラベリングと勢力別発進港海域の簡易キャッシュ（同一盤面スナップショット内で再利用） */
 export interface EncirclementScanCache {
+  /** 探索量の回帰検証用 */
+  onSupplyVisit?: () => void;
   /** 確定盤面の自領 inspect 専用。仮想塗りや補給条件が異なる探索には渡さない。 */
   alliedSupply?: Map<number, { signature: string; dependencies: Set<number>; keys: Set<number> }>;
   inspectIsolation?: { factionId: number; dependencies: Set<number>; keys: Set<number> };
@@ -821,6 +823,10 @@ export function isCellCoreConnected(
 /**
  * 指定セル群（自勢力陸地）から中核との陸路または発進港海域からの海上補給に到達できるか判定する
  */
+type IsolationObserver = (
+  owner: number, cells: readonly number[], seas: ReadonlySet<number>, enemies: ReadonlySet<number>
+) => void;
+
 function isAnyCellSuppliedBfs(
   rawCells: Uint8Array<ArrayBufferLike>,
   boardWidth: number,
@@ -833,7 +839,8 @@ function isAnyCellSuppliedBfs(
   unsuppliedKeys?: Set<number>,
   onBfsVisit?: () => void,
   seaSupplySupport?: SeaSupplySupport,
-  extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>
+  extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>,
+  onIsolation?: IsolationObserver
 ): boolean {
   if (seeds.length === 0 || factionId <= 0) return false;
   // 仮想取得は同じ盤面でも補給経路が異なるため、確定盤面の正判定と分離する。
@@ -894,7 +901,7 @@ function isAnyCellSuppliedBfs(
     hasSea &&
     ((portSeas !== null && portSeas.size > 0) ||
       Boolean(extraCorePortSeas && extraCorePortSeas.size > 0) ||
-      hasAlliedSupport);
+      hasAlliedSupport || Boolean(onIsolation));
   const visitedAll = new Set<number>();
   // 非連結成分ごとに海域と隣接敵を独立して収集し、別成分の情報を合算しない
   for (let si = 0; si < seeds.length; si++) {
@@ -903,12 +910,13 @@ function isAnyCellSuppliedBfs(
     const compVisited: number[] = [start];
     visitedAll.add(start);
     const queue: number[] = [start];
-    const touchedSeas = hasAlliedSupport ? new Set<number>() : null;
-    const adjacentEnemies = hasAlliedSupport ? new Set<number>() : null;
+    const touchedSeas = hasAlliedSupport || onIsolation ? new Set<number>() : null;
+    const adjacentEnemies = hasAlliedSupport || onIsolation ? new Set<number>() : null;
     let head = 0;
     while (head < queue.length) {
       const idx = queue[head++];
       onBfsVisit?.();
+      cache.onSupplyVisit?.();
       const cx = idx % boardWidth;
       const cy = (idx - cx) / boardWidth;
       if (hasAnyPortSea && isCellCoastal4(rawCells, boardWidth, cx, cy, boardHeight)) {
@@ -976,6 +984,7 @@ function isAnyCellSuppliedBfs(
         }
       }
     }
+    if (touchedSeas && adjacentEnemies) onIsolation?.(factionId, compVisited, touchedSeas, adjacentEnemies);
     if (unsuppliedKeys) {
       for (let i = 0; i < compVisited.length; i++) {
         unsuppliedKeys.add(compVisited[i]);
@@ -1001,7 +1010,8 @@ export function isCellSupplied(
   unsuppliedKeys?: Set<number>,
   onBfsVisit?: () => void,
   seaSupplySupport?: SeaSupplySupport,
-  extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>
+  extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>,
+  onIsolation?: IsolationObserver
 ): boolean {
   if (
     factionId <= 0 ||
@@ -1030,7 +1040,8 @@ export function isCellSupplied(
     unsuppliedKeys,
     onBfsVisit,
     seaSupplySupport,
-    extraCorePortSeasByFaction
+    extraCorePortSeasByFaction,
+    onIsolation
   );
 }
 

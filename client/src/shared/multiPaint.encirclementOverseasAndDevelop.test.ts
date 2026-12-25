@@ -1577,6 +1577,30 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     });
   });
 
+  it('無関係な20海域の仮港では孤立2万マスを再探索しない', () => {
+    const w = 1000, h = 500;
+    const buf = new Uint8Array(w * h * CELL_BYTES);
+    for (let i = 0; i < w * h; i++) buf[i * CELL_BYTES] = 1;
+    for (let x = 0; x < 200; x++) for (let y = 0; y < 100; y++) {
+      setCell(buf, w, x, y, { factionId: 1, layers: 1 });
+    }
+    setCell(buf, w, 200, 1, { land: false });
+    const ports = Array.from({ length: 20 }, (_, i) => {
+      const x = 300 + 5 * i;
+      setCell(buf, w, x, 4, { factionId: 1, layers: 1, isCore: true });
+      setCell(buf, w, x, 6, { land: false });
+      return { x, y: 5 };
+    });
+    const cache = createEncirclementScanCache(w, h);
+    let visits = 0;
+    cache.onSupplyVisit = () => visits++;
+    const plan = planMultiSelectExecution(buf, w, [{ x: 0, y: 0 }, ...ports],
+      baseParams({ encirclementCache: cache, initialCoreRemaining: 0, availableAp: 200 }),
+      () => 1, () => 1, h);
+    expect(plan.executable).toHaveLength(20);
+    expect(visits).toBe(20_000);
+  });
+
   it('港取得で補給回復した既存の遠方島を再評価し、[Q,P]選択でも[P,Q]で計画する', () => {
     const size = 20;
     const buf = new Uint8Array(size * size * CELL_BYTES);
