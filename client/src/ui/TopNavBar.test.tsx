@@ -152,6 +152,22 @@ describe('TopNavBar ヘルプボタンとGitHubリンク非表示', () => {
     const githubLinks = collectLinks(tree).filter((n) => (n.props?.href ?? '').includes('github.com'));
     expect(githubLinks).toHaveLength(0);
   });
+
+  it('スマホ版では「その他」で折りたたまずにランキング・ログ・タイムラプス・ヘルプを直接表示する', () => {
+    const tree = TopNavBar({ ...baseProps, isMobile: true });
+    const navActions = findByClass(tree, 'nav-actions');
+    expect(navActions).not.toBeNull();
+    expect(findByClass(navActions, 'nav-more')).toBeNull();
+    expect(findByClass(navActions, 'nav-more-links')).toBeNull();
+
+    const text = textOf(navActions);
+    expect(text).not.toContain('その他');
+    expect(text).toContain('ランキング');
+    expect(text).toContain('ログ');
+    expect(text).toContain('タイムラプス');
+    expect(text).toContain('ヘルプ');
+    expect(collectHelpButtons(tree)).toHaveLength(1);
+  });
 });
 
 function collectOverlayModeLabels(node: ComponentChild): string[] {

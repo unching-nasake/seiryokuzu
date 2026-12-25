@@ -103,7 +103,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setPreloadReloadBlocker('game-view', true);
     return () => setPreloadReloadBlocker('game-view', false);
   }, []);
-  const { isTouchUi } = useCompactViewport();
+  const { isMobile, isTouchUi } = useCompactViewport();
   const {
     canvasRef, labelCanvasRef, labelCtxRef, rendererRef, buffersRef,
     encirclementTicksMapRef, encirclementActiveMapRef, encirclementVersionRef, netWorkerRef, logicWorkerRef, nextInspectReqIdRef,
@@ -2117,6 +2117,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         soundMuted={soundMuted}
         logoutBusy={logoutBusy}
         logoutUnconfirmed={logoutUnconfirmed}
+        isMobile={isMobile}
         mobileMenuOpen={mobileMenuOpen}
         mapSettingsOpen={mapSettingsOpen}
         overlayMode={effectiveOverlayMode}

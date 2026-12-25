@@ -52,6 +52,7 @@ export interface TopNavBarProps {
   soundMuted: boolean;
   logoutBusy: boolean;
   logoutUnconfirmed: boolean;
+  isMobile?: boolean;
   mobileMenuOpen: boolean;
   onSaveMap?: () => void;
   savingMap?: boolean;
@@ -148,6 +149,7 @@ export function TopNavBar(props: TopNavBarProps) {
     soundMuted,
     logoutBusy,
     logoutUnconfirmed,
+    isMobile = false,
     mobileMenuOpen,
     mapSettingsOpen,
     overlayMode,
@@ -182,6 +184,47 @@ export function TopNavBar(props: TopNavBarProps) {
   const factionBadgeCount =
     incomingJoinRequestCount + ceasefireOfferCount + allianceActionCount + cessionOfferCount;
   const gameTitle = season.game_title?.trim() || DEFAULT_GAME_TITLE;
+  const navMoreButtons = (
+    <>
+      <button
+        class="btn nav-btn"
+        title="勢力ランキング確認（勢力を選ぶとマップ上でハイライト） (R)"
+        onClick={onOpenRankingModal}
+      >
+        <IconTrophy />
+        <span>ランキング</span>
+      </button>
+
+      <button
+        class="btn nav-btn"
+        title="プレイヤーの領土塗り・外交・AP利用の行動履歴 (L)"
+        onClick={onOpenLogsModal}
+      >
+        <IconScroll />
+        <span>ログ</span>
+      </button>
+
+      <button
+        class={`btn nav-btn ${timelapseMode ? 'btn-gold' : 'btn-subtle'}`}
+        disabled={multiSelectRunning}
+        title="各Tickの勢力図をタイムラプス再生します (T)"
+        onClick={onToggleTimelapse}
+      >
+        <IconHistory />
+        <span>タイムラプス</span>
+      </button>
+
+      <button
+        class="btn nav-btn btn-subtle"
+        title="遊び方・操作方法・ルールのマニュアルを開く (?)"
+        aria-label="ヘルプ：遊び方・ゲームルールを開く"
+        onClick={onOpenHelpModal}
+      >
+        <IconHelp />
+        <span>ヘルプ</span>
+      </button>
+    </>
+  );
 
   return (
     <header class="top-bar" ref={headerRef}>
@@ -497,62 +540,30 @@ export function TopNavBar(props: TopNavBarProps) {
             )}
           </button>
 
-          <details
-            class="nav-more"
-            onFocusOut={(e) => {
-              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) e.currentTarget.open = false;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && e.currentTarget.open) {
-                e.stopPropagation();
-                e.currentTarget.open = false;
-                e.currentTarget.querySelector('summary')?.focus();
-              }
-            }}
-          >
-            <summary class="btn nav-btn">その他 ▾</summary>
-            <div class="nav-more-links" onClick={(e) => {
-              if ((e.target as Element).closest('button')) e.currentTarget.closest('details')!.open = false;
-            }}>
-              <button
-                class="btn nav-btn"
-                title="勢力ランキング確認（勢力を選ぶとマップ上でハイライト） (R)"
-                onClick={onOpenRankingModal}
-              >
-                <IconTrophy />
-                <span>ランキング</span>
-              </button>
-
-              <button
-                class="btn nav-btn"
-                title="プレイヤーの領土塗り・外交・AP利用の行動履歴 (L)"
-                onClick={onOpenLogsModal}
-              >
-                <IconScroll />
-                <span>ログ</span>
-              </button>
-
-              <button
-                class={`btn nav-btn ${timelapseMode ? 'btn-gold' : 'btn-subtle'}`}
-                disabled={multiSelectRunning}
-                title="各Tickの勢力図をタイムラプス再生します (T)"
-                onClick={onToggleTimelapse}
-              >
-                <IconHistory />
-                <span>タイムラプス</span>
-              </button>
-
-              <button
-                class="btn nav-btn btn-subtle"
-                title="遊び方・操作方法・ルールのマニュアルを開く (?)"
-                aria-label="ヘルプ：遊び方・ゲームルールを開く"
-                onClick={onOpenHelpModal}
-              >
-                <IconHelp />
-                <span>ヘルプ</span>
-              </button>
-            </div>
-          </details>
+          {isMobile ? (
+            navMoreButtons
+          ) : (
+            <details
+              class="nav-more"
+              onFocusOut={(e) => {
+                if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) e.currentTarget.open = false;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && e.currentTarget.open) {
+                  e.stopPropagation();
+                  e.currentTarget.open = false;
+                  e.currentTarget.querySelector('summary')?.focus();
+                }
+              }}
+            >
+              <summary class="btn nav-btn">その他 ▾</summary>
+              <div class="nav-more-links" onClick={(e) => {
+                if ((e.target as Element).closest('button')) e.currentTarget.closest('details')!.open = false;
+              }}>
+                {navMoreButtons}
+              </div>
+            </details>
+          )}
 
           <span class="nav-divider" aria-hidden="true" />
 
