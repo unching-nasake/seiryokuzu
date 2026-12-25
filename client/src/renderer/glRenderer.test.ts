@@ -1,3 +1,5 @@
+import { beginMapDevelopment, noteMapDevelopment } from './mapDevelopment';
+import { createDevelopmentSync } from '../workers/developmentSync';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardBuffers } from '../shared/sab';
 import { syncNonSabDisplayRulesToBoard } from '../ui/hooks/gameWorkers/useRendererDisplaySync';
@@ -55,6 +57,18 @@ function createMockGl(): MockGlContext {
   const glObj = {
     NO_ERROR: 0,
     OUT_OF_MEMORY: 0x0505,
+    MAX_RENDERBUFFER_SIZE: 0x84e8,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    createFramebuffer: vi.fn(() => ({})),
+    createRenderbuffer: vi.fn(() => ({})),
+    bindFramebuffer: vi.fn(),
+    bindRenderbuffer: vi.fn(),
+    renderbufferStorage: vi.fn(),
+    framebufferRenderbuffer: vi.fn(),
+    checkFramebufferStatus: vi.fn(() => 0x8cd5),
+    readPixels: vi.fn(),
+    deleteRenderbuffer: vi.fn(),
+    deleteFramebuffer: vi.fn(),
     MAX_TEXTURE_SIZE: 0x0d33,
     VERTEX_SHADER: 0x8b31,
     FRAGMENT_SHADER: 0x8b30,
@@ -79,7 +93,7 @@ function createMockGl(): MockGlContext {
     TRIANGLE_STRIP: 0x0005,
     drawingBufferWidth: 400,
     drawingBufferHeight: 300,
-    getParameter: vi.fn((pname: number) => (pname === 0x0d33 ? 2048 : 0)),
+    getParameter: vi.fn((pname: number) => (pname === 0x0d33 || pname === 0x84e8 ? 2048 : 0)),
     createShader: vi.fn(() => ({})),
     shaderSource: vi.fn(),
     compileShader: vi.fn(),
@@ -202,6 +216,99 @@ describe('BoardGLRenderer', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('開発度HTTPだけを保留し同寸法再接続でも正本とGPU反映を待つ', async () => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const { gl } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 4);
+    const cells = new Uint8Array(16);
+    for (const conn of [1, 2, 3]) {
+      const source = { snapshotGen: conn, bufferGen: 1, wsGen: 1, wsConnSeq: conn };
+      const ctx = { ...source, cells, conn };
+      beginMapDevelopment(cells, source);
+      renderer.overlayMode = 7;
+      renderer.uploadDevFull(cells, 4, 4, 1);
+      let release!: (res: Response) => void;
+      vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { release = resolve; }));
+      const sync = createDevelopmentSync({
+        getContext: () => ({ ...source, boardWidth: 4, boardHeight: 4, sabEnabled: true, devCells: cells }),
+        postMessage: msg => {
+          if ((msg as { type: string }).type === 'devSnapshotReady') {
+            renderer.uploadDevFull(cells, 4, 4, 1);
+            noteMapDevelopment(cells, source, true);
+          }
+        },
+      });
+      sync.fetchSnapshot('/dev', 1, conn);
+      noteMapDevelopment(cells, { ...source, snapshotGen: conn - 1 }, true);
+      expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+      renderer.overlayMode = 1;
+      expect(renderer.captureNeutralMap().overlayMode).toBe(1);
+      renderer.overlayMode = 7;
+      if (conn === 3) {
+        release(new Response(null, { status: 503 }));
+        await Promise.resolve();
+        expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+      } else {
+        release(new Response(new Uint8Array(16).fill(5), { headers: {
+          'x-board-width': '4', 'x-board-height': '4', 'x-snapshot-version': '1',
+        } }));
+        await vi.waitFor(() => expect(renderer.captureNeutralMap(ctx).overlayMode).toBe(7));
+        expect(renderer.getCommittedDevCells()?.[0]).toBe(5);
+        expect(() => renderer.captureNeutralMap({ ...ctx, conn: conn + 1 })).toThrow();
+        noteMapDevelopment(cells, source, false);
+        expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+        cells.fill(2);
+      }
+      sync.reset();
+    }
+    renderer.dispose();
+  });
+
+  it('全景保存で外交・操作強調を除き、次のライブ描画に設定を残さない', () => {
+    vi.stubGlobal('ImageData', class {
+      data = new Uint8ClampedArray(4);
+      constructor(public width: number, public height: number) {}
+    });
+    const { gl } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 100, 50);
+    renderer.overlayMode = 5;
+    renderer.showGrid = false;
+    renderer.showCoreMarker = true;
+    renderer.hoverX = 3;
+    renderer.hoverY = 4;
+    renderer.highlightFactionId = 9;
+    const camera = { ...renderer.camera };
+    const result = renderer.captureNeutralMap();
+    expect(result).toMatchObject({
+      image: { width: 1200, height: 600 }, cam: { cx: 50, cy: 25, zoom: 12 }, overlayMode: 1,
+    });
+    expect(renderer.camera).toEqual(camera);
+    expect(gl.uniform1i).toHaveBeenCalledWith('u_exportMap', 1);
+    expect(gl.uniform1i).toHaveBeenCalledWith('u_showGrid', 0);
+    expect(gl.uniform1i).toHaveBeenCalledWith('u_showCoreMarker', 1);
+    expect(gl.uniform2i).toHaveBeenCalledWith('u_hoverCell', -1, -1);
+    expect(gl.uniform1ui).toHaveBeenCalledWith('u_highlightFaction', 0);
+    flushFrames();
+    expect(gl.uniform1i).toHaveBeenCalledWith('u_exportMap', 0);
+    expect(gl.uniform1i).toHaveBeenCalledWith('u_overlayMode', 5);
+    expect(gl.uniform2i).toHaveBeenCalledWith('u_hoverCell', 3, 4);
+    expect(gl.uniform1ui).toHaveBeenCalledWith('u_highlightFaction', 9);
+    renderer.dispose();
+  });
+
+  it('保存先の確保に失敗しても画面の描画先を復元する', () => {
+    const { gl } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 1024, 512);
+    vi.mocked(gl.checkFramebufferStatus).mockReturnValueOnce(0);
+    expect(() => renderer.captureNeutralMap()).toThrow('画像用バッファ');
+    expect(gl.renderbufferStorage).toHaveBeenCalledWith(gl.RENDERBUFFER, gl.RGBA8, 2048, 1024);
+    expect(gl.bindFramebuffer).toHaveBeenLastCalledWith(gl.FRAMEBUFFER, null);
+    expect(gl.viewport).toHaveBeenLastCalledWith(0, 0, 400, 300);
+    expect(gl.deleteFramebuffer).toHaveBeenCalledOnce();
+    expect(gl.deleteRenderbuffer).toHaveBeenCalledOnce();
+    renderer.dispose();
   });
 
   it('2D 点滅中は盤面の描画要求があるフレームだけ WebGL を更新する', () => {

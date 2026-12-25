@@ -40,6 +40,7 @@ import {
   resolveNextOverlayMode,
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
+import { mapAnchorsReady, saveLiveMapImage } from './liveMapImage';
 import { TopNavBar } from './TopNavBar';
 import { useCompactViewport } from './useCompactViewport';
 import { useMultiSelectController } from './useMultiSelectController';
@@ -1216,6 +1217,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     workerStartupError,
     glContextStatus,
     labelsStaleRef,
+    acceptedLabelVersionRef,
     inFlightLabelBoardVersionRef,
     recomputeTimerRef,
     clearScheduledLabelRecompute,
@@ -1968,6 +1970,48 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     addToast,
   });
 
+  const [savingMap, setSavingMap] = useState(false);
+  const [mapSaveError, setMapSaveError] = useState('');
+  const mapSavePending = useRef(false);
+  async function handleSaveMap() {
+    if (mapSavePending.current || timelapseModeRef.current) return;
+    const renderer = rendererRef.current;
+    if (!renderer || !boardLoaded || !boardSyncedRef.current || renderer.hasPendingBoardUpload ||
+        renderer.overlayMode !== effectiveOverlayMode) {
+      setMapSaveError('盤面の同期が完了していません。同期後に再試行してください。');
+      return;
+    }
+    const version = boardLabelVersionRef.current;
+    const wsGen = wsGenRef.current;
+    const conn = boardSyncConnSeqRef.current;
+    if (!mapAnchorsReady(showFactionNames, effectiveOverlayMode, diplomacy.protectorates?.length ?? 0,
+        version, acceptedLabelVersionRef.current)) {
+      setMapSaveError('勢力名・保護国線の位置を計算中です。少し待って再試行してください。');
+      return;
+    }
+    const cells = buffersRef.current?.devCells;
+    const bufferGen = bufferGenRef.current;
+    mapSavePending.current = true;
+    setSavingMap(true);
+    setMapSaveError('');
+    try {
+      await saveLiveMapImage(renderer, factionLabelsRef.current, factionMap,
+        diplomacy.protectorates ?? [], showFactionNames,
+        () => !unmountedRef.current && !timelapseModeRef.current && boardSyncedRef.current &&
+          rendererRef.current === renderer && bufferGenRef.current === bufferGen &&
+          wsGenRef.current === wsGen && boardSyncConnSeqRef.current === conn &&
+          boardLabelVersionRef.current === version,
+        cells ? { cells, bufferGen, wsGen, conn } : undefined);
+      setMapSettingsOpen(false);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '盤面画像を作成できませんでした';
+      setMapSaveError(reason + '。少し待って再試行してください。');
+    } finally {
+      mapSavePending.current = false;
+      setSavingMap(false);
+    }
+  }
+
   const [mapOnly, setMapOnly] = useState(false);
   const viewingMap = mapOnly && !user && !timelapseMode;
   const previousMapOnly = useRef(false);
@@ -2047,6 +2091,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
       {/* トップ HUD バー（PCは1行、スマホはコンパクトヘッダー＋開閉メニュー） */}
       <TopNavBar
+        onSaveMap={handleSaveMap}
+        savingMap={savingMap}
+        mapSaveError={mapSaveError}
         onViewMap={!user && !timelapseMode ? () => { setMobileMenuOpen(false); setMapOnly(true); } : undefined}
         headerRef={headerRef}
         mapMenuRef={mapMenuRef}
@@ -2092,7 +2139,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           setMobileMenuOpen(false);
         }}
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
-        onToggleMapSettings={() => setMapSettingsOpen((prev) => !prev)}
+        onToggleMapSettings={() => {
+          setMapSaveError('');
+          setMapSettingsOpen((prev) => !prev);
+        }}
         onSelectOverlayMode={(mode) => {
           setOverlayMode((prev) => resolveNextOverlayMode(prev, mode, timelapseMode));
           setMapSettingsOpen(false);

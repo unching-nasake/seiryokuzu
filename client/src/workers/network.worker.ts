@@ -152,6 +152,7 @@ let currentDevSnapshotUrl = '';
 let loadedBoardGeneration: string | null = null;
 let loadedPersistentGeneration: string | null = null;
 let waitingForMatchingBoard = false;
+let appliedSnapshotGen = 0;
 const devSync = createDevelopmentSync({
   onBoardMismatch: () => {
     waitingForMatchingBoard = true;
@@ -172,10 +173,11 @@ const devSync = createDevelopmentSync({
     devCells,
   }),
   postMessage: (msg, transfer) => {
+    const tagged = { ...(msg as object), snapshotGen: appliedSnapshotGen, wsGen: currentWsGen, wsConnSeq: wsPhysicalConnSeq };
     if (transfer) {
-      self.postMessage(msg, transfer);
+      self.postMessage(tagged, transfer);
     } else {
-      self.postMessage(msg);
+      self.postMessage(tagged);
     }
   },
 });
@@ -430,6 +432,7 @@ function applySnapshotBytesAndFlushDiffs(
     sabEndWrite(ctrl);
   }
 
+  appliedSnapshotGen = expectedSnapshotGen;
   const snapshotBoardVersion =
     snapshotVersion !== null ? Number(snapshotVersion) : undefined;
   const hasQueuedDiffs = queued.length > 0;

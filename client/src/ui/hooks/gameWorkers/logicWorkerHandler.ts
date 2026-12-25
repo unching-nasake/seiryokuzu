@@ -37,6 +37,7 @@ export interface LogicWorkerHandlerDeps {
   labelGenRef: RefBox<number>;
   boardLabelVersionRef: RefBox<number>;
   inFlightLabelBoardVersionRef: RefBox<number>;
+  acceptedLabelVersionRef: RefBox<number | null>;
   labelRecomputeInFlightRef: RefBox<boolean>;
   labelsStaleRef: RefBox<boolean>;
   labelFailRetryCountRef: RefBox<number>;
@@ -293,6 +294,11 @@ export function createLogicWorkerMessageHandler(
         return;
       }
       deps.factionLabelsRef.current = labels;
+      // 要求中の版は次の再計算ですぐ更新されるため、実際に受理した版を別に保持する。
+      if (deps.acceptedLabelVersionRef) {
+        deps.acceptedLabelVersionRef.current = !deps.timelapseModeRef.current && !inFlightTl &&
+          msg.labelGen !== undefined ? deps.inFlightLabelBoardVersionRef.current : null;
+      }
       const hasNewerBoardChange =
         !deps.timelapseModeRef.current &&
         deps.inFlightLabelBoardVersionRef.current !== deps.boardLabelVersionRef.current;

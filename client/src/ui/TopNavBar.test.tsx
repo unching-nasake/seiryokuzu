@@ -226,6 +226,26 @@ describe('TopNavBar 表示モード一覧', () => {
       onLogout: vi.fn(),
     }) as unknown as TopNavBarProps;
 
+  it('トーストに依存せず保存ボタンの横で失敗理由と再試行操作を提供する', () => {
+    for (const mapSaveError of ['盤面の同期が完了していません', 'PNGに変換できません']) {
+      const onSaveMap = vi.fn();
+      const tree = TopNavBar({ ...baseProps(), mapSaveError, onSaveMap });
+      expect(findByClass(tree, 'map-save-error')?.props?.children).toBe(mapSaveError);
+      const button = findByClass(tree, 'map-save-image');
+      expect(button?.props).toMatchObject({ disabled: false, onClick: onSaveMap });
+      expect(asVNode(childrenOf(button)[0])?.props?.children).toBe('PNG保存を再試行');
+    }
+  });
+
+  it('ライブ盤面でのみ画像を保存できる', () => {
+    const props = { ...baseProps(), onSaveMap: vi.fn() };
+    expect(findByClass(TopNavBar(props), 'map-save-image')?.props)
+      .toMatchObject({ onClick: props.onSaveMap, disabled: false });
+    expect(findByClass(TopNavBar({ ...props, savingMap: true }), 'map-save-image')?.props)
+      .toMatchObject({ disabled: true });
+    expect(findByClass(TopNavBar({ ...props, timelapseMode: true }), 'map-save-image')).toBeNull();
+  });
+
   it('勢力未参加ユーザーには外交を除く7モードが指定順で表示される', () => {
     const tree = TopNavBar(baseProps());
     expect(collectOverlayModeLabels(tree)).toEqual([

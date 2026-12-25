@@ -46,6 +46,7 @@ uniform float u_zoom;             // 1盤面セルあたりの画面ピクセル
 uniform float u_time;             // 経過秒数（点滅アニメーション用）
 uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交, 6:保護国, 7:開発度ヒートマップ
 uniform int u_showCoreMarker;     // 1: 中核マスの右上印を表示, 0: 非表示
+uniform bool u_exportMap; // 保存用は中立視点で上端から読み出す
 uniform int u_showGrid;           // 1: ズーム時に陸マスグリッド線を表示, 0: 非表示
 uniform ivec2 u_hoverCell;        // ホバー中セル座標（範囲外は -1,-1）
 uniform ivec2 u_selectedCell;     // 選択中セル座標（範囲外は -1,-1）
@@ -138,7 +139,9 @@ vec2 fragToBoardPos(vec2 fragCoord) {
 
 void main() {
   vec2 fBoardSize = vec2(u_boardSize);
-  vec2 boardPos = fragToBoardPos(gl_FragCoord.xy);
+  vec2 pixel = gl_FragCoord.xy;
+  if (u_exportMap) pixel.y = u_drawingBufferSize.y - pixel.y;
+  vec2 boardPos = fragToBoardPos(pixel);
 
   // 盤面外は深い海色
   if (boardPos.x < 0.0 || boardPos.y < 0.0 || boardPos.x >= fBoardSize.x || boardPos.y >= fBoardSize.y) {
@@ -178,7 +181,7 @@ void main() {
     color += vec3(0.009, 0.016, 0.020) * smoothstep(0.88, 1.0, ripple) * smoothstep(0.9, 3.0, u_zoom);
   } else {
     uvec4 fmeta = fid > 0u ? sampleFactionMeta(fid) : uvec4(0u);
-    uint relation = fmeta.r;
+    uint relation = u_exportMap ? 0u : fmeta.r;
     uint factionColorId = fmeta.g;
 
     if (fid == 0u) {
@@ -372,8 +375,8 @@ void main() {
 
   // ズーム時のセルグリッド線描画（陸マスのみ・国境線上は除外・隣接物理ピクセル境界で厳密に1px描画）
   if (u_showGrid == 1 && terrain == 1u && !onBorderEdge && u_zoom >= 10.0) {
-    ivec2 leftCell = ivec2(floor(fragToBoardPos(gl_FragCoord.xy + vec2(-1.0, 0.0))));
-    ivec2 upCell   = ivec2(floor(fragToBoardPos(gl_FragCoord.xy + vec2( 0.0, 1.0))));
+    ivec2 leftCell = ivec2(floor(fragToBoardPos(pixel + vec2(-1.0, 0.0))));
+    ivec2 upCell   = ivec2(floor(fragToBoardPos(pixel + vec2( 0.0, 1.0))));
     if (leftCell.x != cellCoord.x || upCell.y != cellCoord.y) {
       float fade = smoothstep(10.0, 22.0, u_zoom);
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));

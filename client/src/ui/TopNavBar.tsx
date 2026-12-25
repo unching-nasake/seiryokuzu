@@ -53,6 +53,9 @@ export interface TopNavBarProps {
   logoutBusy: boolean;
   logoutUnconfirmed: boolean;
   mobileMenuOpen: boolean;
+  onSaveMap?: () => void;
+  savingMap?: boolean;
+  mapSaveError?: string;
   onViewMap?: () => void;
   mapSettingsOpen: boolean;
   overlayMode: OverlayMode;
@@ -301,6 +304,22 @@ export function TopNavBar(props: TopNavBarProps) {
           </button>
           {mapSettingsOpen && (
             <div class="map-settings-menu">
+              {!timelapseMode && props.onSaveMap && (
+                <button
+                  type="button"
+                  class="map-settings-option map-save-image"
+                  disabled={props.savingMap || !wsConnected}
+                  onClick={props.onSaveMap}
+                >
+                  <div>{props.savingMap ? '画像を作成中…' : props.mapSaveError ? 'PNG保存を再試行' : '盤面全体をPNGで保存'}</div>
+                  <div class="map-settings-option-desc">
+                    {!wsConnected ? '再接続後に保存できます' : overlayMode === 5 ? '中立視点のため勢力色で保存します' : '現在のマップ設定を反映した中立視点'}
+                  </div>
+                </button>
+              )}
+              {!timelapseMode && props.mapSaveError && (
+                <div class="map-save-error" role="alert">{props.mapSaveError}</div>
+              )}
               <div class="map-settings-title">表示モード</div>
               <div class="map-settings-modes">
                 {OVERLAY_LABELS.filter(
