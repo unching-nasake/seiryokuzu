@@ -136,6 +136,34 @@ async fn signed_wait_survives_loss_of_last_joint_battle_until_due() {
 }
 
 #[tokio::test]
+async fn replacement_front_needs_a_new_signature_and_effective_tick() {
+    let (state, addr, generation) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
+        alliance_id: 1, expected_member_id: Some(2),
+    }).await.status(), StatusCode::OK);
+    assert!(advance_ceasefires(&state, 1).await.is_empty());
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert!(advance_ceasefires(&state, 29).await.is_empty());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(), 2);
+    assert_eq!(advance_ceasefires(&state, 1).await.len(), 1);
+    assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+        .fetch_all(&state.pool).await.unwrap(), vec![(2,3)]);
+    assert!(advance_ceasefires(&state, 1).await.is_empty());
+}
+
+#[tokio::test]
 async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
     let (state, addr) = two_leaders().await;
     insert_test_user(&state.pool, "tok_z", "tok_z").await;
