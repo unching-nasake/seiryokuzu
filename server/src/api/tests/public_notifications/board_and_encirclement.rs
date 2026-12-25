@@ -1308,10 +1308,10 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
 }
 
 #[tokio::test]
-async fn adjacent_core_cell_requires_economy_diplomacy_even_without_encirclement() {
+async fn adjacent_core_cell_requires_wars_but_not_protectorates() {
     let pool = init_memory_db().await.unwrap();
     let mut board = Board::from_terrain(50, 50, &vec![1; 50 * 50]);
-    // 中核隣接で包囲診断を短絡し、収支計算だけが保護関係を参照する。
+    // 中核隣接でも旧中核割増のため交戦情報は必要。保護関係は不要。
     for x in [10, 11] {
         let idx = board.idx(x, 10);
         board.cells[idx].faction_id = 1;
@@ -1324,10 +1324,16 @@ async fn adjacent_core_cell_requires_economy_diplomacy_even_without_encirclement
         ConnectInfo("127.0.0.1:41204".parse().unwrap()),
         State(Arc::clone(&state)), HeaderMap::new(), Query(BoardCellQuery { x: 11, y: 10 }),
     );
-    sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
+    sqlx::query("WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<5001)
+        INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) SELECT 1,i,i+5000,'now' FROM n")
+        .execute(&state.pool).await.unwrap();
+    assert!(crate::db::wars::load_active_enemy_fids(&state.pool, 1, 1).await.unwrap().is_empty());
+    sqlx::query("ALTER TABLE diplomacy_wars RENAME TO unavailable_wars")
         .execute(&state.pool).await.unwrap();
     assert_eq!(cell().await.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    sqlx::query("ALTER TABLE unavailable_protectorates RENAME TO protectorates")
+    sqlx::query("ALTER TABLE unavailable_wars RENAME TO diplomacy_wars")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
         .execute(&state.pool).await.unwrap();
     let resp = cell().await;
     assert_eq!(resp.status(), StatusCode::OK);

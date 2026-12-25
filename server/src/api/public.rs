@@ -1127,42 +1127,9 @@ pub async fn get_board_cell(
         && faction_id != 0
         && !is_core
     {
-        let fid_i64 = i64::from(faction_id);
-        let enemy_fids = if let Ok(cached) =
-            state.read_diplomacy_cache(season_id, std::time::Duration::from_secs(2))
-        {
-            let extinct_factions =
-                match crate::db::wars::load_extinct_faction_ids(&state.pool, season_id).await {
-                    Ok(set) => set,
-                    Err(e) => return api_internal_err("包囲判定用解散待ち勢力の取得失敗", e),
-                };
-            if extinct_factions.contains(&faction_id) {
-                std::collections::HashSet::new()
-            } else {
-                let mut set = std::collections::HashSet::new();
-                for w in &cached.wars {
-                    let fa = w.get("faction_a").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let fb = w.get("faction_b").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let other = if fa == fid_i64 {
-                        fb
-                    } else if fb == fid_i64 {
-                        fa
-                    } else {
-                        0
-                    };
-                    if let Ok(ef) = u16::try_from(other) {
-                        if ef != 0 && !extinct_factions.contains(&ef) {
-                            set.insert(ef);
-                        }
-                    }
-                }
-                set
-            }
-        } else {
-            match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
-                Ok(set) => set,
-                Err(e) => return api_internal_err("包囲判定用戦争情報の取得失敗", e),
-            }
+        let enemy_fids = match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
+            Ok(set) => set,
+            Err(e) => return api_internal_err("包囲判定用戦争情報の取得失敗", e),
         };
         let obviously_not_encircled = if enemy_fids.is_empty() {
             true
@@ -1390,13 +1357,13 @@ pub async fn get_board_cell(
     let mut encirclement_json = encirclement_json;
     let (settlement_upkeep, upkeep_no_own_port, upkeep_enemy_old_core, supply_status, supply_elapsed_ticks, supply_limit_ticks) =
         if is_land && faction_id != 0 && !is_core {
-            let (wars, _protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
+            let enemy_fids = match crate::db::wars::load_active_enemy_fids(&state.pool, season_id, faction_id).await {
                 Ok(data) => data,
                 Err(e) => return api_internal_err("マス詳細用外交情報の取得失敗", e),
             };
             let support_opt = if let Some(s) = cached_support.take() {
                 Some(s)
-            } else if !wars.is_empty() {
+            } else if !enemy_fids.is_empty() {
                 // 戦役に属さない旧形式の戦争だけなら共同参戦支援は成立しない。
                 match sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS(SELECT 1 FROM diplomacy_wars
@@ -1419,18 +1386,7 @@ pub async fn get_board_cell(
             } else {
                 None
             };
-            let enemy_fids: std::collections::HashSet<u16> = wars
-                .iter()
-                .filter_map(|&(a, b)| {
-                    if a == faction_id {
-                        Some(b)
-                    } else if b == faction_id {
-                        Some(a)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let wars = enemy_fids.iter().map(|&enemy| crate::board::war_pair_u16(faction_id, enemy)).collect();
             let state_bg = Arc::clone(&state);
             let enc_req = rules_cfg.encirclement_capture_ticks;
             let sc_req = rules_cfg.supply_cut_abandon_ticks;
