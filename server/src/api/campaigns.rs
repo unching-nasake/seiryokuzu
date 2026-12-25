@@ -135,7 +135,16 @@ async fn change(
         .bind(uid).bind(a).bind(b).bind(joining||accepting).bind(war).bind(joining).fetch_all(&mut *tx).await.map_err(db)?;
     let mut reject_cd_key = None;
     let msg = if joining {
-        "侵略参戦"
+        let attacking: bool = sqlx::query_scalar(
+            "SELECT attacking FROM war_members WHERE war_id=?1 AND fid=?2",
+        )
+        .bind(war)
+        .bind(fid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .unwrap_or(true);
+        if attacking { "侵略参戦" } else { "防衛参戦" }
     } else {
         let other = b;
         match action {
