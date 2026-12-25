@@ -737,7 +737,40 @@ export function planMultiSelectExecution(
     if (!keys) initialSupply.set(fid, keys = new Set());
     return keys;
   };
+  // 共同敵に依存する補給は仮取得で失われる。候補の解放履歴とは分け、
+  // 現在の所有者・中核・敵境界で、選択する成分だけを再確認する。
+  const jointOwners = new Set(Object.keys(params.seaSupplySupport ?? {}).map(k => Number(k.split(':')[0])));
+  // 取得側の成分は拡大するだけなので、証拠となる敵境界が残る間は再探索不要。
+  const jointByCell = new Map<number, { enemy: number; contacts: Set<number> }>();
+  const virtualBoard = {
+    ownerAt, isCoreCell,
+    onJointSupply(cells: number[], enemy: number, contacts: Set<number>) {
+      const proof = { enemy, contacts };
+      for (const key of cells) jointByCell.set(key, proof);
+    },
+  };
+  const recheckJointSupply = (key: number, fid: number): boolean => {
+    const proof = jointByCell.get(key);
+    if (proof && !extinct.has(proof.enemy)) {
+      for (const contact of proof.contacts) {
+        if (ownerAt(contact) === proof.enemy) return true;
+        proof.contacts.delete(contact);
+      }
+    }
+    const connected = fid === params.myFactionId ? virtualCoreConnected : virtualCoreConnectedByAlly.get(fid);
+    if (connected?.has(key) || encScanCache.coreConnectedCellsByFaction.get(fid)?.has(key)) return true;
+    return isCellSupplied(
+      rawCells, boardWidth, key % boardWidth, Math.floor(key / boardWidth), fid,
+      encScanCache, boardHeight, virtualCorePortSeasByAlly.get(fid), connected,
+      fid === params.myFactionId ? virtualUnsupplied : virtualUnsuppliedByAlly.get(fid),
+      undefined, virtualSeaSupplySupport ?? params.seaSupplySupport,
+      virtualCorePortSeasByAlly, indexIsolation, undefined, virtualBoard
+    );
+  };
   const isOwnCellSuppliedAt = (key: number): boolean => {
+    if (virtualAcquired.size && jointOwners.has(params.myFactionId)) {
+      return recheckJointSupply(key, params.myFactionId);
+    }
     if (virtualSupplied.has(key)) return true;
     if (virtualUnsupplied.has(key)) return false;
     if (ownerAt(key) !== params.myFactionId) return false;
@@ -762,7 +795,7 @@ export function planMultiSelectExecution(
       virtualSeaSupplySupport ?? params.seaSupplySupport,
       virtualCorePortSeasByAlly,
       indexIsolation,
-      componentKeys(params.myFactionId)
+      componentKeys(params.myFactionId), virtualBoard
     );
     if (ok) {
       virtualSupplied.add(key);
@@ -794,7 +827,9 @@ export function planMultiSelectExecution(
             virtualUnsuppliedByAlly.set(adjFid, allyUnsupplied);
           }
           if (
-            virtualAllies.get(key) === adjFid ||
+            virtualAcquired.size && jointOwners.has(adjFid)
+              ? recheckJointSupply(key, adjFid)
+              : virtualAllies.get(key) === adjFid ||
             virtualSuppliedByAlly.get(adjFid)?.has(key) ||
             (!allyUnsupplied.has(key) &&
               isCellSupplied(
@@ -812,7 +847,7 @@ export function planMultiSelectExecution(
                 virtualSeaSupplySupport ?? params.seaSupplySupport,
                 virtualCorePortSeasByAlly,
                 indexIsolation,
-                componentKeys(adjFid)
+                componentKeys(adjFid), virtualBoard
               ))
           ) {
             if (!ally || adjFid < ally) ally = adjFid;
@@ -1424,6 +1459,15 @@ export function planMultiSelectExecution(
     const owner = ally || params.myFactionId;
     const corePrio = getCorePriorityIfChosen(chosen, owner);
     virtualAcquired.add(chosen.key);
+    if (jointOwners.has(owner)) {
+      for (let y = Math.max(0, chosen.y - 1); y <= Math.min(boardHeight - 1, chosen.y + 1); y++) {
+        for (let x = Math.max(0, chosen.x - 1); x <= Math.min(boardWidth - 1, chosen.x + 1); x++) {
+          const key = cellKey(x, y, boardWidth);
+          const proof = jointByCell.get(key);
+          if (proof && ownerAt(key) === owner) jointByCell.set(chosen.key, proof);
+        }
+      }
+    }
     let addedNewPortSea = false;
     const addedPortSeas = new Set<number>();
     if (ally) {
@@ -1752,9 +1796,15 @@ export function planMultiSelectExecution(
     let chosen: PaintCandidate;
 
     if (chosenCandIdx >= 0) {
+      chosen = candidates[chosenCandIdx];
+      if (virtualAcquired.size && jointOwners.size &&
+          !(chosen.kind === 'reinforce' ? isOwnCellSuppliedAt(chosen.key)
+            : adjacentOwner(chosen.x, chosen.y, chosen.targetFactionId))) {
+        // ヒープ登録時から補給が変化。後の開港や海越え探索には残す。
+        continue;
+      }
       processed[chosenCandIdx] = 1;
       remainingCount -= 1;
-      chosen = candidates[chosenCandIdx];
       if (chosen.kind === 'reinforce') {
         costAp = chosen.baseCost;
       } else {

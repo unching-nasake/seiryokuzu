@@ -567,3 +567,23 @@ describe('multiPaint (alliance & core)', () => {
     ]);
   });
 });
+
+it('共同敵との最後の接触を失うと共同港だけでは内陸に進めない', () => {
+  for (const [contact, ownPort] of [[false, false], [true, false], [false, true]]) {
+    const size = 50;
+    const buf = createLandBoard(size);
+    for (let x = 0; x < size; x++) setCell(buf, size, x, 2, { land: false });
+    for (const [x, y, factionId, isCore] of [
+      [1, 10, 1, true], [4, 3, 1, false], [5, 3, 3, false],
+      [4, 1, 2, true], [10, 10, 3, true],
+      [3, 3, contact ? 3 : 0, false], [10, 1, ownPort ? 1 : 0, ownPort],
+    ] as const) {
+      if (factionId) setCell(buf, size, x, y, { factionId, layers: 1, isCore });
+    }
+    const plan = planMultiSelectExecution(buf, size, [{ x: 5, y: 3 }, { x: 6, y: 4 }],
+      baseParams({ warFactionIds: new Set([3]), initialCoreRemaining: 0,
+        support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid));
+    expect(plan.executable.map(e => e.x)).toEqual(contact || ownPort ? [5, 6] : [5]);
+  }
+});

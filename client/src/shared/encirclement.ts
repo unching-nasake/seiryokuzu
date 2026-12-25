@@ -828,6 +828,12 @@ type IsolationObserver = (
   owner: number, cells: readonly number[], seas: ReadonlySet<number>, enemies: ReadonlySet<number>
 ) => void;
 
+interface SupplyView {
+  ownerAt(key: number): number;
+  isCoreCell(key: number): boolean;
+  onJointSupply(cells: number[], enemy: number, contacts: Set<number>): void;
+}
+
 function isAnyCellSuppliedBfs(
   rawCells: Uint8Array<ArrayBufferLike>,
   boardWidth: number,
@@ -842,7 +848,8 @@ function isAnyCellSuppliedBfs(
   seaSupplySupport?: SeaSupplySupport,
   extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>,
   onIsolation?: IsolationObserver,
-  planSupplied?: Set<number>
+  planSupplied?: Set<number>,
+  virtual?: SupplyView
 ): boolean {
   if (seeds.length === 0 || factionId <= 0) return false;
   // 仮想取得は同じ盤面でも補給経路が異なるため、確定盤面の正判定と分離する。
@@ -871,7 +878,7 @@ function isAnyCellSuppliedBfs(
     const idx = seeds[i];
     if (supplied?.has(idx) || extraSuppliedKeys?.has(idx)) return true;
     const off = idx * CELL_BYTES;
-    if ((rawCells[off + 3] & 0x01) !== 0) return true;
+    if (virtual ? virtual.isCoreCell(idx) : (rawCells[off + 3] & 0x01) !== 0) return true;
     if (!unsuppliedKeys?.has(idx)) pendingSeedCount++;
   }
   if (pendingSeedCount === 0) return false;
@@ -912,6 +919,7 @@ function isAnyCellSuppliedBfs(
     const compVisited: number[] = [start];
     visitedAll.add(start);
     const queue: number[] = [start];
+    const contacts = virtual && hasAlliedSupport ? new Map<number, Set<number>>() : undefined;
     const touchedSeas = hasAlliedSupport || onIsolation ? new Set<number>() : null;
     const adjacentEnemies = hasAlliedSupport || onIsolation ? new Set<number>() : null;
     let head = 0;
@@ -945,9 +953,9 @@ function isAnyCellSuppliedBfs(
           }
           const noff = nidx * CELL_BYTES;
           if ((rawCells[noff] & 0x01) !== 1) continue;
-          const nfid = rawCells[noff + 4] | (rawCells[noff + 5] << 8);
+          const nfid = virtual?.ownerAt(nidx) ?? (rawCells[noff + 4] | (rawCells[noff + 5] << 8));
           if (nfid === factionId) {
-            if ((rawCells[noff + 3] & 0x01) !== 0) return true;
+            if (virtual ? virtual.isCoreCell(nidx) : (rawCells[noff + 3] & 0x01) !== 0) return true;
             if (!visitedAll.has(nidx) && !unsuppliedKeys?.has(nidx)) {
               visitedAll.add(nidx);
               compVisited.push(nidx);
@@ -955,6 +963,11 @@ function isAnyCellSuppliedBfs(
             }
           } else if (adjacentEnemies && nfid !== 0) {
             adjacentEnemies.add(nfid);
+            if (contacts) {
+              let keys = contacts.get(nfid);
+              if (!keys) contacts.set(nfid, keys = new Set());
+              keys.add(nidx);
+            }
           }
         }
       }
@@ -979,6 +992,7 @@ function isAnyCellSuppliedBfs(
           const allyVirtualPortSeas = extraCorePortSeasByFaction?.get(allyFid);
           for (const sid of touchedSeas) {
             if (allyPortSeas.has(sid) || Boolean(allyVirtualPortSeas?.has(sid))) {
+              if (contacts) virtual?.onJointSupply(compVisited, efid, contacts.get(efid)!);
               if (supplied) for (const key of compVisited) supplied.add(key);
               return true;
             }
@@ -1014,7 +1028,8 @@ export function isCellSupplied(
   seaSupplySupport?: SeaSupplySupport,
   extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>,
   onIsolation?: IsolationObserver,
-  planSupplied?: Set<number>
+  planSupplied?: Set<number>,
+  virtual?: SupplyView
 ): boolean {
   if (
     factionId <= 0 ||
@@ -1030,7 +1045,7 @@ export function isCellSupplied(
   const idx = y * boardWidth + x;
   const off = idx * CELL_BYTES;
   if ((rawCells[off] & 0x01) !== 1) return false;
-  if ((rawCells[off + 4] | (rawCells[off + 5] << 8)) !== factionId) return false;
+  if ((virtual?.ownerAt(idx) ?? (rawCells[off + 4] | (rawCells[off + 5] << 8))) !== factionId) return false;
   return isAnyCellSuppliedBfs(
     rawCells,
     boardWidth,
@@ -1045,7 +1060,8 @@ export function isCellSupplied(
     seaSupplySupport,
     extraCorePortSeasByFaction,
     onIsolation,
-    planSupplied
+    planSupplied,
+    virtual
   );
 }
 

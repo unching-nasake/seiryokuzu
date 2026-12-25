@@ -1605,3 +1605,33 @@ fn neutral_claim_does_not_merge_sea_and_joint_enemy_across_disconnected_componen
         )
         .is_ok());
 }
+
+#[test]
+fn joint_port_after_last_enemy_contact() {
+    for (contact, own_port) in [(false, false), (true, false), (false, true)] {
+        let mut terrain = vec![1; 2500];
+        terrain[100..150].fill(0);
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        for (x, y, owner, core) in [
+            (1, 10, 1, true), (4, 3, 1, false), (5, 3, 3, false),
+            (4, 1, 2, true), (10, 10, 3, true),
+            (3, 3, if contact { 3 } else { 0 }, false),
+            (10, 1, if own_port { 1 } else { 0 }, own_port),
+        ] {
+            let idx = board.idx(x, y);
+            board.cells[idx].faction_id = owner;
+            board.cells[idx].layers = u8::from(owner != 0);
+            board.cells[idx].set_core(core);
+            board.mark_chunk_dirty(x, y);
+        }
+        board.support.insert((1, 3), vec![1, 2].into());
+        let first = board.evaluate_action(5, 3, 1, ActionMode::Paint, 1).unwrap();
+        let (cell, _) = board.apply_evaluated_action(5, 3, 1, 1, 1, first, false);
+        assert_eq!(cell.faction_id, 1);
+        let second = board.evaluate_action(6, 4, 1, ActionMode::Paint, 1);
+        assert_eq!(second.is_ok(), contact || own_port);
+        if let Ok(eval) = second {
+            assert_eq!(board.apply_evaluated_action(6, 4, 1, 1, 1, eval, false).0.faction_id, 1);
+        }
+    }
+}
