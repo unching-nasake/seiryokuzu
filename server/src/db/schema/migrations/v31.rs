@@ -129,9 +129,11 @@ pub(in crate::db::schema) async fn migrate_schema_v31(conn: &mut SqliteConnectio
 
         // factions を参照するビューとトリガを退避・一時削除し、再構築後に元の定義をそのまま復元する
         // （PRAGMA legacy_alter_table に頼らず同一トランザクション内で原子的にロールバック可能にする）
-        let dep_objects: [(&str, &str); 8] = [
+        let dep_objects: [(&str, &str); 10] = [
+            ("view", "live_alliance_members"),
             ("view", "war_roster"),
             ("view", "war_joint"),
+            ("view", "joint_fronts"),
             ("view", "resolved_schedules"),
             ("trigger", "sign_camps"),
             ("trigger", "archive_group_member"),

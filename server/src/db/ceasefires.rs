@@ -127,7 +127,7 @@ pub async fn advance_at_tick_with_plans(
             // 無所属の保護国・宗主国には別勢力の合意を引き継がせない。
             let (rep1,rep2) = (a,b);
             let joint_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
-                "SELECT faction_a, faction_b, rep_a, rep_b FROM war_joint WHERE war_id = ?1 AND rep_a IN (?2,?3) AND rep_b IN (?2,?3) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4)))",
+                "SELECT faction_a, faction_b, rep_a, rep_b FROM joint_fronts WHERE war_id = ?1 AND rep_a IN (?2,?3) AND rep_b IN (?2,?3) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4)))",
             )
             .bind(war).bind(rep1).bind(rep2).bind(&signed_pairs)
             .fetch_all(&mut **tx)
@@ -939,8 +939,15 @@ async fn end_joint_scope(
     // 脱退済み勢力との交戦を残し、参加者の侵攻指定だけを再評価する。
     let ids:Vec<i64>=sqlx::query_scalar("SELECT faction_a FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4))) UNION SELECT faction_b FROM war_joint WHERE war_id=?1 AND (?2 IS NULL OR (rep_a IN (?2,?3) AND rep_b IN (?2,?3))) AND (?4 IS NULL OR (faction_a,faction_b) IN (SELECT value->>0,value->>1 FROM json_each(?4)))")
         .bind(war).bind(a).bind(b).bind(signed_pairs).fetch_all(&mut *db).await?;
+    // 現在も同じ席の署名済み待機だけを解消する。実交戦がなくても履行する。
+    let resolved_waits = if let Some(pairs) = signed_pairs {
+        sqlx::query("DELETE FROM war_wait WHERE war_id=?1 AND
+            (min(attacker,defender),max(attacker,defender)) IN
+            (SELECT value->>0,value->>1 FROM json_each(?2))")
+            .bind(war).bind(pairs).execute(&mut *db).await?.rows_affected()
+    } else { 0 };
     if ids.is_empty() {
-        return Ok(false);
+        return Ok(resolved_waits > 0);
     }
     if ticks > 0 {
         sqlx::query(
@@ -999,7 +1006,7 @@ async fn end_joint_scope(
     // 脱退国の個別戦が残っていても、一括停戦で終了する陣営同士の自動参戦待ちは同じTXで削除する。
     sqlx::query(
         "DELETE FROM war_wait
-         WHERE war_id = ?1
+         WHERE war_id = ?1 AND ?4 IS NULL
            AND EXISTS (
              SELECT 1
              FROM war_roster a

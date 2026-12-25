@@ -258,20 +258,72 @@ pub(super) async fn migrate_schema_v37(conn: &mut sqlx::SqliteConnection) -> Res
               AND ((a.representative=NEW.sender AND b.representative=NEW.recipient)
                 OR (b.representative=NEW.sender AND a.representative=NEW.recipient));
          END",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+// v38: 署名の両席を現役代表に解決し、実交戦と防衛待機を同じ条件で扱う。
+pub(super) async fn migrate_schema_v38(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("CREATE VIEW IF NOT EXISTS live_alliance_members AS
+        SELECT m.* FROM alliance_members m JOIN factions f ON f.id=m.faction_id
+        AND f.season_id=m.season_id WHERE f.is_extinct=0")
+        .execute(&mut *conn).await?;
+    sqlx::query("DROP VIEW IF EXISTS war_roster")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+          CASE
+            WHEN f.is_extinct=1 THEN NULL
+            WHEN p.seat IS NULL THEN p.fid
+            WHEN m.alliance_id IS NOT NULL THEN
+              (SELECT faction_id FROM live_alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+            WHEN p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id) THEN p.fid
+            ELSE NULL
+          END representative,
+          (p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)) protectorate_active,
+          (p.defense_protectorate_id IS NULL
+            OR EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.defense_protectorate_id AND pr.suzerain_faction_id=p.defense_suzerain_fid)
+            OR EXISTS(SELECT 1 FROM diplomacy_wars dw WHERE dw.season_id=c.season_id AND dw.war_id=p.war_id
+                      AND (dw.faction_a=p.defense_suzerain_fid OR dw.faction_b=p.defense_suzerain_fid))
+            OR EXISTS(SELECT 1 FROM war_wait ww WHERE ww.war_id=p.war_id AND ww.defender=p.defense_suzerain_fid)
+          ) defense_invite_active
+          FROM war_members p JOIN campaigns c ON c.id=p.war_id
+          LEFT JOIN alliance_members m ON p.seat=m.id
+          LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+    )
+    .execute(&mut *conn)
+    .await?;
+    for sql in [
+        "DROP VIEW IF EXISTS joint_fronts",
+        "CREATE VIEW joint_fronts AS
+         SELECT * FROM war_joint
+         UNION ALL
+         SELECT w.war_id,min(w.attacker,w.defender),max(w.attacker,w.defender),
+                a.representative,b.representative
+         FROM war_wait w
+         JOIN war_roster a ON a.war_id=w.war_id AND a.fid=min(w.attacker,w.defender)
+         JOIN war_roster b ON b.war_id=w.war_id AND b.fid=max(w.attacker,w.defender)
+         WHERE a.representative IS NOT NULL AND b.representative IS NOT NULL
+           AND (a.seat IS NULL OR a.alliance_id IS NOT NULL)
+           AND (b.seat IS NULL OR b.alliance_id IS NOT NULL)
+           AND (a.alliance_id IS NOT NULL OR b.alliance_id IS NOT NULL)",
         "DROP VIEW IF EXISTS resolved_schedules",
         "CREATE VIEW resolved_schedules AS
          SELECT s.*, NULL AS signed_pairs,
             CASE
                 WHEN s.war_id = 0 THEN s.sender
                 WHEN a.schedule_rowid IS NULL THEN NULL
-                WHEN a.alliance IS NULL THEN s.sender
-                ELSE (SELECT faction_id FROM alliance_members WHERE alliance_id = a.alliance ORDER BY designated DESC, id LIMIT 1)
+                WHEN a.alliance IS NULL THEN (SELECT id FROM factions WHERE id=s.sender AND season_id=s.season_id AND is_extinct=0)
+                ELSE (SELECT faction_id FROM live_alliance_members WHERE alliance_id = a.alliance ORDER BY designated DESC, id LIMIT 1)
             END rep1,
             CASE
                 WHEN s.war_id = 0 THEN s.recipient
                 WHEN b.schedule_rowid IS NULL THEN NULL
-                WHEN b.alliance IS NULL THEN s.recipient
-                ELSE (SELECT faction_id FROM alliance_members WHERE alliance_id = b.alliance ORDER BY designated DESC, id LIMIT 1)
+                WHEN b.alliance IS NULL THEN (SELECT id FROM factions WHERE id=s.recipient AND season_id=s.season_id AND is_extinct=0)
+                ELSE (SELECT faction_id FROM live_alliance_members WHERE alliance_id = b.alliance ORDER BY designated DESC, id LIMIT 1)
             END rep2
          FROM ceasefire_schedules s
          LEFT JOIN signed_schedule_camps a ON a.schedule_rowid = s.rowid AND a.side = 0
@@ -282,7 +334,7 @@ pub(super) async fn migrate_schema_v37(conn: &mut sqlx::SqliteConnection) -> Res
             CASE WHEN p.sender_is_a THEN j.rep_a ELSE j.rep_b END AS rep1,
             CASE WHEN p.sender_is_a THEN j.rep_b ELSE j.rep_a END AS rep2
          FROM ceasefire_schedules s JOIN signed_schedule_pairs p ON p.schedule_rowid=s.rowid
-         JOIN war_joint j ON j.war_id=s.war_id AND j.faction_a=p.faction_a AND j.faction_b=p.faction_b
+         JOIN joint_fronts j ON j.war_id=s.war_id AND j.faction_a=p.faction_a AND j.faction_b=p.faction_b
          JOIN war_members a ON a.war_id=j.war_id AND a.fid=j.faction_a AND a.seat IS p.seat_a
          JOIN war_members b ON b.war_id=j.war_id AND b.fid=j.faction_b AND b.seat IS p.seat_b
          GROUP BY s.rowid,rep1,rep2",

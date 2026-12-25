@@ -88,6 +88,54 @@ async fn campaign_rejection_limits_only_sender_and_allows_reverse_offer() {
 }
 
 #[tokio::test]
+async fn recovered_extinct_leader_cannot_negotiate_for_the_surviving_seat() {
+    let (state, addr, _) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=1").execute(&state.pool).await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(run("tok_x", WarAction::Propose).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(run("tok_y", WarAction::Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", WarAction::Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
+}
+
+#[tokio::test]
+async fn signed_wait_survives_loss_of_last_joint_battle_until_due() {
+    let (state, addr, generation) = alliance_fixture().await;
+    {
+        let mut rules = state.game_rules.write();
+        rules.ceasefire_proposal_ticks = 2;
+        rules.ceasefire_grace_ticks = 1;
+    }
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO diplomacy_truces VALUES(1,1,2,10,'2026')").execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,2,3,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(run("tok_y", WarAction::Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", WarAction::Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
+        alliance_id: 1, expected_member_id: Some(2),
+    }).await.status(), StatusCode::OK);
+    let count = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM war_wait").fetch_one(&state.pool);
+    assert_eq!(count().await.unwrap(), 1);
+    assert_eq!(advance_ceasefires(&state, 3).await.len(), 1);
+    assert_eq!(count().await.unwrap(), 0);
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM diplomacy_truces WHERE faction_a=1 AND faction_b=2").execute(&mut *tx).await.unwrap();
+    assert!(!crate::db::wars::resume_at_tick(&mut tx, 1, 1, 2, 10).await.unwrap());
+    tx.commit().await.unwrap();
+    assert_eq!(sqlx::query_as::<_, (i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+        .fetch_all(&state.pool).await.unwrap(), vec![(2,3)]);
+}
+
+#[tokio::test]
 async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
     let (state, addr) = two_leaders().await;
     insert_test_user(&state.pool, "tok_z", "tok_z").await;

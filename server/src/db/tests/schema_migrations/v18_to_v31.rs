@@ -2229,6 +2229,7 @@ async fn migrate_schema_v36_isolates_schedule_camps_and_skips_ambiguous_legacy()
     // - 予約1 (sender=10, recipient=1) は 10 が 1 回だけ登場する一意な旧予約 -> 移行される
     // - 予約2 (sender=20, recipient=2) と 予約3 (sender=20, recipient=3) は 20 が 2 回登場する特定不能な旧予約 -> 20 側は NULL のまま残す
     for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(1,1,'A',1,1,'x'),(2,1,'B',2,2,'x'),(3,1,'C',3,3,'x')",
         "DROP TRIGGER IF EXISTS sign_camps",
         "DROP TRIGGER IF EXISTS clear_signed_schedule",
         "DROP TABLE IF EXISTS signed_schedule_camps",
@@ -2259,9 +2260,26 @@ async fn migrate_schema_v36_isolates_schedule_camps_and_skips_ambiguous_legacy()
 }
 
 #[tokio::test]
+async fn migrate_schema_v38_selects_surviving_leader_for_legacy_schedule() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at,is_extinct) VALUES(1,1,'A',1,1,'x',1),(2,1,'B',2,2,'x',0)",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'同盟',1)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,2)",
+        "INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,4,1,3,30)",
+        "INSERT INTO signed_schedule_camps SELECT rowid,0,1 FROM ceasefire_schedules",
+        "PRAGMA user_version=37",
+    ] { sqlx::query(sql).execute(&pool).await.unwrap(); }
+    create_schema(&pool).await.unwrap();
+    assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT sender,rep1 FROM resolved_schedules")
+        .fetch_one(&pool).await.unwrap(), (1,2));
+}
+
+#[tokio::test]
 async fn migrate_schema_v37_preserves_v36_signed_schedule() {
     let pool = init_memory_db().await.unwrap();
     for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(7,1,'A',1,1,'x'),(2,1,'B',2,2,'x')",
         "DROP TRIGGER sign_camps",
         "INSERT INTO alliances(id,season_id,name,color_id) VALUES(9,1,'同盟',1)",
         "INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated) VALUES(1,9,7,1)",
