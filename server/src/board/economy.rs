@@ -31,6 +31,29 @@ pub struct CellUpkeepDetail {
     pub enemy_old_core: bool,
 }
 
+#[derive(Clone, Copy)]
+pub enum UpkeepDetails {
+    None,
+    Cell(usize),
+    All,
+}
+
+impl From<bool> for UpkeepDetails {
+    fn from(all: bool) -> Self {
+        if all { Self::All } else { Self::None }
+    }
+}
+
+impl UpkeepDetails {
+    fn includes(self, idx: usize) -> bool {
+        match self {
+            Self::None => false,
+            Self::Cell(target) => target == idx,
+            Self::All => true,
+        }
+    }
+}
+
 /// 盤面全体の勢力収支計算結果（必要時のみマスごとの維持費内訳も保持）
 #[derive(Clone, Debug, Default)]
 pub struct BoardEconomyResult {
@@ -184,7 +207,7 @@ struct ComponentInfo {
 ///
 /// - `abandoned_mask`: `Some` の場合、そのセルインデックス群を仮に空き地として扱う（放棄プレビュー用）。
 /// - `target_factions`: `Some` の場合、該当勢力のみを集計する（保護国移転の正確性が必要な場合は宗主国・保護国を両方含めること）。
-/// - `collect_cell_upkeeps`: `true` の場合、全対象占領地の維持費内訳を `cell_upkeeps` に格納する。
+/// - `collect_cell_upkeeps`: 収支集計は変えず、指定範囲の維持費内訳だけを `cell_upkeeps` に格納する。
 #[allow(clippy::too_many_arguments)]
 pub fn compute_board_economy(
     cells: &[Cell],
@@ -198,8 +221,9 @@ pub fn compute_board_economy(
     rules: &GameRulesConfig,
     abandoned_mask: Option<&HashSet<usize>>,
     target_factions: Option<&HashSet<u16>>,
-    collect_cell_upkeeps: bool,
+    collect_cell_upkeeps: impl Into<UpkeepDetails>,
 ) -> BoardEconomyResult {
+    let details = collect_cell_upkeeps.into();
     let mut result = BoardEconomyResult::default();
     if width == 0 || height == 0 || cells.len() != width * height || development.len() != cells.len()
     {
@@ -352,7 +376,7 @@ pub fn compute_board_economy(
                     enemy_old_core,
                 );
                 upkeep_u64 = upkeep_u64.saturating_add(cost);
-                if collect_cell_upkeeps {
+                if details.includes(idx) {
                     result.cell_upkeeps.insert(
                         idx,
                         CellUpkeepDetail {
@@ -500,7 +524,7 @@ pub fn compute_board_economy(
                         enemy_old_core,
                     );
                     upkeep_u64 = upkeep_u64.saturating_add(cost);
-                    if collect_cell_upkeeps {
+                    if details.includes(idx) {
                         result.cell_upkeeps.insert(
                             idx,
                             CellUpkeepDetail {
@@ -531,7 +555,7 @@ pub fn compute_board_economy(
                         enemy_old_core,
                     );
                     upkeep_u64 = upkeep_u64.saturating_add(cost);
-                    if collect_cell_upkeeps {
+                    if details.includes(idx) {
                         result.cell_upkeeps.insert(
                             idx,
                             CellUpkeepDetail {
@@ -636,6 +660,7 @@ pub fn compute_faction_economy_with_upkeep_details(
     cost_cfg: &CostConfig,
     rules: &GameRulesConfig,
     abandoned_mask: Option<&HashSet<usize>>,
+    details: UpkeepDetails,
 ) -> BoardEconomyResult {
     let mut targets = HashSet::new();
     if faction_id != 0 {
@@ -660,7 +685,7 @@ pub fn compute_faction_economy_with_upkeep_details(
         rules,
         abandoned_mask,
         Some(&targets),
-        true,
+        details,
     )
 }
 
@@ -683,6 +708,28 @@ mod tests {
         board.cells[idx].layers = 1;
         board.cells[idx].set_core(is_core);
         board.cell_development[idx] = dev;
+    }
+
+    #[test]
+    fn upkeep_details_limit_entries_without_changing_totals() {
+        let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        for (i, cell) in board.cells.iter_mut().take(100_001).enumerate() {
+            cell.faction_id = 1;
+            cell.layers = 1;
+            cell.set_core(i == 0);
+        }
+        let compute = |details| compute_faction_economy_with_upkeep_details(
+            &board, 1, &HashSet::new(), &[], &CostConfig::default(),
+            &GameRulesConfig::default(), None, details,
+        );
+        let all = compute(UpkeepDetails::All);
+        assert_eq!(all.cell_upkeeps.len(), 100_000);
+        let none = compute(UpkeepDetails::None);
+        assert_eq!(none.cell_upkeeps.capacity(), 0);
+        assert_eq!(none.by_faction, all.by_faction);
+        let one = compute(UpkeepDetails::Cell(91234));
+        assert_eq!(one.by_faction, all.by_faction);
+        assert_eq!(one.cell_upkeeps, HashMap::from([(91234, all.cell_upkeeps[&91234])]));
     }
 
     #[test]
@@ -779,7 +826,7 @@ mod tests {
         let cost = CostConfig::default();
         let rules = GameRulesConfig::default();
         let detail = compute_faction_economy_with_upkeep_details(
-            &board, 1, &wars, &[], &cost, &rules, None,
+            &board, 1, &wars, &[], &cost, &rules, None, UpkeepDetails::All,
         );
         // 出発港 (10,6): d_core = 8, 上陸地点 (20,6): cheb = 10 -> entry_dist = 18
         assert_eq!(detail.cell_upkeeps[&board.idx(20, 6)].distance, 18);
@@ -803,7 +850,7 @@ mod tests {
             &[],
             &cost,
             &rules,
-            Some(&abandoned),
+            Some(&abandoned), UpkeepDetails::All,
         );
         let far_after = after.cell_upkeeps[&board.idx(21, 8)];
         assert_eq!(far_after.distance, 19);

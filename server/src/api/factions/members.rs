@@ -627,6 +627,7 @@ where
                     &cost_bg,
                     &rules_bg,
                     None,
+                    crate::board::UpkeepDetails::None,
                 )
                 .by_faction
                 .get(&fid_u16)

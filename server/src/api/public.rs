@@ -1492,7 +1492,7 @@ pub async fn get_board_cell(
                     &rules_bg,
                     None,
                     Some(&targets),
-                    true,
+                    crate::board::UpkeepDetails::Cell(cell_idx),
                 );
                 let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
                 let status = crate::board::inspect_cell_supply_status_on_snapshot(
