@@ -83,6 +83,7 @@ export function BasicsTab({ season, confirmed }: { season: SeasonStatus; confirm
             {map.max_lake_count !== 0 && map.max_lake_area_pct != null && `湖1つの最大面積は、その湖を埋め戻したときの陸塊面積の${map.max_lake_area_pct}%です。例えば埋め戻した陸塊が1,000マスなら最大${map.max_lake_area_pct * 10}マスです。`}</p>
         </Details>}
         <p>同じ領土でも、目的に合わせて見え方を変えられます。</p>
+        <p>ライブ中は「盤面全体をPNGで保存」で、現在の表示モードと勢力名の設定を反映した全景を保存できます。中核の印とグリッドは画像の倍率に応じて表示されます。自勢力や交戦相手の強調、選択枠、ミニマップは含みません。外交モードでは勢力色で保存します。</p>
         <HelpComparison>
           <div><strong>標準</strong>　自由に描いた色を表示<HelpBoard rows={['.AYA.','AYYYA','.AYA.']} label="黄色の模様" /></div>
           <div><strong>勢力色</strong>　所属ごとに色を統一<HelpBoard rows={['.AAA.','AAAAA','.AAA.']} label="同じ領土がすべて水色" /></div>

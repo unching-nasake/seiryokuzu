@@ -25,6 +25,8 @@ function fragToBoardPos(
 
 describe('ズーム時グリッド線シェーダー', () => {
   it('必要な uniform と描画条件が定義され、旧クランプ式や未使用 v_uv が残っていない', () => {
+    expect(FRAGMENT_SHADER_SRC).toContain('uint relation = u_exportMap ? 0u : fmeta.r;');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (u_exportMap) pixel.y = u_drawingBufferSize.y - pixel.y;');
     expect(VERTEX_SHADER_SRC).not.toContain('v_uv');
     expect(FRAGMENT_SHADER_SRC).not.toContain('v_uv');
     expect(FRAGMENT_SHADER_SRC).not.toContain('clamp(1.0 / u_zoom, 0.02, 0.08)');
@@ -35,8 +37,8 @@ describe('ズーム時グリッド線シェーダー', () => {
     expect(FRAGMENT_SHADER_SRC).toContain(
       'if (u_showGrid == 1 && terrain == 1u && !onBorderEdge && u_zoom >= 10.0)'
     );
-    expect(FRAGMENT_SHADER_SRC).toContain('ivec2 leftCell = ivec2(floor(fragToBoardPos(gl_FragCoord.xy + vec2(-1.0, 0.0))));');
-    expect(FRAGMENT_SHADER_SRC).toContain('ivec2 upCell   = ivec2(floor(fragToBoardPos(gl_FragCoord.xy + vec2( 0.0, 1.0))));');
+    expect(FRAGMENT_SHADER_SRC).toContain('ivec2 leftCell = ivec2(floor(fragToBoardPos(pixel + vec2(-1.0, 0.0))));');
+    expect(FRAGMENT_SHADER_SRC).toContain('ivec2 upCell   = ivec2(floor(fragToBoardPos(pixel + vec2( 0.0, 1.0))));');
   });
 
   it('多様なズーム倍率・DPR・端数カメラ位置で全セル境界にちょうど1物理ピクセルの線が引かれる', () => {

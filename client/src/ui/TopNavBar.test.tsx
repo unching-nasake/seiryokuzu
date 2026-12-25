@@ -226,6 +226,15 @@ describe('TopNavBar 表示モード一覧', () => {
       onLogout: vi.fn(),
     }) as unknown as TopNavBarProps;
 
+  it('ライブ盤面でのみ画像を保存できる', () => {
+    const props = { ...baseProps(), onSaveMap: vi.fn() };
+    expect(findByClass(TopNavBar(props), 'map-save-image')?.props)
+      .toMatchObject({ onClick: props.onSaveMap, disabled: false });
+    expect(findByClass(TopNavBar({ ...props, savingMap: true }), 'map-save-image')?.props)
+      .toMatchObject({ disabled: true });
+    expect(findByClass(TopNavBar({ ...props, timelapseMode: true }), 'map-save-image')).toBeNull();
+  });
+
   it('勢力未参加ユーザーには外交を除く7モードが指定順で表示される', () => {
     const tree = TopNavBar(baseProps());
     expect(collectOverlayModeLabels(tree)).toEqual([

@@ -40,6 +40,7 @@ import {
   resolveNextOverlayMode,
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
+import { saveLiveMapImage } from './liveMapImage';
 import { TopNavBar } from './TopNavBar';
 import { useCompactViewport } from './useCompactViewport';
 import { useMultiSelectController } from './useMultiSelectController';
@@ -1968,6 +1969,27 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     addToast,
   });
 
+  const [savingMap, setSavingMap] = useState(false);
+  async function handleSaveMap() {
+    if (savingMap || timelapseModeRef.current) return;
+    const renderer = rendererRef.current;
+    if (!renderer || !boardLoaded || !boardSyncedRef.current || renderer.hasPendingBoardUpload ||
+        renderer.overlayMode !== effectiveOverlayMode) {
+      addToast('盤面の同期後にもう一度お試しください', 'info');
+      return;
+    }
+    setSavingMap(true);
+    setMapSettingsOpen(false);
+    try {
+      await saveLiveMapImage(renderer, factionLabelsRef.current, factionMap,
+        diplomacy.protectorates ?? [], showFactionNames);
+    } catch {
+      addToast('盤面画像を作成できませんでした。少し待ってからもう一度お試しください', 'error');
+    } finally {
+      setSavingMap(false);
+    }
+  }
+
   const [mapOnly, setMapOnly] = useState(false);
   const viewingMap = mapOnly && !user && !timelapseMode;
   const previousMapOnly = useRef(false);
@@ -2047,6 +2069,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
       {/* トップ HUD バー（PCは1行、スマホはコンパクトヘッダー＋開閉メニュー） */}
       <TopNavBar
+        onSaveMap={handleSaveMap}
+        savingMap={savingMap}
         onViewMap={!user && !timelapseMode ? () => { setMobileMenuOpen(false); setMapOnly(true); } : undefined}
         headerRef={headerRef}
         mapMenuRef={mapMenuRef}

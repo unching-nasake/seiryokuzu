@@ -85,6 +85,7 @@ export class BoardGLRenderer {
   private uTime!: WebGLUniformLocation;
   private uOverlayMode!: WebGLUniformLocation;
   private uShowCoreMarker!: WebGLUniformLocation;
+  private uExportMap!: WebGLUniformLocation;
   private uShowGrid!: WebGLUniformLocation;
   private uHoverCell!: WebGLUniformLocation;
   private uSelectedCell!: WebGLUniformLocation;
@@ -605,6 +606,7 @@ export class BoardGLRenderer {
       this.uTime = gl.getUniformLocation(program, 'u_time')!;
       this.uOverlayMode = gl.getUniformLocation(program, 'u_overlayMode')!;
       this.uShowCoreMarker = gl.getUniformLocation(program, 'u_showCoreMarker')!;
+      this.uExportMap = gl.getUniformLocation(program, 'u_exportMap')!;
       this.uShowGrid = gl.getUniformLocation(program, 'u_showGrid')!;
       this.uHoverCell = gl.getUniformLocation(program, 'u_hoverCell')!;
       this.uSelectedCell = gl.getUniformLocation(program, 'u_selectedCell')!;
@@ -1732,36 +1734,83 @@ export class BoardGLRenderer {
       this.flushDirtyRects(dirties);
     }
     if (this.contextLost || this.disposed) return;
+    this.drawBoard(elapsedSec);
+  }
+
+  /** 表示中のカメラや描画バッファを変更せず、確定済みのテクスチャから全景を取得する。 */
+  public captureNeutralMap() {
     const gl = this.gl;
-    const cssW = Math.max(1, this.cachedCssWidth);
-    const cssH = Math.max(1, this.cachedCssHeight);
-    const dbW = Math.max(1, gl.drawingBufferWidth);
-    const dbH = Math.max(1, gl.drawingBufferHeight);
+    const { boardWidth, boardHeight } = this;
+    if (this.disposed || this.isContextLost() || this.restorePhase !== 'idle' ||
+        this.hasPendingBoardUpload || (this.overlayMode === 7 &&
+          (!this.isDevTextureReady(boardWidth, boardHeight) || this.pendingDevRects.length))) {
+      throw new Error('盤面を更新中です');
+    }
+    // 既定盤面ではグリッドも見える倍率にし、大盤面では一時メモリを制限する。
+    const limit = Math.min(3072, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+    const zoom = Math.min(12, Math.floor(limit / Math.max(boardWidth, boardHeight)));
+    if (zoom < 1) throw new Error('画像サイズが端末の上限を超えています');
+    const width = boardWidth * zoom;
+    const height = boardHeight * zoom;
+    const cam = { cx: boardWidth / 2, cy: boardHeight / 2, zoom };
+    const overlayMode = this.overlayMode === 5 ? 1 : this.overlayMode;
+    const frame = gl.createFramebuffer();
+    const color = gl.createRenderbuffer();
+    try {
+      if (!frame || !color) throw new Error('画像用バッファを確保できません');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error('画像用バッファを初期化できません');
+      }
+      gl.viewport(0, 0, width, height);
+      this.drawBoard(0, { width, height, cam, overlayMode });
+      const image = new ImageData(width, height);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(image.data.buffer));
+      this.assertNoGlError('盤面画像の取得に失敗しました');
+      return { image, cam, overlayMode };
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.deleteRenderbuffer(color);
+      gl.deleteFramebuffer(frame);
+    }
+  }
+
+  private drawBoard(elapsedSec: number, snapshot?: {
+    width: number; height: number; cam: CameraState; overlayMode: OverlayMode;
+  }): void {
+    const gl = this.gl;
+    const cssW = snapshot?.width ?? Math.max(1, this.cachedCssWidth);
+    const cssH = snapshot?.height ?? Math.max(1, this.cachedCssHeight);
+    const dbW = snapshot?.width ?? Math.max(1, gl.drawingBufferWidth);
+    const dbH = snapshot?.height ?? Math.max(1, gl.drawingBufferHeight);
+    const cam = snapshot?.cam ?? this.camera;
 
     gl.useProgram(this.program);
+    gl.uniform1i(this.uExportMap, snapshot ? 1 : 0);
     gl.bindVertexArray(this.vao);
     // シェーダの閾値判定・座標変換を CSS ピクセル基準（screenToBoard と同一）に揃える
     gl.uniform2f(this.uResolution, cssW, cssH);
     gl.uniform2f(this.uDrawingBufferSize, dbW, dbH);
-    gl.uniform2f(this.uCamOffset, this.camera.cx, this.camera.cy);
-    gl.uniform1f(this.uZoom, this.camera.zoom);
+    gl.uniform2f(this.uCamOffset, cam.cx, cam.cy);
+    gl.uniform1f(this.uZoom, cam.zoom);
     // シェーダーの点滅周波数 (4.0, 6.0, 7.5, 9.0) はすべて 0.5 の倍数のため 4π 周期で折り返し長時間稼働時の float32 精度劣化を防ぐ
     gl.uniform1f(this.uTime, this._reducedMotion ? 0.0 : elapsedSec % (4 * Math.PI));
-    gl.uniform1i(this.uOverlayMode, this._overlayMode);
+    gl.uniform1i(this.uOverlayMode, snapshot?.overlayMode ?? this._overlayMode);
     gl.uniform1i(this.uShowCoreMarker, this._showCoreMarker ? 1 : 0);
     gl.uniform1i(this.uShowGrid, this._showGrid ? 1 : 0);
-    gl.uniform2i(this.uHoverCell, this._hoverX, this._hoverY);
-    gl.uniform2i(this.uSelectedCell, this._selectedX, this._selectedY);
-    const waveProgress = this.waveA ? (performance.now() - this.waveStart) / 1700 : 0;
-    if (waveProgress >= 1 || this._reducedMotion) this.waveA = 0;
-    gl.uniform3f(this.uTerritoryWave, this.waveA, this.waveB, waveProgress);
-    gl.uniform1ui(this.uHighlightFaction, this._highlightFactionId);
-    gl.uniform3f(
-      this.uHoverAccent,
-      this._hoverAccent[0],
-      this._hoverAccent[1],
-      this._hoverAccent[2]
-    );
+    if (snapshot) {
+      gl.uniform2i(this.uHoverCell, -1, -1);
+      gl.uniform2i(this.uSelectedCell, -1, -1);
+      gl.uniform3f(this.uTerritoryWave, 0, 0, 0);
+      gl.uniform1ui(this.uHighlightFaction, 0);
+    } else {
+      this.setInteractionUniforms();
+    }
     gl.uniform2i(this.uBoardSize, this.boardWidth, this.boardHeight);
     gl.uniform1i(this.uMaxLayers, this._maxLayers);
     if (this.uMaxDevelopment) {
@@ -1782,6 +1831,22 @@ export class BoardGLRenderer {
         return;
       }
     }
+  }
+
+  private setInteractionUniforms(): void {
+    const gl = this.gl;
+    gl.uniform2i(this.uHoverCell, this._hoverX, this._hoverY);
+    gl.uniform2i(this.uSelectedCell, this._selectedX, this._selectedY);
+    const waveProgress = this.waveA ? (performance.now() - this.waveStart) / 1700 : 0;
+    if (waveProgress >= 1 || this._reducedMotion) this.waveA = 0;
+    gl.uniform3f(this.uTerritoryWave, this.waveA, this.waveB, waveProgress);
+    gl.uniform1ui(this.uHighlightFaction, this._highlightFactionId);
+    gl.uniform3f(
+      this.uHoverAccent,
+      this._hoverAccent[0],
+      this._hoverAccent[1],
+      this._hoverAccent[2]
+    );
   }
 
   public dispose(): void {
