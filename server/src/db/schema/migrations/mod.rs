@@ -83,7 +83,16 @@ pub(super) async fn migrate_schema_v34(conn: &mut sqlx::SqliteConnection) -> Res
 
 // 保護関係経由の防衛任意参戦招待に資格元の保護関係ID・宗主国を記録し、保護解除後に失効させる。
 pub(super) async fn migrate_schema_v35(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
-    for col in ["defense_protectorate_id", "defense_suzerain_fid"] {
+    for (col, alter_sql) in [
+        (
+            "defense_protectorate_id",
+            "ALTER TABLE war_members ADD COLUMN defense_protectorate_id INTEGER",
+        ),
+        (
+            "defense_suzerain_fid",
+            "ALTER TABLE war_members ADD COLUMN defense_suzerain_fid INTEGER",
+        ),
+    ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('war_members') WHERE name = ?)",
         )
@@ -91,7 +100,7 @@ pub(super) async fn migrate_schema_v35(conn: &mut sqlx::SqliteConnection) -> Res
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
-            sqlx::query(&format!("ALTER TABLE war_members ADD COLUMN {col} INTEGER"))
+            sqlx::query(alter_sql)
                 .execute(&mut *conn)
                 .await?;
         }

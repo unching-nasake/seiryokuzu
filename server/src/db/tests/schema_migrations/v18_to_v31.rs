@@ -2212,7 +2212,8 @@ async fn v30_preserves_quoted_dependencies() {
         create_schema(&pool).await.unwrap();
         let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='war_roster'")
             .fetch_one(&pool).await.unwrap();
-        assert!(sql.starts_with(&format!("CREATE VIEW {view} ")), "{sql}");
+        // v31 で引用付き war_roster を通過した後、v35 で defense_invite_active を含む標準定義へ置換される。
+        assert!(sql.starts_with("CREATE VIEW war_roster ") && sql.contains("defense_invite_active"), "{sql}");
         let trigger_sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='sign_camps'")
             .fetch_one(&pool).await.unwrap();
         assert!(trigger_sql.starts_with(&format!("CREATE TRIGGER {trigger} ")), "{trigger_sql}");
