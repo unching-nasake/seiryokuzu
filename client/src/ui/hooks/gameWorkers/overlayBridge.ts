@@ -306,6 +306,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       factionMap: deps.factionMapRef.current,
       allianceLabels: renderer.activeAllianceLabels,
       getFactionRelation: renderer.getFactionRelation,
+      relationViewerFactionId: renderer.relationViewerFactionId,
       timelapseFactionMap: deps.timelapseFactionMapRef.current,
       timelapseFrameFactions: deps.timelapseFrameFactionsRef?.current,
       timelapseFrameId: deps.lastTimelapseFrameIdRef.current,

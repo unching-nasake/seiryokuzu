@@ -942,8 +942,10 @@ export function placeFactionLabels({
   return acceptedLabels;
 }
 
-// 外交マップの relation 値順（その他・自勢力・交戦・同盟・停戦・宗主・保護）。
-const LABEL_COLORS = ['#f8fafc', '#ffe48a', '#ff8585', '#80baff', '#ffaf61', '#d0a1ff', '#70e9ff'];
+// 外交マップの relation 値。自勢力の金色は現在の旗と一致させる。
+const RELATION_COLORS: Partial<Record<number, string>> = {
+  2: '#ff8585', 3: '#80baff', 4: '#ffaf61', 5: '#d0a1ff', 6: '#70e9ff',
+};
 
 export function drawPlacedLabels(
   ctx: CanvasRenderingContext2D, zoom: number, overlayMode: number,
@@ -980,8 +982,7 @@ export function drawPlacedLabels(
         ctx.lineWidth = computeFactionLabelStrokeWidth(item.fontSize);
       }
       ctx.strokeText(item.name, item.screenX, item.screenY);
-      const relation = item.mine ? 1 : (getFactionRelation?.(item.factionId) ?? 0);
-      ctx.fillStyle = LABEL_COLORS[relation] ?? LABEL_COLORS[0];
+      ctx.fillStyle = item.mine ? '#ffe48a' : (RELATION_COLORS[getFactionRelation?.(item.factionId) ?? 0] ?? '#f8fafc');
       ctx.fillText(item.name, item.screenX, item.screenY);
     }
     ctx.restore();

@@ -265,6 +265,7 @@ describe('renderOverlayFrame', () => {
       fillText.mockImplementation(name => { colors.set(name, ctx.fillStyle); });
       const live = {
         ...params, allianceLabels: undefined, getFactionRelation: renderer.getFactionRelation,
+        relationViewerFactionId: renderer.relationViewerFactionId,
         user: { faction_id: 1 } as OverlayRenderParams['user'],
       };
       const labelColor = (overlayMode: OverlayRenderParams['overlayMode'], timelapseMode = false) => {
@@ -277,6 +278,20 @@ describe('renderOverlayFrame', () => {
       expect(colors.get('⚑ 加盟勢力')).toBe('#ffe48a');
       renderer.updateFactionMetadata(factions, 1, new Set([2]));
       expect(labelColor(0)).toBe('#ff8585');
+      const switched = {
+        ...live, overlayMode: 0 as const, labelDirty: false,
+        user: { faction_id: 3 } as OverlayRenderParams['user'],
+      };
+      colors.clear();
+      renderOverlayFrame(switched);
+      expect(colors.get('加盟勢力')).toBe('#f8fafc');
+      expect(colors.get('未加盟勢力')).toBe('#f8fafc');
+      renderer.updateFactionMetadata(factions, 3, new Set([1]));
+      colors.clear();
+      renderOverlayFrame({ ...switched, relationViewerFactionId: renderer.relationViewerFactionId });
+      expect(colors.get('加盟勢力')).toBe('#ff8585');
+      expect(colors.get('未加盟勢力')).toBe('#f8fafc');
+      renderer.updateFactionMetadata(factions, 1, new Set([2]));
       expect(labelColor(1)).toBe('#ff8585');
       expect(labelColor(5)).toBe('#f8fafc');
       expect(labelColor(0, true)).toBe('#f8fafc');
