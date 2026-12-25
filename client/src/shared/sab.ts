@@ -18,6 +18,16 @@ export function geographyRevision(ctrl: Int32Array | undefined, fallback: number
   return ctrl && ctrl.length >= 3 && Atomics.load(ctrl, 2) === 1 ? Atomics.load(ctrl, 1) : fallback;
 }
 
+let nextCaptureId = 0;
+const captureIds = new WeakMap<SharedBoardBuffers, number>();
+
+/** UI 側で割り当て、構造化複製を跨いで同サイズの別盤面を区別する。 */
+export function captureBoardId(board: SharedBoardBuffers): number {
+  let id = captureIds.get(board);
+  if (id === undefined) captureIds.set(board, id = ++nextCaptureId);
+  return id;
+}
+
 export interface SharedBoardBuffers {
   /** 盤面の幅 (X軸セル数) */
   boardWidth: number;

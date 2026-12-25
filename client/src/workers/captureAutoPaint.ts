@@ -9,6 +9,8 @@ import { readCachedRawSnapshot, type RawSnapshot, type SharedBoardBuffers } from
 const clusterSnapshotCache: { current: RawSnapshot | null } = { current: null };
 
 export type ClusterSource = Pick<SharedBoardBuffers, 'rawCells' | 'ctrl' | 'boardWidth' | 'boardHeight'> & {
+  captureId?: number;
+  terrainRev?: number;
   x: number;
   y: number;
   factionId: number;
@@ -16,11 +18,21 @@ export type ClusterSource = Pick<SharedBoardBuffers, 'rawCells' | 'ctrl' | 'boar
 
 export type CaptureRequest = CaptureAutoPaintTargetsFromSnapshotParams & { cluster?: ClusterSource };
 
-export function captureAutoPaint(params: CaptureRequest) {
+export type CaptureBoard = Omit<ClusterSource, 'x' | 'y' | 'factionId'>;
+
+export function resetClusterSnapshot() {
+  clusterSnapshotCache.current = null;
+}
+
+export function captureAutoPaint(params: CaptureRequest, board?: CaptureBoard) {
   if (!params.cluster) return captureAutoPaintTargetsFromSnapshot(params);
   const { boardWidth, boardHeight, x, y, factionId } = params.cluster;
   // 更新との競合で広域探索をやり直さないよう、コピーだけを世代検証して同じ盤面では再利用する。
-  const read = readCachedRawSnapshot(params.cluster, clusterSnapshotCache);
+  const useWorker = params.cluster.ctrl && params.cluster.captureId !== undefined;
+  if (useWorker && (!board?.ctrl || board.captureId !== params.cluster.captureId ||
+      board.terrainRev !== params.cluster.terrainRev ||
+      board.boardWidth !== boardWidth || board.boardHeight !== boardHeight)) return null;
+  const read = readCachedRawSnapshot(useWorker && board ? board : params.cluster, clusterSnapshotCache);
   if (!read.ok) return '盤面更新中のためキャプチャできませんでした。もう一度お試しください';
   const scan = scanOwnedClusterCells(
     read.value, boardWidth, factionId, x, y, params.colorMode, undefined, boardHeight

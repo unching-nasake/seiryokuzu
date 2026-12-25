@@ -1,4 +1,4 @@
-import { captureAutoPaint, type CaptureRequest } from './captureAutoPaint';
+import { captureAutoPaint, resetClusterSnapshot, type CaptureRequest } from './captureAutoPaint';
 import {
   applyAttackDiscount,
   buildEncirclementTicksMap,
@@ -73,6 +73,7 @@ import {
 } from './logicChunkIndex';
 
 interface InitMsg {
+  captureId?: number;
   type: 'init';
   boardWidth: number;
   boardHeight: number;
@@ -223,6 +224,8 @@ let boardHeight = DEFAULT_BOARD_SIZE;
 let rawCells: Uint8Array<ArrayBufferLike> | null = null;
 let devCells: Uint8Array<ArrayBufferLike> | null = null;
 let ctrl: Int32Array | undefined;
+let captureId: number | undefined;
+let captureTerrain = 0;
 let cachedSnapshot = new Uint8Array(0);
 let spareSnapshot = new Uint8Array(0);
 let lastSnapshotSeq = -1;
@@ -1493,7 +1496,9 @@ if (typeof self !== 'undefined') {
   switch (msg.type) {
     case 'captureAutoPaint': {
       try {
-        msg.reply.postMessage(captureAutoPaint(msg.params));
+        msg.reply.postMessage(captureAutoPaint(msg.params, rawCells && ctrl ? {
+          rawCells, ctrl, boardWidth, boardHeight, captureId, terrainRev: captureTerrain,
+        } : undefined));
       } catch {
         msg.reply.postMessage(null);
       } finally {
@@ -1513,6 +1518,9 @@ if (typeof self !== 'undefined') {
       inspectContext = msg;
       break;
     case 'init': {
+      captureId = msg.captureId;
+      captureTerrain = 0;
+      resetClusterSnapshot();
       inspectContext = undefined;
       clearLabelRetry();
       clearInspectRetry();
@@ -1800,6 +1808,8 @@ if (typeof self !== 'undefined') {
       lastSnapshotSeq = -1;
       chunkIndex.invalidate();
       if (msg.resetTerrain) {
+        captureTerrain++;
+        resetClusterSnapshot();
         inspectContext = undefined;
         clearInspectRetry();
         encirclementCache = null;

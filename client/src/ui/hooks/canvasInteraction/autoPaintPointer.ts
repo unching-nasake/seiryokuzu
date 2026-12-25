@@ -1,3 +1,4 @@
+import { captureBoardId } from '../../../shared/sab';
 import type { ClusterSource } from '../../../workers/captureAutoPaint';
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
@@ -262,6 +263,8 @@ function applyCaptureSnapshotResult(
     deps.addToast('キャプチャ処理中です', 'info');
     return;
   }
+  const requestedBoard = deps.buffersRef.current;
+  const requestedTerrain = requestedBoard?.terrainRev;
   pendingCaptures.add(curDraft);
   const { port1, port2 } = new MessageChannel();
   const finish = (result: CaptureAutoPaintTargetsResult | string | null) => {
@@ -269,6 +272,7 @@ function applyCaptureSnapshotResult(
     port1.close();
     pendingCaptures.delete(curDraft);
     const user = deps.stateRef.current.user;
+    if (deps.buffersRef.current !== requestedBoard || requestedTerrain !== requestedBoard?.terrainRev) return;
     if (deps.logicWorkerRef.current !== worker || deps.autoPaintDraftRef.current !== curDraft ||
         !deps.autoPaintEditActiveRef.current || deps.autoPaintSavingRef.current ||
         user?.id !== owner.id || user.faction_id !== owner.faction_id) return;
@@ -961,6 +965,7 @@ export function handleAutoPaintClick(
       const colorMode = deps.autoPaintCaptureColorModeRef.current;
       applyCaptureSnapshotResult(deps, curDraft, {
         rawCells: buf.rawCells, ctrl: buf.ctrl, boardWidth: bw, boardHeight: bh,
+        captureId: captureBoardId(buf), terrainRev: buf.terrainRev,
         factionId: myFid, x: pos.x, y: pos.y,
       }, colorMode, 'merge', null);
     }
