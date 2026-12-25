@@ -227,10 +227,13 @@ async fn reconcile_board_and_db_repairs_members_leaders_diplomacy_sea_and_preser
     for sql in [
         "SELECT id FROM alliances",
         "SELECT faction_id FROM alliance_members",
-        "SELECT alliance_id FROM alliance_invites",
+
     ] {
         assert_eq!(sqlx::query_scalar::<_, i64>(sql).fetch_all(&pool).await.unwrap(), vec![1]);
     }
+    // 滅亡処理用の物理席が残っても旧招待から復活できない。
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alliance_invites")
+        .fetch_one(&pool).await.unwrap(), 0);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM campaigns ORDER BY id")
         .fetch_all(&pool).await.unwrap(), vec![1, 3]);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM war_wait")

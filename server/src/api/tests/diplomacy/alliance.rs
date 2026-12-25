@@ -935,6 +935,43 @@ async fn stale_alliance_seat_ids_reject_remove_transfer_and_leave_with_conflict(
 }
 
 #[tokio::test]
+async fn last_live_member_exit_clears_old_invites_and_requests() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    insert_test_user(&state.pool, "tok_a", "tok_a").await;
+    assert_eq!(create_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_a"),
+        Json(CreateFactionPayload { name: "tok_a".into(), color_id: 4, x: Some(0), y: Some(4), expected_ap_cost: None })
+    ).await.status(), StatusCode::CREATED);
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=1").execute(&state.pool).await.unwrap();
+    assert_eq!(op("tok_a", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_a", Leave { alliance_id: 1, expected_member_id: Some(2) }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_y", Respond { invite_id: 1, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(op("tok_y", Create { name: "次".into(), color_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title='同盟招待'")
+        .fetch_one(&state.pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn extinct_seats_cannot_revive_alliance_or_block_withdrawal() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    assert_eq!(op("tok_x", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=1").execute(&state.pool).await.unwrap();
+    assert_eq!(op("tok_y", Respond { invite_id: 1, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(op("tok_z", Withdraw { request_id: 1 }).await.status(), StatusCode::OK);
+    assert!(alliances::list(&state.pool, 1).await.unwrap().is_empty());
+    assert_eq!(op("tok_y", Create { name: "次".into(), color_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 2 }).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn extinct_former_leader_is_excluded_from_leadership_requests_and_capacity() {
     let (state, addr, generation) = alliance_fixture().await;
     let op = |t, a| alliance_op(&state, addr, &generation, t, a);
