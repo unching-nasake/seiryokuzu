@@ -12,7 +12,7 @@ export function useCessionGeometry(
   const terrain = useMemo(() => ({ buf }),
     [buf, buf?.terrainRev, buf?.boardWidth, buf?.boardHeight]);
   const key = useMemo(() => ({ terrain, faction, direction }), [terrain, faction, direction]);
-  const [snapshot, setSnapshot] = useState<{ key: typeof key; result: Result } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ key: typeof key; result: Result; fallback: boolean } | null>(null);
   const refresh = useRef<((request: typeof key) => void) | null>(null);
 
   useEffect(() => {
@@ -88,7 +88,7 @@ export function useCessionGeometry(
         if (sent === latest && !stale) {
           retries = 0;
           completed = { key: sent, rev: result.rev };
-          setSnapshot({ key: sent, result });
+          setSnapshot({ key: sent, result, fallback: !worker });
         } else if (sent === latest && stale) {
           completed = undefined;
           pending = true;
@@ -120,5 +120,7 @@ export function useCessionGeometry(
     };
   }, [terrain]);
   useEffect(() => refresh.current?.(key), [key, summarySeq, actionSeq]);
+  // 非共有フォールバックでは同じ配列が上書きされる。再集計まで旧版の合計と混ぜない。
+  if (buf && !buf.ctrl && snapshot?.fallback && snapshot.result?.rev !== (buf.geographyRev ?? buf.fallbackRev ?? 0)) return null;
   return snapshot?.key === key ? snapshot.result : null;
 }

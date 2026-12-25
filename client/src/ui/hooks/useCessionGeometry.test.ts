@@ -5,9 +5,52 @@ import { bumpGeography } from '../../shared/sab';
 import { useCessionGeometry } from './useCessionGeometry';
 import { expect, it, vi } from 'vitest';
 import { analyzeCession } from './cessionAnalysis';
-import { summarizeCessionSelection } from '../../shared/cession';
+import { CessionSelectionIndex, summarizeCessionSelection } from '../../shared/cession';
 import { CELL_BYTES } from '../../shared/protocol';
 import { createBoardBuffers, sabBeginWrite, sabEndWrite } from '../../shared/sab';
+
+it('非SABのWorker失敗後は同じ配列でも地理変更だけで解析を更新する', ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('Worker', class {
+    onerror!: () => void;
+    postMessage() { this.onerror(); }
+    terminate() {}
+  });
+  onTestFinished(() => { render(null, root); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  const buf = { ...createBoardBuffers(2, 1), ctrl: undefined, sabEnabled: false,
+    rawCells: new Uint8Array(2 * CELL_BYTES), geographyRev: 1 };
+  buf.rawCells.set([1, 1, 1, 0, 1, 0, 0, 0, 1, 2, 1, 0, 2]);
+  let result: ReturnType<typeof useCessionGeometry> = null;
+  function Host({ seq }: { seq: number }) {
+    result = useCessionGeometry(buf, 1, 'offer', seq, 0);
+    return null;
+  }
+  const read = () => result;
+  const update = (seq: number) => {
+    act(() => render(h(Host, { seq }), root));
+    act(() => { vi.advanceTimersByTime(1000); });
+    return read();
+  };
+  const selection = (state: NonNullable<ReturnType<typeof useCessionGeometry>>) => {
+    const index = new CessionSelectionIndex(state.cells, 2, 1, 1, state.seaCache);
+    const spans = index.update(new Set([0]), [0]);
+    return { spans, ...index.summary(state.totalsByFaction.get(1)!) };
+  };
+  const first = update(1);
+  expect(selection(first!)).toMatchObject({ spans: [[0, 0, 0]], adjacentFactionIds: [2], selectedCoreCount: 0 });
+  expect(first?.totalsByFaction.get(1)?.totalTerritory).toBe(1);
+  buf.rawCells[1]++;
+  expect(update(2)).toBe(first);
+  buf.rawCells[3] = 1;
+  buf.geographyRev++;
+  expect(selection(update(3)!)).toMatchObject({ selectedCoreCount: 1 });
+  buf.rawCells[4] = 2;
+  buf.geographyRev++;
+  expect(selection(update(4)!)).toMatchObject({ selectedCount: 0, spans: [], adjacentFactionIds: [] });
+});
 
 it('地形の再読込で海域が分断されたら直接隣接する割譲先だけを残す', () => {
   const buf = createBoardBuffers(6, 1);
