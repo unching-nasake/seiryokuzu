@@ -2676,3 +2676,66 @@ async fn paint_action_without_supply_cut_keeps_memory_and_db_encirclement_in_syn
     assert_eq!(reloaded.cell_encirclement.get(&p1), Some(&expected));
     assert_eq!(reloaded.cell_encirclement.get(&p2), None);
 }
+
+// TS の一括見積もりと同じ角の配置で、確定した消費AP・経過・帰属を比較する。
+#[tokio::test]
+async fn batch_reencirclement_after_mixed_border_charges_full_ap() {
+    for (cut, expected) in [(0, 10u16), (10, 6)] {
+        let state = batch_discount_fixture().await;
+        {
+            let mut rules = state.game_rules.write();
+            rules.encirclement_capture_ticks = 5;
+            rules.supply_cut_abandon_ticks = cut;
+        }
+        state.cost_config.write().encirclement_attack_discount_pct = 45;
+        let entry = crate::board::CellEncirclement { owner_faction_id: 2, ticks: 4 };
+        {
+            let mut terrain = vec![1;2500];
+            terrain[51] = 0;
+            let mut board = Board::from_terrain(50,50,&terrain);
+            for (x,y,fid,core) in [
+                (0,0,2,false),(1,0,3,false),(0,1,3,false),
+                (2,0,1,true),(0,2,1,true),(8,8,3,true),(45,45,2,true),
+            ] {
+                let idx = board.idx(x,y);
+                board.cells[idx].faction_id = fid;
+                board.cells[idx].color_id = fid as u8;
+                board.cells[idx].layers = if idx == 0 { 10 } else { 1 };
+                board.cells[idx].set_core(core);
+                board.mark_chunk_dirty(x,y);
+            }
+            board.cell_encirclement.insert(0,entry);
+            *state.board.write() = board;
+        }
+        let mut tx = begin_immediate(&state.pool).await.unwrap();
+        crate::db::upsert_encirclement_cells_in_tx(&mut tx,1,&[(0,entry)]).await.unwrap();
+        for sql in [
+            "UPDATE users SET ap=20 WHERE id=1",
+            "UPDATE factions SET territory_count=2,core_count=CASE id WHEN 1 THEN 2 ELSE 1 END",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,ever_had_territory,created_at)
+             VALUES(3,1,'E',3,4,3,1,1,'2026')",
+            "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at)
+             VALUES(1,1,3,1,'2026'),(1,2,3,3,'2026')",
+        ] { sqlx::query(sql).execute(&mut *tx).await.unwrap(); }
+        tx.commit().await.unwrap();
+        let mut discount = None;
+        for (x,y,cost) in [(1,0,1),(0,1,1),(0,0,expected)] {
+            let (reply,_) = process_cell_action_batch_with_discount(
+                &state,"127.0.0.1",1,ClientActionMsg {
+                    x,y,mode:ActionMode::Paint,color_id:1,confirm_war:None,
+                    expected_faction_id:None,condition:None,
+                },false,101,&mut discount,None,
+            ).await;
+            assert_eq!(reply[1],STATUS_OK,"({x},{y}) {reply:?}");
+            assert_eq!(u16::from_le_bytes([reply[8],reply[9]]),cost);
+            if x+y>0 {
+                let ticks: Option<i64> = sqlx::query_scalar("SELECT ticks FROM cell_encirclement WHERE season_id=1 AND cell_idx=0")
+                    .fetch_optional(&state.pool).await.unwrap();
+                assert_eq!(ticks,(cut>0).then_some(4));
+            }
+        }
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ap,18-i64::from(expected));
+        assert_eq!(state.board.read().cells[0].faction_id,1);
+    }
+}
