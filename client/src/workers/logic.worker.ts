@@ -1503,7 +1503,10 @@ if (typeof self !== 'undefined') {
     }
     case 'setSeaSupplySupport':
       seaSupplySupport = msg.support;
-      if (encirclementCache) encirclementCache.inspectIsolation = undefined;
+      if (encirclementCache) {
+        encirclementCache.inspectIsolation = undefined;
+        encirclementCache.alliedSupply = undefined;
+      }
       break;
     case 'setInspectContext':
       clearInspectRetry();

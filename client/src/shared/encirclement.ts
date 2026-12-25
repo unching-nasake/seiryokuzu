@@ -211,6 +211,7 @@ export interface FactionChunkIndexSnapshot {
 /** 海域ラベリングと勢力別発進港海域の簡易キャッシュ（同一盤面スナップショット内で再利用） */
 export interface EncirclementScanCache {
   /** 確定盤面の自領 inspect 専用。仮想塗りや補給条件が異なる探索には渡さない。 */
+  alliedSupply?: Map<number, { signature: string; dependencies: Set<number>; keys: Set<number> }>;
   inspectIsolation?: { factionId: number; dependencies: Set<number>; keys: Set<number> };
   boardWidth: number;
   boardHeight: number;
@@ -276,6 +277,7 @@ export function createEncirclementScanCache(
 /** 盤面所有権の変化時に勢力別の海域キャッシュをまとめて無効化する */
 export function clearEncirclementFactionCaches(cache: EncirclementScanCache | null | undefined): void {
   if (!cache) return;
+  cache.alliedSupply = undefined;
   cache.inspectIsolation = undefined;
   cache.portSeasByFaction.clear();
   cache.coreIndicesByFaction.clear();
@@ -291,6 +293,9 @@ export function clearEncirclementFactionCache(
   factionId: number
 ): void {
   if (!cache || factionId <= 0) return;
+  cache.alliedSupply?.forEach((entry, owner) => {
+    if (entry.dependencies.has(factionId)) cache.alliedSupply?.delete(owner);
+  });
   if (cache.inspectIsolation?.dependencies.has(factionId)) cache.inspectIsolation = undefined;
   cache.portSeasByFaction.delete(factionId);
   cache.coreIndicesByFaction.delete(factionId);
@@ -831,10 +836,31 @@ function isAnyCellSuppliedBfs(
   extraCorePortSeasByFaction?: ReadonlyMap<number, ReadonlySet<number>>
 ): boolean {
   if (seeds.length === 0 || factionId <= 0) return false;
+  // 仮想取得は同じ盤面でも補給経路が異なるため、確定盤面の正判定と分離する。
+  let supplied: Set<number> | undefined;
+  if (seaSupplySupport && !extraCorePortSeas && !extraSuppliedKeys && !extraCorePortSeasByFaction) {
+    const pairs = Object.entries(seaSupplySupport).filter(([key]) => key.startsWith(`${factionId}:`));
+    if (pairs.length) {
+      // Worker メッセージごとに複製された同じ外交表も再利用する。
+      const signature = JSON.stringify(pairs);
+      const entries = cache.alliedSupply ??= new Map();
+      let entry = entries.get(factionId);
+      if (entry?.signature !== signature) {
+        const dependencies = new Set([factionId]);
+        for (const [pair, allies] of pairs) {
+          dependencies.add(Number(pair.split(':')[1]));
+          for (const ally of allies) dependencies.add(ally);
+        }
+        entry = { signature, dependencies, keys: new Set<number>() };
+        entries.set(factionId, entry);
+      }
+      supplied = entry.keys;
+    }
+  }
   let pendingSeedCount = 0;
   for (let i = 0; i < seeds.length; i++) {
     const idx = seeds[i];
-    if (extraSuppliedKeys?.has(idx)) return true;
+    if (supplied?.has(idx) || extraSuppliedKeys?.has(idx)) return true;
     const off = idx * CELL_BYTES;
     if ((rawCells[off + 3] & 0x01) !== 0) return true;
     if (!unsuppliedKeys?.has(idx)) pendingSeedCount++;
@@ -943,6 +969,7 @@ function isAnyCellSuppliedBfs(
           const allyVirtualPortSeas = extraCorePortSeasByFaction?.get(allyFid);
           for (const sid of touchedSeas) {
             if (allyPortSeas.has(sid) || Boolean(allyVirtualPortSeas?.has(sid))) {
+              if (supplied) for (const key of compVisited) supplied.add(key);
               return true;
             }
           }
