@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { CessionDirection } from '../../shared/protocol';
-import { sabLoadSeq, type SharedBoardBuffers } from '../../shared/sab';
+import { geographyRevision, sabLoadSeq, type SharedBoardBuffers } from '../../shared/sab';
 import { analyzeCession, type AnalysisInput } from './cessionAnalysis';
 
 type Result = ReturnType<typeof analyzeCession>;
@@ -12,7 +12,7 @@ export function useCessionGeometry(
   const terrain = useMemo(() => ({ buf }),
     [buf, buf?.terrainRev, buf?.boardWidth, buf?.boardHeight]);
   const key = useMemo(() => ({ terrain, faction, direction }), [terrain, faction, direction]);
-  const [snapshot, setSnapshot] = useState<{ key: typeof key; result: Result } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ key: typeof key; result: Result; fallback: boolean } | null>(null);
   const refresh = useRef<((request: typeof key) => void) | null>(null);
 
   useEffect(() => {
@@ -21,7 +21,11 @@ export function useCessionGeometry(
       return;
     }
     const { rawCells, ctrl, boardWidth, boardHeight } = buf;
-    const revision = () => ctrl ? sabLoadSeq(ctrl) : buf.fallbackRev ?? 0;
+    const revision = () => ctrl ? geographyRevision(ctrl, sabLoadSeq(ctrl)) : buf.geographyRev ?? buf.fallbackRev ?? 0;
+    const terrainRev = () => ctrl && ctrl.length >= 4 ? Atomics.load(ctrl, 3) : buf.geographyTerrainRev ?? 0;
+    let sentTerrain = terrainRev();
+    let retries = 0;
+    const retryDelay = () => Math.min(1000, 16 * 2 ** Math.min(6, retries++));
     let completed: { key: typeof key; rev: number } | undefined;
     let sentRev: number | undefined;
     let latest = key;
@@ -34,6 +38,7 @@ export function useCessionGeometry(
         boardHeight,
         faction: sent.faction,
         direction: sent.direction,
+        terrain: sentTerrain,
         rev: sentRev ?? revision(),
       };
     }
@@ -52,11 +57,17 @@ export function useCessionGeometry(
         clearTimeout(timer);
         timer = undefined;
         next = 0;
+        retries = 0;
       }
       if (running) { pending = true; return; }
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
+        if (sentTerrain !== terrainRev()) {
+          sentTerrain = terrainRev();
+          regions = undefined;
+          completed = undefined;
+        }
         sentRev = revision();
         if (completed?.key === latest && sentRev === completed.rev) return;
         running = true;
@@ -70,20 +81,21 @@ export function useCessionGeometry(
       if (closed) return;
       running = false;
       const curRev = revision();
-      const stale = Boolean(result && (result.rev !== curRev || (ctrl && (curRev & 1) !== 0)));
+      const stale = Boolean(result && (result.rev !== curRev || sentTerrain !== terrainRev() || (ctrl && (sabLoadSeq(ctrl) & 1) !== 0)));
       if (result) {
         if (regions === undefined) regions = result.seaCache.seaRegionIds;
         result.seaCache.seaRegionIds = regions;
         if (sent === latest && !stale) {
+          retries = 0;
           completed = { key: sent, rev: result.rev };
-          setSnapshot({ key: sent, result });
+          setSnapshot({ key: sent, result, fallback: !worker });
         } else if (sent === latest && stale) {
           completed = undefined;
           pending = true;
-          next = Math.min(next, Date.now() + 16);
+          next = Date.now() + retryDelay();
         }
       } else {
-        next = Date.now() + 16;
+        next = Date.now() + retryDelay();
       }
       if (pending || !result) schedule();
       pending = false;
@@ -108,5 +120,7 @@ export function useCessionGeometry(
     };
   }, [terrain]);
   useEffect(() => refresh.current?.(key), [key, summarySeq, actionSeq]);
+  // 非共有フォールバックでは同じ配列が上書きされる。再集計まで旧版の合計と混ぜない。
+  if (buf && !buf.ctrl && snapshot?.fallback && snapshot.result?.rev !== (buf.geographyRev ?? buf.fallbackRev ?? 0)) return null;
   return snapshot?.key === key ? snapshot.result : null;
 }

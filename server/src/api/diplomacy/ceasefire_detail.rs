@@ -25,6 +25,10 @@ async fn build_ceasefire_detail_response(
     let max_subjects = rules.protectorate_max_subjects;
     let suzerain_rank_limit = rules.protectorate_suzerain_rank_limit;
 
+    let mut evaluated = match evaluate_terms(&state, &parsed_terms, true, is_scheduled).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     // 保護国解除・保護国化のライブ可否を同一スナップショット TX 内で評価
     let mut released_pairs = std::collections::HashSet::new();
     let mut prot_details: Vec<(usize, crate::db::ceasefire_terms::CeasefireTermDetail)> = Vec::new();
@@ -155,14 +159,7 @@ async fn build_ceasefire_detail_response(
             let (fulfillable, block_reason) = if is_scheduled && already_formed {
                 (true, Some("既に保護国関係が成立済みです".into()))
             } else {
-                let stat_deltas = {
-                    let board = state.board.read();
-                    crate::db::ceasefire_terms::cession_stat_deltas_on_board(
-                        &board,
-                        &parsed_terms,
-                        is_scheduled,
-                    )
-                };
+                let stat_deltas = &evaluated.deltas;
                 match crate::db::ceasefire_terms::validate_protectorate_term_in_db_with_deltas(
                     &mut tx,
                     season_id,
@@ -172,25 +169,12 @@ async fn build_ceasefire_detail_response(
                     max_subjects,
                     suzerain_rank_limit,
                     effective_in.max(0),
-                    (!stat_deltas.is_empty()).then_some(&stat_deltas),
+                    (!stat_deltas.is_empty()).then_some(stat_deltas),
                 )
                 .await
                 {
                     Ok(()) => {
-                        let conn_res = {
-                            let board = state.board.read();
-                            let overrides =
-                                crate::db::ceasefire_terms::build_cession_overrides_from_terms(
-                                    &board,
-                                    &parsed_terms,
-                                );
-                            crate::db::ceasefire_terms::check_protectorate_connectivity_with_overrides(
-                                &board,
-                                *suzerain_faction_id,
-                                *protectorate_faction_id,
-                                &overrides,
-                            )
-                        };
+                        let conn_res = evaluated.connectivity.remove(&idx).expect("保護国条件の評価済み結果");
                         match conn_res {
                             Ok(()) => (true, None),
                             Err(msg) => (false, Some(msg)),
@@ -216,70 +200,39 @@ async fn build_ceasefire_detail_response(
         return api_internal_err("停戦詳細読み取り終了失敗", e);
     }
 
-    let mut cession_details: Vec<(usize, crate::db::ceasefire_terms::CeasefireTermDetail)> =
-        Vec::with_capacity(cession_inputs.len());
-    if !cession_inputs.is_empty() {
-        let Ok(diag_permit) = state.encirclement_diag_sem.clone().try_acquire_owned() else {
-            return api_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "盤面評価処理が混雑しています。少し待ってから再試行してください",
-            );
-        };
-        let board_lock = Arc::clone(&state.board);
-        cession_details = match tokio::task::spawn_blocking(move || {
-            let _diag_permit = diag_permit;
-            let board = board_lock.read();
-            cession_inputs
-                .into_iter()
-                .map(|(idx, from_id, to_id, spans, prop_cells, prop_cores)| {
-                    let from_u16 = u16::try_from(from_id).unwrap_or(0);
-                    let to_u16 = u16::try_from(to_id).unwrap_or(0);
-                    let res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
-                        &board,
-                        from_u16,
-                        to_u16,
-                        &spans,
-                        true,
-                        is_scheduled,
-                    );
-                    let fulfillable = res.block_reason.is_none();
-                    let block_reason = if res.already_owned_by_target && is_scheduled {
-                        Some("対象領土は既に受取勢力に制圧済みです".into())
-                    } else {
-                        res.block_reason
-                    };
-                    (
-                        idx,
-                        crate::db::ceasefire_terms::CeasefireTermDetail::Cession {
-                            from_faction_id: from_id,
-                            to_faction_id: to_id,
-                            proposed_cell_count: prop_cells,
-                            proposed_core_count: prop_cores,
-                            spans,
-                            active_spans: res.eval.active_spans,
-                            lost_spans: res.eval.lost_spans,
-                            active_cell_count: res.eval.active_cell_count,
-                            active_core_count: res.eval.active_core_count,
-                            lost_cell_count: res.eval.lost_cell_count,
-                            from_total_territory: res.eval.from_total_territory,
-                            from_total_cores: res.eval.from_total_cores,
-                            would_lose_all_on_partial: res.would_lose_all_on_partial,
-                            would_lose_all_cores_on_partial: res.would_lose_all_cores_on_partial,
-                            not_adjacent_to_target: res.not_adjacent_to_target,
-                            bbox: res.eval.bbox,
-                            fulfillable,
-                            block_reason,
-                        },
-                    )
-                })
-                .collect()
-        })
-        .await
-        {
-            Ok(v) => v,
-            Err(e) => return api_internal_err("停戦詳細盤面評価タスク失敗", e),
-        };
-    }
+    let cession_details = cession_inputs.into_iter()
+        .map(|(idx, from_id, to_id, spans, prop_cells, prop_cores)| {
+            let res = evaluated.cessions.remove(&idx).expect("割譲条件の評価済み結果");
+            let fulfillable = res.block_reason.is_none();
+            let block_reason = if res.already_owned_by_target && is_scheduled {
+                Some("対象領土は既に受取勢力に制圧済みです".into())
+            } else {
+                res.block_reason
+            };
+            (
+                idx,
+                crate::db::ceasefire_terms::CeasefireTermDetail::Cession {
+                    from_faction_id: from_id,
+                    to_faction_id: to_id,
+                    proposed_cell_count: prop_cells,
+                    proposed_core_count: prop_cores,
+                    spans,
+                    active_spans: res.eval.active_spans,
+                    lost_spans: res.eval.lost_spans,
+                    active_cell_count: res.eval.active_cell_count,
+                    active_core_count: res.eval.active_core_count,
+                    lost_cell_count: res.eval.lost_cell_count,
+                    from_total_territory: res.eval.from_total_territory,
+                    from_total_cores: res.eval.from_total_cores,
+                    would_lose_all_on_partial: res.would_lose_all_on_partial,
+                    would_lose_all_cores_on_partial: res.would_lose_all_cores_on_partial,
+                    not_adjacent_to_target: res.not_adjacent_to_target,
+                    bbox: res.eval.bbox,
+                    fulfillable,
+                    block_reason,
+                },
+            )
+        });
 
     let mut indexed = prot_details;
     indexed.extend(cession_details);

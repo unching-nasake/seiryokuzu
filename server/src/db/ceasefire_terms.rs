@@ -716,6 +716,7 @@ pub fn cession_stat_deltas_from_terms(terms: &[CeasefireTerm]) -> HashMap<i64, (
 }
 
 /// 現盤面で実際に譲渡できるマス数・中核数から、勢力別の `(territory_delta, core_delta)` を算出する
+#[cfg(test)]
 pub fn cession_stat_deltas_on_board(
     board: &Board,
     terms: &[CeasefireTerm],

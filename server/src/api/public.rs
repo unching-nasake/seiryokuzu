@@ -1390,7 +1390,7 @@ pub async fn get_board_cell(
     let mut encirclement_json = encirclement_json;
     let (settlement_upkeep, upkeep_no_own_port, upkeep_enemy_old_core, supply_status, supply_elapsed_ticks, supply_limit_ticks) =
         if is_land && faction_id != 0 && !is_core {
-            let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
+            let (wars, _protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
                 Ok(data) => data,
                 Err(e) => return api_internal_err("マス詳細用外交情報の取得失敗", e),
             };
@@ -1472,14 +1472,8 @@ pub async fn get_board_cell(
                         enc_snap,
                     )
                 };
-                let mut targets = std::collections::HashSet::new();
-                targets.insert(faction_id);
-                for &(suz, prot) in &protectorates {
-                    if suz == faction_id || prot == faction_id {
-                        targets.insert(suz);
-                        targets.insert(prot);
-                    }
-                }
+                // 単一マスの内訳には決算後の上納額を使わない。港の資格は下の補給判定で確認する。
+                let targets = std::collections::HashSet::from([faction_id]);
                 let econ = crate::board::compute_board_economy(
                     &cells_snap,
                     &dev_snap,
@@ -1487,12 +1481,12 @@ pub async fn get_board_cell(
                     height,
                     Some(topo.as_ref()),
                     &wars,
-                    &protectorates,
+                    &[],
                     &cost_bg,
                     &rules_bg,
                     None,
                     Some(&targets),
-                    true,
+                    crate::board::UpkeepDetails::Cell(cell_idx),
                 );
                 let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
                 let status = crate::board::inspect_cell_supply_status_on_snapshot(

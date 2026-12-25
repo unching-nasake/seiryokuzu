@@ -8,7 +8,7 @@ import {
   MAX_LAYERS,
   OverlayMode,
 } from '../../shared/protocol';
-import { createBoardBuffers, isLiveBoardBufferReady, MAX_BOARD_SIZE } from '../../shared/sab';
+import { captureBoardId, createBoardBuffers, isLiveBoardBufferReady, MAX_BOARD_SIZE } from '../../shared/sab';
 import {
   buildSiegeSoundKey,
   playEncirclementSound,
@@ -513,6 +513,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
           boardWidth: nextWidth,
           boardHeight: nextHeight,
           rawCellsBuffer: buffers.rawCellsBuffer,
+          captureId: captureBoardId(buffers),
           devCellsBuffer: buffers.devCellsBuffer,
           ctrlBuffer: buffers.ctrlBuffer,
           skipInitialLabels: true,
@@ -1040,6 +1041,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
           boardWidth: DEFAULT_BOARD_SIZE,
           boardHeight: DEFAULT_BOARD_SIZE,
           rawCellsBuffer: buffers.rawCellsBuffer,
+          captureId: captureBoardId(buffers),
           devCellsBuffer: buffers.devCellsBuffer,
           ctrlBuffer: buffers.ctrlBuffer,
           skipInitialLabels: true,

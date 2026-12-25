@@ -768,15 +768,31 @@ pub(super) async fn commit_standard_action(
         || (topology_changed_for_support && !ctx.state.board.read().cell_encirclement.is_empty());
     if needs_supply_eval {
         let mut target_owners = adjacent_enc_owners.clone();
-        {
-            // 同盟港を経由して再評価対象に入る共同参戦同盟国の戦争も取りこぼさないよう全包囲所有勢力を集める
-            let board = ctx.state.board.read();
-            for enc in board.cell_encirclement.values() {
-                if enc.owner_faction_id != 0 && !target_owners.contains(&enc.owner_faction_id) {
-                    target_owners.push(enc.owner_faction_id);
+        let mut changed = vec![ctx.prev_cell.faction_id];
+        changed.extend(relieved_diffs.iter().map(|(_, _, cell)| cell.faction_id));
+        changed.retain(|&fid| fid != 0);
+        changed.sort_unstable();
+        changed.dedup();
+        // 通常の塗りでは地形不変。影響範囲が不明な場合は全所有者を照合する。
+        let fallback = changed.is_empty() || ctx.prev_cell.is_land() != next_cell.is_land();
+        if fallback {
+            target_owners.extend(ctx.state.board.read().cell_encirclement.by_owner().keys().copied());
+        } else {
+            let possible = match crate::db::support::potential_port_users(
+                &mut ctx.tx, ctx.season_id, &changed,
+            ).await {
+                Ok(ids) => ids,
+                Err(e) => {
+                    tracing::error!("補給対象勢力の取得に失敗しました: {e}");
+                    return encode_action_result(STATUS_ERROR, ctx.current_ap_wire, 0, 0, "サーバー内部エラーが発生しました");
                 }
-            }
+            };
+            let board = ctx.state.board.read();
+            let owners = board.cell_encirclement.by_owner();
+            target_owners.extend(possible.into_iter().filter(|id| owners.contains_key(id)));
         }
+        target_owners.sort_unstable();
+        target_owners.dedup();
         let enemies_by_owner = match crate::db::wars::load_active_enemies_by_owners(
             &mut *ctx.tx,
             ctx.season_id,
@@ -804,7 +820,9 @@ pub(super) async fn commit_standard_action(
         }
         let support_opt = if !wars_set.is_empty() {
             let excluded = std::collections::HashSet::new();
-            match crate::db::support::load_in_tx(&mut *ctx.tx, ctx.season_id, &excluded).await {
+            match crate::db::support::load_scoped_in_tx(
+                &mut ctx.tx, ctx.season_id, &excluded, Some(&target_owners),
+            ).await {
                 Ok(s) => Some(s),
                 Err(e) => {
                     tracing::error!("解囲判定用同盟支援情報の取得に失敗しました: {}", e);
@@ -825,12 +843,13 @@ pub(super) async fn commit_standard_action(
         if supply_cut_enabled || enc_enabled {
             let plan = {
                 let board = ctx.state.board.read();
-                crate::board::plan_supply_tick_sync_after_cell_changes(
+                crate::board::plan_supply_sync(
                     &board,
                     &relieved_diffs,
                     &wars_set,
                     support_opt.as_ref(),
                     supply_cut_enabled,
+                    fallback,
                 )
             };
             if !plan.removed.is_empty() {

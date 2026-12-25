@@ -6,6 +6,7 @@ pub type Support = HashMap<(u16, u16), Arc<[u16]>>;
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static SCOPED_COUNTS: std::cell::Cell<(usize, usize)>;
     pub(crate) static SUPPORT_READS: std::cell::Cell<usize>;
 }
 
@@ -97,6 +98,24 @@ pub async fn load(
     load_in_tx(&mut conn, season, excluded).await
 }
 
+/// 港を利用し得る直接の同盟国・宗主国・保護国を広めに抽出する。
+/// 実際の資格は同一書込TX内で戦争ごとの加盟記録から判定する。
+pub(crate) async fn potential_port_users(
+    conn: &mut sqlx::SqliteConnection,
+    season: i64,
+    ids: &[u16],
+) -> Result<Vec<u16>, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH changed(id) AS (SELECT value FROM json_each(?2))
+         SELECT faction_id FROM alliance_members WHERE season_id=?1 AND alliance_id IN
+            (SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id IN changed)
+         UNION SELECT suzerain_faction_id FROM protectorates
+            WHERE season_id=?1 AND protectorate_faction_id IN changed
+         UNION SELECT protectorate_faction_id FROM protectorates
+            WHERE season_id=?1 AND suzerain_faction_id IN changed",
+    ).bind(season).bind(serde_json::json!(ids).to_string()).fetch_all(conn).await
+}
+
 pub async fn load_in_tx(
     conn: &mut sqlx::SqliteConnection,
     season: i64,
@@ -104,12 +123,24 @@ pub async fn load_in_tx(
 ) -> Result<Support, sqlx::Error> {
     #[cfg(test)]
     let _ = SUPPORT_READS.try_with(|count| count.set(count.get() + 1));
-    let members = sqlx::query_as::<_, (u16, i64)>(
+    load_scoped_in_tx(conn, season, excluded, None).await
+}
+
+pub(crate) async fn load_scoped_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    season: i64,
+    excluded: &HashSet<u16>,
+    owners: Option<&[u16]>,
+) -> Result<Support, sqlx::Error> {
+    // 対象自身への支援に加え、包囲側の共同参戦判定に使う逆方向も残す。
+    let needed = |id: u16, enemy: u16| owners.is_none_or(|ids| ids.contains(&id) || ids.contains(&enemy));
+    let scope = owners.map(|ids| serde_json::json!(ids).to_string());
+    let members = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (u16, i64)>(
         "SELECT faction_id,alliance_id FROM alliance_members WHERE season_id=?",
     )
     .bind(season)
     .fetch_all(&mut *conn)
-    .await?;
+    .await? };
     let mut by_owner_enemy: HashMap<(u16, u16), HashSet<u16>> = HashMap::new();
     let mut alliance_groups: HashMap<(i64, i64, u16), Vec<u16>> = HashMap::new();
     for &(id, a) in &members {
@@ -117,41 +148,73 @@ pub async fn load_in_tx(
             alliance_groups.entry((a, 0, 0)).or_default().push(id);
         }
     }
-    if members.len() > 1 {
-        // 交戦ペアから両当事国の加盟記録を引く順番に固定する。
-        let rows = sqlx::query_as::<_, (i64, i64, u16, u16)>(
-            "SELECT m.alliance_id,p.war_id,p.fid,
-            CASE WHEN w.faction_a=p.fid THEN w.faction_b ELSE w.faction_a END enemy
-            FROM diplomacy_wars w CROSS JOIN war_members p ON p.war_id=w.war_id AND p.fid IN(w.faction_a,w.faction_b)
-            JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1",
-        )
-        .bind(season)
-        .fetch_all(&mut *conn)
-        .await?;
+    if owners.is_some() || members.len() > 1 {
+        // 局地判定は両方向の対象ペアから必要な同盟・敵の組を一度だけ求める。
+        // 同じ戦役でも敵を共有しない加盟国や、脱退後に再加盟した席は含めない。
+        let rows = if let Some(ids) = &scope {
+            sqlx::query_as::<_, (i64, i64, u16, u16)>(
+                "WITH targets(id) AS (SELECT value FROM json_each(?2)),
+                 pairs AS (
+                   SELECT faction_a a, faction_b b, war_id FROM diplomacy_wars
+                   WHERE season_id=?1 AND (faction_a IN targets OR faction_b IN targets)
+                 ), sides(actor,enemy,war) AS (
+                   SELECT a,b,war_id FROM pairs UNION ALL SELECT b,a,war_id FROM pairs
+                 ), needed AS (
+                   SELECT DISTINCT m.alliance_id aid, s.war, s.enemy FROM sides s
+                   JOIN war_members me ON me.war_id=s.war AND me.fid=s.actor
+                   JOIN alliance_members m ON m.id=me.seat
+                 )
+                 SELECT n.aid,n.war,p.fid,n.enemy FROM needed n
+                 CROSS JOIN alliance_members m ON m.alliance_id=n.aid AND m.season_id=?1
+                 CROSS JOIN war_members p ON p.war_id=n.war AND p.fid=m.faction_id AND p.seat=m.id
+                 CROSS JOIN diplomacy_wars w ON w.season_id=?1 AND w.war_id=n.war
+                   AND w.faction_a=min(p.fid,n.enemy) AND w.faction_b=max(p.fid,n.enemy)",
+            ).bind(season).bind(ids).fetch_all(&mut *conn).await?
+        } else {
+            sqlx::query_as::<_, (i64, i64, u16, u16)>(
+                "SELECT m.alliance_id,p.war_id,p.fid,
+                 CASE WHEN w.faction_a=p.fid THEN w.faction_b ELSE w.faction_a END enemy
+                 FROM diplomacy_wars w CROSS JOIN war_members p ON p.war_id=w.war_id AND p.fid IN(w.faction_a,w.faction_b)
+                 JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1",
+            ).bind(season).fetch_all(&mut *conn).await?
+        };
         for (a, war, id, enemy) in rows {
             if !excluded.contains(&id) && !excluded.contains(&enemy) {
                 alliance_groups.entry((a, war, enemy)).or_default().push(id);
             }
         }
     }
-    for ((_, _, enemy), ids) in alliance_groups {
+    let mut result = Support::new();
+    for ((_, _, enemy), mut ids) in alliance_groups {
         if ids.len() < 2 {
             continue;
         }
-        for &id in &ids {
-            let entry = by_owner_enemy.entry((id, enemy)).or_default();
-            entry.extend(ids.iter().copied());
+        if !ids.iter().any(|&id| needed(id, enemy)) { continue; }
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() < 2 { continue; }
+        #[cfg(test)]
+        if owners.is_some() {
+            let _ = SCOPED_COUNTS.try_with(|n| n.set((n.get().0, n.get().1 + 1)));
+        }
+        let allies: Arc<[u16]> = ids.into();
+        for &id in allies.iter().filter(|&&id| needed(id, enemy)) {
+            #[cfg(test)]
+            if owners.is_some() {
+                let _ = SCOPED_COUNTS.try_with(|n| n.set((n.get().0 + 1, n.get().1)));
+            }
+            result.insert((id, enemy), allies.clone());
         }
     }
 
     // 保護国⇔宗主国の空き地支援および共同参戦支援を統合
-    let prot_rows = sqlx::query_as::<_, (i64, u16, u16)>(
+    let prot_rows = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (i64, u16, u16)>(
         "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id=?1",
     )
     .bind(season)
     .fetch_all(&mut *conn)
-    .await?;
-    if !prot_rows.is_empty() {
+    .await? };
+    if owners.is_some() || !prot_rows.is_empty() {
         for &(_, suz, sub) in &prot_rows {
             if !excluded.contains(&suz) && !excluded.contains(&sub) {
                 by_owner_enemy.entry((suz, 0)).or_default().extend([suz, sub]);
@@ -169,21 +232,30 @@ pub async fn load_in_tx(
              JOIN diplomacy_wars wp ON wp.season_id=pr.season_id AND wp.war_id=wm_suz.war_id
                AND wp.faction_a=min(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
                AND wp.faction_b=max(pr.protectorate_faction_id, CASE WHEN ws.faction_a=pr.suzerain_faction_id THEN ws.faction_b ELSE ws.faction_a END)
-             WHERE pr.season_id=?1",
+             WHERE pr.season_id=?1 AND (?2 IS NULL OR
+                ws.faction_a IN (SELECT value FROM json_each(?2)) OR
+                ws.faction_b IN (SELECT value FROM json_each(?2)) OR
+                pr.protectorate_faction_id IN (SELECT value FROM json_each(?2)))",
         )
         .bind(season)
+        .bind(&scope)
         .fetch_all(&mut *conn)
         .await?;
         for (suz, sub, enemy) in prot_war_rows {
             if !excluded.contains(&suz) && !excluded.contains(&sub) && !excluded.contains(&enemy) {
-                by_owner_enemy.entry((suz, enemy)).or_default().extend([suz, sub]);
-                by_owner_enemy.entry((sub, enemy)).or_default().extend([sub, suz]);
+                for id in [suz, sub] {
+                    if needed(id, enemy) {
+                        by_owner_enemy.entry((id, enemy)).or_default().extend([suz, sub]);
+                    }
+                }
             }
         }
     }
 
-    let mut result = Support::new();
-    for ((owner, enemy), set) in by_owner_enemy {
+    for ((owner, enemy), mut set) in by_owner_enemy {
+        if let Some(allies) = result.get(&(owner, enemy)) {
+            set.extend(allies.iter().copied());
+        }
         if set.len() < 2 {
             continue;
         }

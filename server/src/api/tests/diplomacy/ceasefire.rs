@@ -2109,6 +2109,15 @@ async fn ceasefire_composite_protectorate_rejects_disconnecting_cession_on_propo
     .await
     .unwrap();
 
+    let slots = state.encirclement_diag_sem.acquire_many(
+        state.encirclement_diag_sem.available_permits() as u32,
+    ).await.unwrap();
+    let busy = get_ceasefire_proposal(
+        ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4602))),
+        State(state.clone()), auth_headers("tok_comp_b"), Path(pid),
+    ).await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(slots);
     let detail_resp = get_ceasefire_proposal(
         ConnectInfo(SocketAddr::from(([127, 0, 0, 2], 4602))),
         State(state.clone()),

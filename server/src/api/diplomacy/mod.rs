@@ -1,6 +1,113 @@
 use super::*;
 
 mod ceasefire_detail;
+
+#[derive(Default)]
+struct TermSnapshot {
+    version: (u64, i64, u64),
+    cessions: std::collections::BTreeMap<usize, crate::db::ceasefire_terms::CessionTermEval>,
+    deltas: std::collections::HashMap<i64, (i64, i64)>,
+    connectivity: std::collections::BTreeMap<usize, Result<(), String>>,
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ceasefire_snapshot_counts_only_transferable_cells_and_detects_generation_change() {
+    use crate::db::ceasefire_terms::CeasefireTerm;
+    let mut board = crate::board::Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for (i, fid) in [(0, 1), (1, 3), (2, 1), (3, 2)] {
+        board.cells[i].faction_id = fid;
+        board.cells[i].layers = 1;
+        board.cells[i].set_core(i != 2);
+    }
+    let terms = [CeasefireTerm::Cession {
+        from_faction_id: 1, to_faction_id: 2, spans: vec![[0, 1, 2]],
+        cell_count: 2, core_count: 1, bbox: None,
+    }, CeasefireTerm::Protectorate { suzerain_faction_id: 1, protectorate_faction_id: 2 }];
+    let state = Arc::new(AppState::new(super::tests::isolated_config(),
+        crate::db::init_memory_db().await.unwrap(), board,
+        crate::map_gen::MapGenParams::default_with_seed(1), 1));
+    let only = evaluate_terms(&state, &terms[..1], false, false).await.unwrap();
+    assert!(only.deltas.is_empty());
+    assert_eq!(only.cessions[&0].eval.active_cell_count, 1);
+    let both = evaluate_terms(&state, &terms, true, false).await.unwrap();
+    assert_eq!(both.deltas[&1], (-1, 0));
+    assert_eq!(both.deltas[&2], (1, 0));
+    let mut lost = terms[0].clone();
+    if let CeasefireTerm::Cession { spans, .. } = &mut lost { *spans = vec![[0, 1, 1]]; }
+    let reverse = CeasefireTerm::Cession {
+        from_faction_id: 2, to_faction_id: 1, spans: (100..200).map(|y| [y, 0, 999]).collect(),
+        cell_count: 100_000, core_count: 0, bbox: None,
+    };
+    let invalid = [lost, reverse, terms[1].clone()];
+    let rejected = evaluate_terms(&state, &invalid, false, false).await.unwrap();
+    assert!(rejected.cessions[&0].block_reason.is_some());
+    assert_eq!(rejected.cessions.len(), 1);
+    assert!(rejected.connectivity.is_empty());
+    let detail = evaluate_terms(&state, &invalid, true, false).await.unwrap();
+    assert_eq!(detail.cessions.len(), 2);
+    assert_eq!(detail.connectivity.len(), 1);
+    state.map_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    assert_ne!(both.version, term_version(&state));
+}
+
+fn term_version(state: &AppState) -> (u64, i64, u64) {
+    use std::sync::atomic::Ordering::Acquire;
+    (state.map_generation.load(Acquire), state.persistent_board_generation.load(Acquire),
+     state.snapshot_version.load(Acquire))
+}
+
+/// ひとつの盤面読取で詳細・順位差分・保護国接続を評価する。
+async fn evaluate_terms(
+    state: &Arc<AppState>, terms: &[crate::db::ceasefire_terms::CeasefireTerm],
+    detail: bool, scheduled: bool,
+) -> Result<TermSnapshot, Response> {
+    use crate::db::ceasefire_terms::{self as ct, CeasefireTerm as Term};
+    let rank = terms.iter().any(|t| matches!(t, Term::Protectorate { .. }));
+    if !rank && !terms.iter().any(|t| matches!(t, Term::Cession { .. })) {
+        return Ok(TermSnapshot { version: term_version(state), ..Default::default() });
+    }
+    let permit = state.encirclement_diag_sem.clone().try_acquire_owned().map_err(|_| {
+        api_err(StatusCode::SERVICE_UNAVAILABLE, "盤面評価処理が混雑しています。少し待ってから再試行してください")
+    })?;
+    let state = state.clone();
+    let terms = terms.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let board = state.board.read();
+        let mut out = TermSnapshot { version: term_version(&state), ..Default::default() };
+        for (i, term) in terms.iter().enumerate() {
+            if let Term::Cession { from_faction_id: from, to_faction_id: to, spans, .. } = term {
+                let (a, b) = (u16::try_from(*from).unwrap_or(0), u16::try_from(*to).unwrap_or(0));
+                let res = ct::evaluate_cession_term_on_board(&board, a, b, spans, detail, scheduled);
+                // 承認では最初の失効理由だけを返す。詳細表示は全条件を評価する。
+                if !detail && !scheduled && res.block_reason.is_some() {
+                    out.cessions.insert(i, res);
+                    return out;
+                }
+                if rank && res.block_reason.is_none() && !res.already_owned_by_target {
+                    let cells = i64::from(res.eval.active_cell_count);
+                    let donor = out.deltas.entry(*from).or_default();
+                    donor.0 -= cells;
+                    donor.1 -= i64::from(res.eval.active_core_count);
+                    out.deltas.entry(*to).or_default().0 += cells;
+                }
+                out.cessions.insert(i, res);
+            }
+        }
+        if rank {
+            let overrides = ct::build_cession_overrides_from_terms(&board, &terms);
+            for (i, term) in terms.iter().enumerate() {
+                if let Term::Protectorate { suzerain_faction_id, protectorate_faction_id } = term {
+                    out.connectivity.insert(i, ct::check_protectorate_connectivity_with_overrides(
+                        &board, *suzerain_faction_id, *protectorate_faction_id, &overrides,
+                    ));
+                }
+            }
+        }
+        out
+    }).await.map_err(|e| api_internal_err("停戦条件の盤面評価失敗", e))
+}
 mod ceasefire_write;
 
 pub use ceasefire_detail::{get_ceasefire_proposal, get_scheduled_ceasefire};

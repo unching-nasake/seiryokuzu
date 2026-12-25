@@ -127,4 +127,21 @@ it('割譲編集でタッチ1本目の直後に未移動でピンチへ移ると
   interruptCessionForPinch(deps);
   expect(selectedKeys.size).toBe(0);
   expect(deps.cessionTargetFactionIdRef.current).toBe(0);
+
+  deps.cessionTargetFactionIdRef.current = 2;
+  deps.stateRef.current.boardWidth = 1000;
+  deps.stateRef.current.boardHeight = 500;
+  for (let i = 0; i < 100_000; i++) selectedKeys.add(i);
+  const original = selectedKeys;
+  const iterations = vi.spyOn(original, Symbol.iterator);
+  handleCessionPointerDown(deps, {
+    pointerId: 2, pointerType: 'touch', clientX: 10, clientY: 10, altKey: false,
+  } as PointerEvent, false);
+  expect(selectedKeys.size).toBe(99_999);
+  expect(deps.cessionCellStrokeRef.current?.changedKeys?.size).toBe(1);
+  interruptCessionForPinch(deps);
+  expect(selectedKeys).toBe(original);
+  expect(selectedKeys.size).toBe(100_000);
+  expect(iterations).not.toHaveBeenCalled();
+  iterations.mockRestore();
 });

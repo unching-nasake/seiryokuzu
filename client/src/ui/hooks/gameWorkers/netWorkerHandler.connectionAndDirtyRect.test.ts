@@ -295,6 +295,27 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
       .toEqual([false, false, true, true]);
   });
 
+  it('画面を挟む更新と層数だけの開発度表示は再生成せず、遠隔の領有変更は全景へ通知する', () => {
+    const { deps } = makeDeps();
+    Object.assign(deps.renderer, { camera: { zoom: 20, cx: 500, cy: 200 }, overlayMode: 2,
+      getCssSize: () => ({ width: 100, height: 100 }), visibleLayerRevision: 0, visibleDevRevision: 0 });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const dirty = (ownerRects: number[][], layerRects: number[][]) =>
+      handler({ data: { type: 'dirtyRect', minX: 0, minY: 0, maxX: 3, maxY: 3,
+        hasFactionChange: !!ownerRects.length, ownerRects, layerRects } } as MessageEvent);
+    const visible = [[500, 200, 500, 200]];
+    dirty([[0, 200, 0, 200], [999, 200, 999, 200]], []);
+    expect(deps.scheduleLabelRecompute).toHaveBeenCalledOnce();
+    expect(deps.renderer.visibleLayerRevision).toBe(0);
+    dirty([], visible);
+    expect(deps.renderer.visibleLayerRevision).toBe(1);
+    Object.assign(deps.renderer, { overlayMode: 7 });
+    dirty([], visible);
+    expect(deps.renderer.visibleDevRevision).toBe(0);
+    dirty(visible, []);
+    expect(deps.renderer.visibleDevRevision).toBe(1);
+  });
+
   it('レイヤー数値の表示倍率以上でだけ差分による再描画を要求する', () => {
     const { deps } = makeDeps();
     const camera = { zoom: LAYER_HEATMAP_VALUE_MIN_ZOOM - 1 };

@@ -68,6 +68,12 @@ export class BoardGLRenderer {
   private devUploadVersion = 0;
   public get developmentRevision() { return this.devUploadVersion; }
   public boardRevision = 0;
+  public fullBoardRevision = 0;
+  public visibleLayerRevision = 0;
+  public visibleDevRevision = 0;
+  public get lastQueuedSabSeq() {
+    return this.pendingDirtyRects.length ? this.pendingDirtyRects.at(-1)?.writtenSeq : this.lastCommittedSabSeq;
+  }
   private plainFactionColors: Map<number, number> | null = null;
   private factionMetaBuf = new Uint8Array(256 * 256 * 4);
   private metadataIds = new Set<number>();
@@ -142,6 +148,8 @@ export class BoardGLRenderer {
   private renderingFrame = false;
   private needsRender = true;
   private restorePhase: 'idle' | 'awaiting_upload' | 'awaiting_render' = 'idle';
+  private committedGpu?: Uint8Array;
+  private committedCtrl?: Int32Array;
   private _lastCommittedSabSeq: number | null = null;
   private hasWarFactions = false;
   private startTime = performance.now();
@@ -823,6 +831,7 @@ export class BoardGLRenderer {
     this.boardHeight = newHeight;
     if (pixels) {
       this.boardRevision++;
+      this.fullBoardRevision++;
       this.applyOldCoreState(pixels, knownHasOldCore);
     } else {
       this.knownHasOldCore = null;
@@ -1027,6 +1036,8 @@ export class BoardGLRenderer {
         knownHasOldCore
       );
       if (replaced) {
+        this.committedGpu = gpuTex;
+        this.committedCtrl = ctrl;
         this._lastCommittedSabSeq = committedSeq;
         if (this.restorePhase === 'awaiting_upload') {
           this.restorePhase = 'awaiting_render';
@@ -1065,8 +1076,11 @@ export class BoardGLRenderer {
         return false;
       }
     }
+    this.committedGpu = gpuTex;
+    this.committedCtrl = ctrl;
     this._lastCommittedSabSeq = committedSeq;
     this.boardRevision++;
+    this.fullBoardRevision++;
     this.applyOldCoreState(uploadData, knownHasOldCore);
     this.pendingUpload = null;
     this.pendingDirtyRects = [];
@@ -1080,6 +1094,28 @@ export class BoardGLRenderer {
   }
 
   /** 変更があった最小包含矩形を予約し、次フレーム先頭で 1 回にマージして VRAM へ部分更新 */
+  /** 空の表示差分でも連続版を記録する。欠落時は未反映の矩形を推測しない。 */
+  public acceptGpuBatch(gpuTex: Uint8Array, ctrl: Int32Array | undefined, seq: number | undefined, empty: boolean): boolean {
+    if (!ctrl) return !empty;
+    if (this.disposed || this.contextLost || this.pendingUpload) return false;
+    const last = this.pendingDirtyRects.at(-1);
+    const previous = last ? last.writtenSeq : this._lastCommittedSabSeq;
+    const sameSource = gpuTex === this.committedGpu && ctrl === this.committedCtrl;
+    // 同じ確定盤面に追いつくまでの遅着分。符号境界をまたぐ差も32bitで比較する。
+    if (sameSource && this._lastCommittedSabSeq !== null && seq !== undefined &&
+        (seq & 1) === 0 && ((seq - this._lastCommittedSabSeq) | 0) <= 0 &&
+        ((seq - this._lastCommittedSabSeq) | 0) !== -2147483648) return false;
+    if (!sameSource || previous == null || seq === undefined || ((previous + 2) | 0) !== seq ||
+        (last && (last.gpuTex !== gpuTex || last.ctrl !== ctrl))) {
+      this.uploadFullBoard(gpuTex, this.boardWidth, ctrl, this.boardHeight);
+      return false;
+    }
+    if (!empty) return true;
+    if (last) last.writtenSeq = seq;
+    else this._lastCommittedSabSeq = seq;
+    return false;
+  }
+
   public uploadDirtyRect(
     gpuTex: Uint8Array,
     minX: number,
@@ -1123,7 +1159,7 @@ export class BoardGLRenderer {
       const pending = this.pendingDirtyRects;
       let seq = writtenSeq;
       for (const r of pending) {
-        seq = seq === undefined || r.writtenSeq === undefined ? undefined : Math.max(seq, r.writtenSeq);
+        seq = seq === undefined || r.writtenSeq === undefined ? undefined : writtenSeq;
       }
       this.pendingDirtyRects = planUploads(pending, this.boardWidth, this.boardHeight, 4)
         .map(r => ({ ...r, gpuTex, ctrl, writtenSeq: seq }));
@@ -1151,7 +1187,7 @@ export class BoardGLRenderer {
     for (let i = 1; i < dirties.length; i++) {
       const ws = dirties[i].writtenSeq;
       if (coveredSeq !== undefined && ws !== undefined) {
-        coveredSeq = Math.max(coveredSeq, ws);
+        coveredSeq = ws;
       } else {
         coveredSeq = undefined;
       }
@@ -1963,6 +1999,7 @@ export class BoardGLRenderer {
     } else if (this.lastDevBufferGen !== null) {
       this.committedDevBufferGen = this.lastDevBufferGen;
     }
+    this.visibleDevRevision++;
     this.devUploadVersion += 1;
     if (this._overlayMode === 7 && !this.renderingFrame) {
       this.requestRender();
@@ -2083,6 +2120,11 @@ export class BoardGLRenderer {
       this.committedDevBufferGen = bufferGen;
     }
     this.devUploadVersion += 1;
+    const size = this.getCssSize();
+    const { cx, cy, zoom } = this.camera;
+    const dx = size.width / (2 * zoom), dy = size.height / (2 * zoom);
+    if (rects.some(r => r.minX <= Math.floor(cx + dx) && r.maxX >= Math.floor(cx - dx) &&
+        r.minY <= Math.floor(cy + dy) && r.maxY >= Math.floor(cy - dy))) this.visibleDevRevision++;
     if (this._overlayMode === 7 && !this.renderingFrame) {
       this.requestRender();
     }

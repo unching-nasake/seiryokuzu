@@ -378,9 +378,20 @@ async fn execute_hourly_tick_persists_encirclement_and_captures_after_threshold(
     .await
     .unwrap();
 
+    // DB更新失敗時には事前に計算した所有者索引の追加も公開しない。
+    assert!(state.board.read().cell_encirclement.by_owner().is_empty());
+    sqlx::query("CREATE TRIGGER fail_progress BEFORE INSERT ON cell_encirclement
+                 BEGIN SELECT RAISE(ABORT, 'fail progress'); END")
+        .execute(&state.pool).await.unwrap();
+    assert!(state.execute_hourly_tick(true).await.is_err());
+    assert!(state.board.read().cell_encirclement.by_owner().is_empty());
+    assert!(state.board.read().cell_encirclement.is_empty());
+    sqlx::query("DROP TRIGGER fail_progress").execute(&state.pool).await.unwrap();
+
     // 1 Tick 目: 包囲カウントが 1 になり DB へ永続化される
     let s1 = state.execute_hourly_tick(true).await.unwrap();
     assert_eq!(s1.encircled_captures, 0);
+    assert!(state.board.read().cell_encirclement.by_owner()[&2].contains(&isolated));
     let db_ticks: i64 = sqlx::query_scalar(
         "SELECT ticks FROM cell_encirclement WHERE season_id = 1 AND cell_idx = ?",
     )
@@ -397,6 +408,7 @@ async fn execute_hourly_tick_persists_encirclement_and_captures_after_threshold(
 
     let s2 = state.execute_hourly_tick(true).await.unwrap();
     assert_eq!(s2.encircled_captures, 1);
+    assert!(!state.board.read().cell_encirclement.by_owner().contains_key(&2));
 
     let mut received_enc_event: Option<serde_json::Value> = None;
     while let Ok(frame) = ws_rx.try_recv() {

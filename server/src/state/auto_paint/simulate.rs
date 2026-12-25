@@ -775,10 +775,12 @@ impl AppState {
                 )
             };
 
+            let mut supply_wars = HashSet::with_capacity(wars.len());
             let mut war_adj_by_faction: HashMap<u16, HashSet<u16>> = HashMap::new();
             for &(fa, fb) in &wars {
                 if let (Ok(a), Ok(b)) = (u16::try_from(fa), u16::try_from(fb)) {
                     if a != 0 && b != 0 && a != b {
+                        supply_wars.insert(crate::board::war_pair_u16(a, b));
                         war_adj_by_faction.entry(a).or_default().insert(b);
                         war_adj_by_faction.entry(b).or_default().insert(a);
                     }
@@ -810,6 +812,7 @@ impl AppState {
                 factions_with_territory,
                 territory_counts,
                 core_counts,
+                supply_wars,
                 extinct_set: pre_extinct_set,
                 extinct_factions: Vec::new(),
                 changed_cells: Vec::new(),
@@ -1053,7 +1056,7 @@ impl AppState {
                 updated_cells: world.board.cells,
                 updated_painters: world.board.cell_painters,
                 updated_development: world.board.cell_development,
-                updated_encirclement: Some(world.board.cell_encirclement),
+                updated_encirclement: Some(world.board.cell_encirclement.into_map()),
                 painter_dirty_cids,
                 development_dirty_cids,
                 changed_cells: world.changed_cells,
@@ -1200,7 +1203,7 @@ impl AppState {
             }
             board.cell_painters = sim.updated_painters;
             if let Some(updated_enc) = sim.updated_encirclement {
-                board.cell_encirclement = updated_enc;
+                board.cell_encirclement = updated_enc.into();
             }
             board.record_painted_user_ids(
                 sim.user_updates
@@ -1293,6 +1296,7 @@ mod connectivity_scheduling_tests {
             factions_with_territory: pre.factions_with_territory,
             territory_counts: pre.territory_counts,
             core_counts: pre.core_counts,
+            supply_wars: cfg.wars.iter().map(|&(a, b)| crate::board::war_pair_u16(a as u16, b as u16)).collect(),
             extinct_set: HashSet::new(),
             extinct_factions: Vec::new(),
             changed_cells: Vec::new(),
@@ -1322,15 +1326,22 @@ mod connectivity_scheduling_tests {
         let active_auto: HashSet<u16> = [1, 2].into_iter().collect();
         let active_all: HashSet<u16> = [1, 2].into_iter().collect();
         let ally_colors: HashMap<u16, u8> = [(1, 1), (2, 2)].into_iter().collect();
+        board.cells[2499].faction_id = 300;
+        board.cell_encirclement.insert(2499, crate::board::CellEncirclement { owner_faction_id: 300, ticks: 1 });
+        let wars = (10..110).map(|id| (id, 200)).collect();
         let (cfg, mut world, mut candidates_by_faction) =
-            make_world_and_cfg(board, active_auto, active_all, HashSet::new(), ally_colors);
+            make_world_and_cfg(board, active_auto, active_all, wars, ally_colors);
+        let original = world.supply_wars.clone();
+        assert_eq!(original.len(), 100);
         let mut caches = SimCaches::default();
         let mut dirty_shared_candidates: HashSet<u16> = HashSet::new();
         let support_allies: HashMap<u16, Vec<u16>> = [(1, vec![2])].into_iter().collect();
         let supporters_by_ally: HashMap<u16, Vec<u16>> = [(2, vec![1])].into_iter().collect();
 
-        // 支援者3人が各1マスを同じ味方(勢力2)へ帰属（失地なし）
-        for (uid, (tx, ty)) in [(101, (5, 4)), (102, (4, 5)), (103, (3, 4))] {
+        // 100交戦と無関係な包囲履歴を維持し、支援取得30回で同じ交戦集合を使う。
+        for tx in 5..35 {
+            let uid = 100 + tx as i64;
+            let ty = 4;
             let supporter = make_user(uid, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(true), 10);
             let mut turn = UserTurnState::new(10, 10);
             let eval = EvaluatedAction {
@@ -1352,6 +1363,12 @@ mod connectivity_scheduling_tests {
             }
         }
 
+        assert_eq!(world.supply_wars, original);
+        world.board.support.insert((11, 200), std::sync::Arc::from([10, 11, 12]));
+        world.remove_supply_participant(10);
+        assert_eq!(world.supply_wars.len(), 99);
+        assert!(!world.supply_wars.contains(&(10, 200)));
+        assert_eq!(&*world.board.support[&(11, 200)], &[11, 12]);
         assert!(world.dirty_connectivity_factions.is_empty());
         assert!(dirty_shared_candidates.contains(&2));
 

@@ -133,7 +133,7 @@ pub(super) struct TickWrite<'a> {
     pub(super) tick_encirclement: &'a mut HashMap<usize, crate::board::CellEncirclement>,
     pub(super) board_width: usize,
     pub(super) board_height: usize,
-    pub(super) encirclement_diff: &'a crate::db::EncirclementDiff,
+    pub(super) encirclement_diff: &'a mut crate::db::EncirclementDiff,
     pub(super) cleared_enc_ids: &'a [usize],
     pub(super) changed_ownership: &'a [(u16, u16, u16, u16)],
     pub(super) wars_for_tick: &'a HashSet<(u16, u16)>,
@@ -576,6 +576,8 @@ impl AppState {
             );
             if board.apply_supply_tick_sync_in_place(&sync) {
                 report.encirclement_changed = true;
+                encirclement_diff.owner_changes.extend(sync.removed.iter().copied());
+                encirclement_diff.owner_changes.extend(sync.upserts.iter().map(|&(i, _)| i));
                 crate::db::delete_encirclement_cells_in_tx(&mut tx, season_id, &sync.removed)
                     .await.map_err(|e| format!("条約後の包囲解除失敗: {e}"))?;
                 crate::db::upsert_encirclement_cells_in_tx(&mut tx, season_id, &sync.upserts)
@@ -584,7 +586,7 @@ impl AppState {
             *final_cells = board.cells;
             *final_painters = board.cell_painters;
             *final_development = board.cell_development;
-            *tick_encirclement = board.cell_encirclement;
+            *tick_encirclement = board.cell_encirclement.into_map();
         }
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。

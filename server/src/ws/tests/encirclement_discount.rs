@@ -1353,7 +1353,7 @@ async fn allied_sea_supply_consistent_across_tick_api_and_manual_attack_and_inva
                 b.cells.clone(),
                 b.cell_painters.clone(),
             );
-            nb.cell_encirclement = b.cell_encirclement.clone();
+            nb.cell_encirclement = b.cell_encirclement.clone().into();
             nb
         };
         let rep = crate::tick::run_board_tick_with_encirclement_and_support(

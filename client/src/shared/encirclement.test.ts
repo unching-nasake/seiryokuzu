@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clearEncirclementFactionCache,
   applyAttackDiscount,
   applyAttackDiscountTotal,
   buildEncirclementTicksMap,
@@ -40,6 +41,31 @@ function setCell(
     buf[off + 5] = (opts.factionId >> 8) & 0xff;
   }
 }
+
+it('共同参戦港だけで補給する2万マスを一度だけ探索し、港と外交の変更を反映する', () => {
+  const cells = new Uint8Array(500_000 * CELL_BYTES);
+  const cache = createEncirclementScanCache(1000, 500);
+  for (let i = 0; i < 20_000; i++) setCell(cells, 1000, i % 1000, Math.floor(i / 1000),
+    { terrain: 1, factionId: 1 });
+  setCell(cells, 1000, 5, 20, { terrain: 1, factionId: 2 });
+  setCell(cells, 1000, 5, 30, { terrain: 1, factionId: 3, isCore: true });
+  for (let y = 40; y < 43; y++) for (let x = 4; x <= 6; x++) {
+    setCell(cells, 1000, x, y, { terrain: 1, factionId: 0 });
+  }
+  setCell(cells, 1000, 5, 41, { factionId: 1, isCore: true });
+  let visits = 0;
+  const query = (x: number, active = true) => isCellSupplied(cells, 1000, x, 0, 1, cache,
+    500, undefined, undefined, undefined, () => visits++, active ? { '1:2': [1, 3] } : {});
+  for (let i = 0; i < 100; i++) expect(query(i)).toBe(true);
+  expect(visits).toBe(20_000);
+  expect(query(0, false)).toBe(false);
+  setCell(cells, 1000, 5, 30, { factionId: 0, isCore: false });
+  clearEncirclementFactionCache(cache, 3);
+  expect(query(0)).toBe(false);
+  setCell(cells, 1000, 5, 30, { factionId: 3, isCore: true });
+  clearEncirclementFactionCache(cache, 3);
+  expect(query(0)).toBe(true);
+});
 
 describe('applyAttackDiscount', () => {
   it('サーバー側と同一の四捨五入・最小1APルールで計算する', () => {

@@ -352,6 +352,11 @@ fn pick_capturing_faction(cells: &[Cell], enemy_border_cells: &HashSet<usize>) -
         .map(|(fid, _)| fid)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub type SeaSupplySupport = HashMap<(u16, u16), Arc<[u16]>>;
 
 /// 隣接する交戦相手勢力集合が「同一の敵勢力」または「同じ敵同盟（対 owner 共同参戦支援関係）」
@@ -564,6 +569,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         owner_faction_id: u16,
         cells: Vec<usize>,
         enemy_border_cells: HashSet<usize>,
+        supply_fids: Vec<u16>,
         touched_seas: HashSet<u32>,
         is_encircled: bool,
     }
@@ -651,31 +657,25 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         if has_core {
             continue;
         }
+        // 陥落先には接触セル数が必要だが、外交照合は成分内の敵ごとに一度でよい。
+        let enemies = enemy_border_cells.iter().map(|&i| cells[i].faction_id).collect();
         let is_encircled = !blocked_by_non_enemy
-            && are_enemy_border_cells_same_faction_or_alliance(
-                cells,
-                owner,
-                &enemy_border_cells,
-                support,
-            );
+            && are_enemies_same_faction_or_alliance(owner, &enemies, support);
         if !track_supply_cut && !is_encircled {
             continue;
         }
-        if !touched_seas.is_empty() {
-            sea_check_factions.insert(owner);
-            if let Some(sup) = support {
-                for &eidx in &enemy_border_cells {
-                    let efid = cells[eidx].faction_id;
-                    if let Some(allies) = sup.get(&(owner, efid)) {
-                        sea_check_factions.extend(allies.iter().copied());
-                    }
-                }
-            }
-        }
+        let supply_fids = if touched_seas.is_empty() {
+            Vec::new()
+        } else {
+            let fids = collect_sea_supply_factions(owner, &enemies, support);
+            sea_check_factions.extend(fids.iter().copied());
+            fids
+        };
         candidates.push(CandidateCluster {
             owner_faction_id: owner,
             cells: comp_cells,
             enemy_border_cells,
+            supply_fids,
             touched_seas,
             is_encircled,
         });
@@ -709,14 +709,11 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
     for cand in candidates {
         // 発進港（自勢力または隣接敵と交戦中の参戦同盟）と同じ海域に接していれば海上補給あり
         if let Some(port_seas) = faction_port_seas {
-            if has_sea_supply_with_allies(
-                cand.owner_faction_id,
-                &cand.touched_seas,
-                &cand.enemy_border_cells,
-                cells,
-                port_seas,
-                support,
-            ) {
+            if cand.supply_fids.iter().any(|&fid| {
+                #[cfg(test)]
+                PORT_CHECKS.with(|n| n.set(n.get() + 1));
+                cand.touched_seas.iter().any(|&sid| port_seas.contains(&(fid, sid)))
+            }) {
                 continue;
             }
         }
@@ -1099,6 +1096,94 @@ where
     )
 }
 
+/// 盤面の経過記録。読取のみ Deref で公開し、更新時は所有者索引も同時に更新する。
+/// Tick 等の一時盤面では索引を利用しない限り構築しない。
+#[derive(Default, Debug)]
+pub struct EncirclementRecords {
+    records: HashMap<usize, CellEncirclement>,
+    owners: std::sync::OnceLock<HashMap<u16, HashSet<usize>>>,
+}
+
+impl std::ops::Deref for EncirclementRecords {
+    type Target = HashMap<usize, CellEncirclement>;
+    fn deref(&self) -> &Self::Target { &self.records }
+}
+
+impl From<HashMap<usize, CellEncirclement>> for EncirclementRecords {
+    fn from(records: HashMap<usize, CellEncirclement>) -> Self {
+        Self { records, owners: Default::default() }
+    }
+}
+
+impl EncirclementRecords {
+    pub(crate) fn into_map(self) -> HashMap<usize, CellEncirclement> { self.records }
+
+    // DB 確定後にだけ公開。停戦で同じキーが再変更されても最終値を採用する。
+    pub(crate) fn publish_tick(&mut self, next: HashMap<usize, CellEncirclement>, changes: &[usize]) {
+        if next.is_empty() {
+            self.clear();
+        } else if self.owners.get().is_some() {
+            for i in changes {
+                if let Some(&entry) = next.get(i) {
+                    self.insert(*i, entry);
+                } else {
+                    self.remove(i);
+                }
+            }
+        }
+        self.records = next;
+        self.by_owner();
+    }
+
+    pub(crate) fn by_owner(&self) -> &HashMap<u16, HashSet<usize>> {
+        self.owners.get_or_init(|| {
+            let mut owners = HashMap::<u16, HashSet<usize>>::new();
+            #[cfg(test)]
+            PROGRESS_READS.with(|n| n.set(n.get() + self.records.len()));
+            for (&i, e) in &self.records {
+                owners.entry(e.owner_faction_id).or_default().insert(i);
+            }
+            owners
+        })
+    }
+
+    pub fn remove(&mut self, i: &usize) -> Option<CellEncirclement> {
+        let old = self.records.remove(i)?;
+        if let Some(owners) = self.owners.get_mut() {
+            if let Some(keys) = owners.get_mut(&old.owner_faction_id) {
+                keys.remove(i);
+                if keys.is_empty() { owners.remove(&old.owner_faction_id); }
+            }
+        }
+        Some(old)
+    }
+
+    pub fn insert(&mut self, i: usize, entry: CellEncirclement) -> Option<CellEncirclement> {
+        let old = self.remove(&i);
+        self.records.insert(i, entry);
+        if let Some(owners) = self.owners.get_mut() {
+            owners.entry(entry.owner_faction_id).or_default().insert(i);
+        }
+        old
+    }
+
+    pub fn clear(&mut self) {
+        self.owners.take();
+        self.records.clear();
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&usize, &mut CellEncirclement) -> bool) {
+        self.owners.take();
+        self.records.retain(keep);
+    }
+
+    #[cfg(test)]
+    pub fn get_mut(&mut self, i: &usize) -> Option<&mut CellEncirclement> {
+        self.owners.take();
+        self.records.get_mut(i)
+    }
+}
+
 /// 変更セルの8近傍に現在包囲経過を持つセルがある場合、その所有者勢力ID一覧を返す。
 /// 包囲中の領土と無関係な通常操作では近傍8マスのハッシュ参照だけで即座に空配列を返す。
 pub fn collect_adjacent_encircled_owners(
@@ -1111,12 +1196,7 @@ pub fn collect_adjacent_encircled_owners(
     let width = board.width;
     let height = board.height;
     let mut owners: Vec<u16> = Vec::new();
-    let mut enc_owners: HashSet<u16> = HashSet::new();
-    for enc in board.cell_encirclement.values() {
-        if enc.owner_faction_id != 0 {
-            enc_owners.insert(enc.owner_faction_id);
-        }
-    }
+    let enc_owners = board.cell_encirclement.by_owner();
     for &(cx_u16, cy_u16, next_cell) in changed_cells {
         let cx = cx_u16 as usize;
         let cy = cy_u16 as usize;
@@ -1128,7 +1208,7 @@ pub fn collect_adjacent_encircled_owners(
         // 内陸経由で中核→港の陸上接続が復旧した場合も遠隔の孤立成分を再評価するため、
         // 変更セル自身の旧・新所有勢力が経過Tick記録を持つ場合は対象に含める
         for fid in [prev_fid, next_cell.faction_id] {
-            if fid != 0 && enc_owners.contains(&fid) && !owners.contains(&fid) {
+            if fid != 0 && enc_owners.contains_key(&fid) && !owners.contains(&fid) {
                 owners.push(fid);
             }
         }
@@ -1605,7 +1685,32 @@ where
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static MANUAL_PORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn tick_progress_reuses_owner_index() {
+    let mut records = EncirclementRecords::default();
+    let mut next: HashMap<_, _> = (0..50_000).map(|i| (i, CellEncirclement { owner_faction_id: 1, ticks: 1 })).collect();
+    PROGRESS_READS.with(|n| n.set(0));
+    records.publish_tick(next.clone(), &[]);
+    for _ in 0..10 {
+        for e in next.values_mut() { e.ticks += 1; }
+        let diff = crate::db::prepare_encirclement_diff(&records, &next);
+        assert!(diff.owner_changes.is_empty());
+        records.publish_tick(next.clone(), &diff.owner_changes);
+    }
+    next.remove(&0);
+    next.get_mut(&1).unwrap().owner_faction_id = 2;
+    next.insert(50000, next[&1]);
+    let diff = crate::db::prepare_encirclement_diff(&records, &next);
+    assert_eq!(records.by_owner()[&1].len(), 50000);
+    records.publish_tick(next, &diff.owner_changes);
+    assert_eq!(records.by_owner()[&2], HashSet::from([1, 50000]));
+    assert_eq!(records.by_owner()[&1].len(), 49998);
+    assert_eq!(PROGRESS_READS.with(|n| n.get()), 50000);
 }
 
 #[test]
@@ -1709,7 +1814,7 @@ pub(crate) fn plan_supply_sync(
     }
 
     if diplomacy_changed {
-        for (&idx, enc) in &board.cell_encirclement {
+        for (&idx, enc) in board.cell_encirclement.iter() {
             if seen_seeds.insert(idx) {
                 seeds.push((idx, enc.owner_faction_id));
             }
@@ -1727,9 +1832,14 @@ pub(crate) fn plan_supply_sync(
                 sea_refresh_factions.insert(beneficiary);
             }
         }
-        for (&eidx, enc) in &board.cell_encirclement {
-            if sea_refresh_factions.contains(&enc.owner_faction_id) && seen_seeds.insert(eidx) {
-                seeds.push((eidx, enc.owner_faction_id));
+        let owners = board.cell_encirclement.by_owner();
+        for fid in sea_refresh_factions {
+            if let Some(indices) = owners.get(&fid) {
+                for &idx in indices {
+                    #[cfg(test)]
+                    PROGRESS_READS.with(|n| n.set(n.get() + 1));
+                    if seen_seeds.insert(idx) { seeds.push((idx, fid)); }
+                }
             }
         }
     }
@@ -1858,6 +1968,11 @@ fn plan_supply_from_seeds(
         }
 
         let mut supplied = has_core;
+        let border_enemy_fids: HashSet<u16> = enemy_border_cells
+            .iter()
+            .map(|&eidx| cell_at(eidx).faction_id)
+            .filter(|&fid| fid != 0)
+            .collect();
         if !supplied && !sea_adjacent_cells.is_empty() {
             let topo = topo_opt.get_or_insert_with(|| board.get_or_build_terrain_topology());
             if topo.has_sea && topo.sea_region_id.len() == board.cells.len() {
@@ -1875,57 +1990,23 @@ fn plan_supply_from_seeds(
                     );
                 }
                 if !touched_seas.is_empty() {
-                    let check_fids = collect_sea_supply_factions(
-                        owner,
-                        &enemy_border_cells
-                            .iter()
-                            .map(|&eidx| cell_at(eidx).faction_id)
-                            .collect(),
-                        support,
-                    );
-                    let mut combined_ports = HashSet::new();
-                    for fid in check_fids {
-                        let ps = cached_port_seas.entry(fid).or_insert_with(|| {
+                    let check_fids = collect_sea_supply_factions(owner, &border_enemy_fids, support);
+                    supplied = check_fids.into_iter().any(|fid| {
+                        let ports = cached_port_seas.entry(fid).or_insert_with(|| {
                             collect_faction_port_seas_with_overrides(
-                                board,
-                                fid,
-                                &topo.sea_region_id,
-                                &overrides,
+                                board, fid, &topo.sea_region_id, &overrides,
                             )
                         });
-                        combined_ports.extend(ps.iter().copied());
-                    }
-                    // 参戦同盟港チェックはオーバーライド後の隣接敵勢力IDを参照する
-                    if touched_seas
-                        .iter()
-                        .any(|&sid| combined_ports.contains(&(owner, sid)))
-                    {
-                        supplied = true;
-                    } else if let Some(sup) = support {
-                        for &eidx in &enemy_border_cells {
-                            let efid = cell_at(eidx).faction_id;
-                            if let Some(allies) = sup.get(&(owner, efid)) {
-                                if allies.iter().any(|&ally_fid| {
-                                    ally_fid != owner
-                                        && touched_seas
-                                            .iter()
-                                            .any(|&sid| combined_ports.contains(&(ally_fid, sid)))
-                                }) {
-                                    supplied = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                        touched_seas.iter().any(|&sid| {
+                            #[cfg(test)]
+                            MANUAL_PORT_CHECKS.with(|n| n.set(n.get() + 1));
+                            ports.contains(&(fid, sid))
+                        })
+                    });
                 }
             }
         }
 
-        let border_enemy_fids: HashSet<u16> = enemy_border_cells
-            .iter()
-            .map(|&eidx| cell_at(eidx).faction_id)
-            .filter(|&fid| fid != 0)
-            .collect();
         let is_encircled = !blocked_by_non_enemy
             && are_enemies_same_faction_or_alliance(owner, &border_enemy_fids, support);
         if supplied || (!supply_cut_enabled && !is_encircled) {

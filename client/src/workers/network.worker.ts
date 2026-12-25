@@ -22,7 +22,7 @@ import {
   phaseFromCode,
   WireActionMode,
 } from '../shared/protocol';
-import { MAX_BOARD_SIZE, sabBeginWrite, sabEndWrite, sabLoadSeq } from '../shared/sab';
+import { bumpGeography, MAX_BOARD_SIZE, sabBeginWrite, sabEndWrite, sabLoadSeq } from '../shared/sab';
 import { createDevelopmentSync } from './developmentSync';
 
 interface InitMsg {
@@ -420,6 +420,7 @@ function applySnapshotBytesAndFlushDiffs(
   sabBeginWrite(ctrl);
   try {
     rawCells.set(bytes);
+    bumpGeography(ctrl, true);
     packAllCellsToRgba8ui(
       rawCells,
       gpuTex,
@@ -1056,11 +1057,14 @@ function handleBinaryMessage(
         number,
         { minX: number; minY: number; maxX: number; maxY: number }
       >();
+      const gpuTiles = new Map<number, { minX: number; minY: number; maxX: number; maxY: number }>();
       let hasTerritoryLogChange = false;
       let hasFactionChange = false;
       let hasTerrainChange = false;
       let hasMinimapChange = false;
-      let layerBounds: [number, number, number, number] | null = null;
+      // 所有・地形は両モード、層数だけの変更は重ね塗り表示だけを失効させる。
+      const ownerTiles = new Map<number, [number, number, number, number]>();
+      const layerTiles = new Map<number, [number, number, number, number]>();
       const MAX_TRACKED_CHANGED_FACTIONS = 32;
       const changedFactionSet = new Set<number>();
       let changedFactionsOverflow = false;
@@ -1097,6 +1101,7 @@ function handleBinaryMessage(
       const patchView = patchBuf ? new DataView(patchBuf) : null;
       const patchU8 = patchBuf ? new Uint8Array(patchBuf) : null;
 
+      let geographyChanged = false;
       sabBeginWrite(ctrl);
       try {
         let offset = CELL_DIFF_HEADER_BYTES;
@@ -1148,14 +1153,17 @@ function handleBinaryMessage(
             if (newFlagsCore && (!oldCore || oldFid !== newFid))
               changes.push({ x, y, kind: 'core' });
           }
-          if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 2] !== bytes[cellOffset + 6]) {
-            if (!layerBounds) layerBounds = [x, y, x, y];
-            else {
-              layerBounds[0] = Math.min(layerBounds[0], x);
-              layerBounds[1] = Math.min(layerBounds[1], y);
-              layerBounds[2] = Math.max(layerBounds[2], x);
-              layerBounds[3] = Math.max(layerBounds[3], y);
-            }
+          const ownershipChanged = oldLand !== newLand || oldFid !== newFid;
+          if (ownershipChanged || rawCells[rawOff + 2] !== bytes[cellOffset + 6]) {
+            const tiles = ownershipChanged ? ownerTiles : layerTiles;
+            const key = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
+            const bounds = tiles.get(key);
+            if (bounds) {
+              bounds[0] = Math.min(bounds[0], x);
+              bounds[1] = Math.min(bounds[1], y);
+              bounds[2] = Math.max(bounds[2], x);
+              bounds[3] = Math.max(bounds[3], y);
+            } else tiles.set(key, [x, y, x, y]);
           }
           if (oldLand !== newLand || oldFid !== newFid || rawCells[rawOff + 1] !== bytes[cellOffset + 5]) {
             hasMinimapChange = true;
@@ -1165,6 +1173,7 @@ function handleBinaryMessage(
             hasFactionChange = true;
           }
           if (oldLand !== newLand || oldFid !== newFid || oldCore !== newFlagsCore) {
+            geographyChanged = true;
             trackChangedFaction(oldFid);
             trackChangedFaction(newFid);
           }
@@ -1203,6 +1212,8 @@ function handleBinaryMessage(
           for (let b = 0; b < CELL_BYTES; b++) {
             rawCells[rawOff + b] = bytes[cellOffset + 4 + b];
           }
+          const t = cellIdx * 4;
+          const r = gpuTex[t], g = gpuTex[t + 1], b = gpuTex[t + 2], a = gpuTex[t + 3];
           packCellToRgba8ui(rawCells, cellIdx, gpuTex, assimilationRequiredTicks, maxLayers);
 
           if (x < minX) minX = x;
@@ -1210,6 +1221,16 @@ function handleBinaryMessage(
           if (x > maxX) maxX = x;
           if (y > maxY) maxY = y;
           const tileKey = ((y >> DIRTY_TILE_SHIFT) << 16) | (x >> DIRTY_TILE_SHIFT);
+          // 生セル差分（期限、マス詳細、補給等）と表示テクセルの更新範囲を分離する。
+          if (r !== gpuTex[t] || g !== gpuTex[t + 1] || b !== gpuTex[t + 2] || a !== gpuTex[t + 3]) {
+            const rect = gpuTiles.get(tileKey);
+            if (rect) {
+              rect.minX = Math.min(rect.minX, x);
+              rect.maxX = Math.max(rect.maxX, x);
+              rect.minY = Math.min(rect.minY, y);
+              rect.maxY = Math.max(rect.maxY, y);
+            } else gpuTiles.set(tileKey, { minX: x, minY: y, maxX: x, maxY: y });
+          }
           const tileRect = dirtyTileRects.get(tileKey);
           if (tileRect) {
             if (x < tileRect.minX) tileRect.minX = x;
@@ -1243,6 +1264,7 @@ function handleBinaryMessage(
           appliedCount++;
         }
       } finally {
+        if (geographyChanged) bumpGeography(ctrl, hasTerrainChange);
         sabEndWrite(ctrl);
       }
 
@@ -1278,9 +1300,10 @@ function handleBinaryMessage(
                 minY,
                 maxX,
                 maxY,
+                gpuDirtyRects: Array.from(gpuTiles.values()),
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
-                hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
+                hasFactionChange, hasTerrainChange, hasMinimapChange, ownerRects: [...ownerTiles.values()], layerRects: [...layerTiles.values()], changes, transfers,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1301,9 +1324,10 @@ function handleBinaryMessage(
               minY,
               maxX,
               maxY,
+              gpuDirtyRects: Array.from(gpuTiles.values()),
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
-              hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
+              hasFactionChange, hasTerrainChange, hasMinimapChange, ownerRects: [...ownerTiles.values()], layerRects: [...layerTiles.values()], changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1327,13 +1351,14 @@ function handleBinaryMessage(
               minY,
               maxX,
               maxY,
+              gpuDirtyRects: Array.from(gpuTiles.values()),
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               count: appliedCount,
               patchBytes: transferBuf,
               assimilationRequiredTicks,
               maxLayers,
               hasTerritoryLogChange,
-              hasFactionChange, hasTerrainChange, hasMinimapChange, layerBounds, changes, transfers,
+              hasFactionChange, hasTerrainChange, hasMinimapChange, ownerRects: [...ownerTiles.values()], layerRects: [...layerTiles.values()], changes, transfers,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,

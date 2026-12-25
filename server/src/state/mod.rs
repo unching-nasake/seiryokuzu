@@ -218,6 +218,12 @@ pub struct AppState {
         Arc<parking_lot::Mutex<crate::timelapse::FullFrameVerifyCache>>,
     pub timelapse_full_verify_inflight:
         Arc<parking_lot::Mutex<crate::timelapse::FullFrameVerifyInflightMap>>,
+    pub(crate) delta_flights: parking_lot::Mutex<crate::timelapse::DeltaFlights>,
+    #[cfg(test)]
+    pub(crate) delta_chain_reads: std::sync::atomic::AtomicUsize,
+    pub(crate) delta_read_slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    pub(crate) delta_gate: parking_lot::Mutex<Option<(i64, Arc<tokio::sync::Semaphore>, Arc<tokio::sync::Notify>)>>,
     pub timelapse_frame_sem: Arc<tokio::sync::Semaphore>,
     pub timelapse_export_active_ips: Arc<DashSet<String>>,
     pub admin_password_hash: Option<String>,
@@ -491,6 +497,8 @@ impl AppState {
         season_id: i64,
         turnstile_http_client: reqwest::Client,
     ) -> Self {
+        // 手動操作の書込TX中に全経過の索引を構築しない。
+        board.cell_encirclement.by_owner();
         config.allowed_origins = crate::config::normalize_allowed_origins(config.allowed_origins);
         let (broadcast_tx, _) = broadcast::channel(2048);
         let (broadcast_diff_tx, _) = broadcast::channel(4096);
@@ -550,6 +558,12 @@ impl AppState {
             timelapse_full_verify_inflight: Arc::new(parking_lot::Mutex::new(
                 std::collections::HashMap::new(),
             )),
+            delta_flights: Default::default(),
+            #[cfg(test)]
+            delta_chain_reads: Default::default(),
+            delta_read_slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            #[cfg(test)]
+            delta_gate: Default::default(),
             timelapse_frame_sem: Arc::new(tokio::sync::Semaphore::new(8)),
             timelapse_export_active_ips: Arc::new(DashSet::new()),
             admin_password_hash,

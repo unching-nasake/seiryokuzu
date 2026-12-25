@@ -241,6 +241,8 @@ export interface CessionOverlayState {
 
 export interface OverlayRenderStateCache {
   staticKey?: unknown[];
+  placementKey?: unknown[];
+  heatKey?: unknown[];
   placedLabels?: ReturnType<typeof placeFactionLabels>;
   heatmap?: HTMLCanvasElement;
   heatmapValid?: boolean;
@@ -333,6 +335,8 @@ export interface OverlayRenderParams {
   encirclementAttackDiscountPct?: number;
   now: number;
   boardRevision?: number;
+  fullBoardRevision?: number;
+  visibleLayerRevision?: number;
   devRevision?: number;
   labelDirty: boolean;
   cache: OverlayRenderStateCache;
@@ -1630,8 +1634,10 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
   // 同じ Map を更新する通知（改名・選択など）は labelDirty でも失効させる。
   const key = [
     canvas, dpr, cssW, cssH, cam.cx, cam.cy, cam.zoom, params.boardWidth, params.boardHeight,
-    params.buffers, params.currentBufferGen, params.committedSabSeq, params.hasPendingBoardUpload,
-    params.overlayMode === 2 || params.overlayMode === 7 ? params.boardRevision : undefined, params.overlayMode, params.timelapseMode, params.timelapseFrameId,
+    params.buffers, params.currentBufferGen, params.buffers?.terrainRev,
+    params.fullBoardRevision ?? params.committedSabSeq,
+    params.overlayMode === 2 ? params.visibleLayerRevision ?? params.boardRevision : undefined,
+    params.overlayMode, params.timelapseMode, params.timelapseFrameId,
     params.timelapseRawCells?.raw, params.factionLabels, params.factionMap, params.allianceLabels,
     params.timelapseFactionMap, params.showFactionNames, params.pinnedFactionId, params.user?.faction_id,
     params.relationViewerFactionId,
@@ -1643,10 +1649,35 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
     key.some((v, i) => cache.staticKey![i] !== v);
   if (changed) {
     cache.staticKey = key;
-    cache.placedLabels = undefined;
-    cache.layerCells = undefined;
-    cache.devCells = undefined;
-    cache.heatmapValid = false;
+    // 配置の入力だけを比較する。外交色は描画時に解決するため再配置を要しない。
+    const viewport = [canvas, dpr, cssW, cssH, cam.cx, cam.cy, cam.zoom, params.boardWidth,
+      params.boardHeight, params.buffers, params.currentBufferGen, params.buffers?.terrainRev,
+      params.fullBoardRevision, params.overlayMode, params.timelapseMode, params.timelapseFrameId];
+    const placement: unknown[] = [...viewport, params.pinnedFactionId, params.user?.faction_id];
+    for (const anchor of params.factionLabels) {
+      // placeFactionLabels と同じ棄却範囲。画面外のアンカー移動は配置に影響しない。
+      const x = (anchor.centerX - cam.cx) * cam.zoom + cssW * 0.5;
+      const y = (anchor.centerY - cam.cy) * cam.zoom + cssH * 0.5;
+      if (x < -2000 || x > cssW + 2000 || y < -120 || y > cssH + 120) continue;
+      const id = anchor.factionId;
+      placement.push(id, anchor.centerX, anchor.centerY, anchor.cellCount, anchor.spanW, anchor.spanH,
+        anchor.isPrimary, params.allianceLabels?.get(id) ?? params.factionMap.get(id)?.name);
+    }
+    const differs = (prev: unknown[] | undefined, next: unknown[]) =>
+      !prev || prev.length !== next.length || next.some((v, i) => v !== prev[i]);
+    if (resized || params.timelapseMode || params.fullBoardRevision === undefined ||
+        differs(cache.placementKey, placement)) cache.placedLabels = undefined;
+    cache.placementKey = placement;
+    const heat = [...viewport, params.overlayMode === 2 ? params.visibleLayerRevision : params.devRevision,
+      params.devCommittedBufferGen, params.devTextureReady, params.committedDevCells,
+      params.multiSelectActive, params.multiSelectCells, params.multiSelectCells.size, params.multiSelectPlan];
+    if (resized || params.timelapseMode || params.fullBoardRevision === undefined ||
+        params.multiSelectActive || differs(cache.heatKey, heat)) {
+      cache.layerCells = undefined;
+      cache.devCells = undefined;
+      cache.heatmapValid = false;
+    }
+    cache.heatKey = heat;
   }
   if (
     !resized &&
@@ -1828,9 +1859,9 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
   }
 
   let needsRetryRedraw = false;
-  // 数字の strokeText / fillText が支配的な点滅中だけ、等倍で最大 16 MiB を再利用。
+  // 静止中の外交色更新でも数字を再描画しない。等倍で最大16MiB。
   const reuse = heatMode && !params.timelapseMode && targetW * targetH <= 4194304 &&
-    (animateOverlay || hasActiveFx || hasActiveSiegeFx) && typeof ctx.drawImage === 'function' &&
+    typeof ctx.drawImage === 'function' &&
     typeof document !== 'undefined' && !!document.createElement;
   if (!reuse) {
     cache.heatmap = undefined;

@@ -430,7 +430,7 @@ impl AppState {
                     tmp_board.cells,
                     tmp_board.cell_painters,
                     tmp_board.cell_development,
-                    tmp_board.cell_encirclement,
+                    tmp_board.cell_encirclement.into_map(),
                     report,
                     updated_topo,
                     wars_for_tick,
@@ -759,7 +759,7 @@ impl AppState {
         }
 
         // 差分の抽出とソートは SQLite 書き込み開始前に完了させる。
-        let (mut tick_encirclement, encirclement_diff) = if report.encirclement_changed {
+        let (mut tick_encirclement, mut encirclement_diff) = if report.encirclement_changed {
             let board = Arc::clone(&self.board);
             tokio::task::spawn_blocking(move || {
                 let diff = crate::db::prepare_encirclement_diff(
@@ -849,7 +849,7 @@ impl AppState {
                 tick_encirclement: &mut tick_encirclement,
                 board_width,
                 board_height,
-                encirclement_diff: &encirclement_diff,
+                encirclement_diff: &mut encirclement_diff,
                 cleared_enc_ids: &cleared_enc_ids,
                 changed_ownership: &changed_ownership,
                 wars_for_tick: &wars_for_tick,
@@ -865,6 +865,7 @@ impl AppState {
                 resume.notified().await;
             }
         }
+
         let PreparedTickPayloads {
             final_cells,
             final_painters,
@@ -922,7 +923,7 @@ impl AppState {
                     .filter(|u| u.painted > 0 || u.reinforced > 0 || u.recolored > 0)
                     .filter_map(|u| u32::try_from(u.uid).ok()),
             );
-            board.cell_encirclement = tick_encirclement;
+            board.cell_encirclement.publish_tick(tick_encirclement, &encirclement_diff.owner_changes);
             if report.encirclement_changed || !cleared_enc_ids.is_empty() {
                 board.clear_encirclement_cleared_cells();
             }

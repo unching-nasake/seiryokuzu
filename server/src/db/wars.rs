@@ -896,7 +896,9 @@ pub(crate) async fn load_active_enemies_by_owners<'e>(
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT w.faction_a, w.faction_b
          FROM diplomacy_wars w
-         WHERE w.season_id = ?
+         WHERE w.season_id = ?1
+           AND (w.faction_a IN (SELECT value FROM json_each(?2))
+             OR w.faction_b IN (SELECT value FROM json_each(?2)))
            AND NOT EXISTS (
                SELECT 1 FROM factions f
                WHERE f.season_id = w.season_id
@@ -905,6 +907,7 @@ pub(crate) async fn load_active_enemies_by_owners<'e>(
            )",
     )
     .bind(season)
+    .bind(serde_json::json!(owners).to_string())
     .fetch_all(db)
     .await?;
     for (fa, fb) in rows {

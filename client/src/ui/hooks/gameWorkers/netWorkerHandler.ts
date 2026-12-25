@@ -411,6 +411,7 @@ function finalizeDirtyRectUpdate(
   deps: NetWorkerHandlerDeps,
   buf: SharedBoardBuffers,
   msg: {
+    gpuDirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
     dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
     minX: number;
     minY: number;
@@ -421,6 +422,8 @@ function finalizeDirtyRectUpdate(
     hasTerrainChange?: boolean;
     repackOnly?: boolean;
     hasMinimapChange?: boolean;
+    ownerRects?: [number, number, number, number][];
+    layerRects?: [number, number, number, number][];
     layerBounds?: [number, number, number, number] | null;
     changedFactionIds?: number[] | null;
     coreQuotaFactionIds?: number[] | null;
@@ -428,8 +431,12 @@ function finalizeDirtyRectUpdate(
   }
 ): void {
   const { params, renderer } = deps;
-  if (msg.dirtyRects && msg.dirtyRects.length > 0) {
-    for (const r of msg.dirtyRects) {
+  const beforeSeq = renderer.lastQueuedSabSeq ?? renderer.lastCommittedSabSeq;
+  const rects = msg.gpuDirtyRects ?? msg.dirtyRects;
+  if (msg.gpuDirtyRects && !renderer.acceptGpuBatch(buf.gpuTex, buf.ctrl, msg.writtenSeq, !rects?.length)) {
+    // 空差分または全量同期済み。生セルの購読者には引き続き通知する。
+  } else if (rects && rects.length > 0) {
+    for (const r of rects) {
       renderer.uploadDirtyRect(
         buf.gpuTex,
         r.minX,
@@ -457,26 +464,34 @@ function finalizeDirtyRectUpdate(
       msg.dirtyRects?.length ? msg.dirtyRects : [{ minX, minY, maxX, maxY }]);
   }
   const needsLayerRedraw = () => {
-    if (renderer.overlayMode !== 2 || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
+    if ((renderer.overlayMode !== 2 && renderer.overlayMode !== 7) || renderer.camera.zoom < LAYER_HEATMAP_VALUE_MIN_ZOOM) return false;
     // 旧形式・世代欠落では差分範囲だけで表示の一致を保証できない。
-    const seq = renderer.lastCommittedSabSeq;
-    if (msg.layerBounds === undefined || (buf.sabEnabled && msg.writtenSeq === undefined) ||
+    const seq = beforeSeq;
+    if ((msg.ownerRects === undefined && msg.layerBounds === undefined) || (buf.sabEnabled && msg.writtenSeq === undefined) ||
         (msg.writtenSeq !== undefined && (seq == null || ((seq + 2) | 0) !== msg.writtenSeq))) return true;
-    if (!msg.layerBounds) return false;
-    const [x1, y1, x2, y2] = msg.layerBounds;
+    if (!msg.ownerRects && !msg.layerBounds) return false;
     const { width, height } = renderer.getCssSize();
     const { cx, cy, zoom } = renderer.camera;
     const dx = Math.max(1, width) / (2 * zoom);
     const dy = Math.max(1, height) / (2 * zoom);
-    return x1 <= Math.floor(cx + dx) && x2 >= Math.floor(cx - dx) &&
+    const intersects = ([x1, y1, x2, y2]: [number, number, number, number]) =>
+      x1 <= Math.floor(cx + dx) && x2 >= Math.floor(cx - dx) &&
       y1 <= Math.floor(cy + dy) && y2 >= Math.floor(cy - dy);
+    if (!msg.ownerRects) return !!msg.layerBounds && intersects(msg.layerBounds);
+    return msg.ownerRects.some(intersects) ||
+      (renderer.overlayMode === 2 && (msg.layerRects?.some(intersects) ?? true));
   };
   const isCaptureRectDragging =
     params.autoPaintEditActiveRef.current &&
     params.autoPaintRectDragRef?.current?.active &&
     params.autoPaintRectDragRef.current.kind === 'capture';
+  const layerDirty = needsLayerRedraw();
+  if (layerDirty) {
+    if (renderer.overlayMode === 7) renderer.visibleDevRevision++;
+    else renderer.visibleLayerRevision++;
+  }
   if (
-    needsLayerRedraw() ||
+    layerDirty ||
     params.cessionEditActiveRef.current ||
     Boolean(params.cessionPreviewRef.current) ||
     Boolean(params.ceasefirePreviewRef?.current) ||
@@ -685,6 +700,7 @@ if (msg.rawBytes && msg.gpuBytes) {
   }
   curBuf.fallbackRev = (curBuf.fallbackRev ?? 0) + 1;
   curBuf.terrainRev = (curBuf.terrainRev ?? 0) + 1;
+  curBuf.geographyRev = (curBuf.geographyRev ?? 0) + 1;
   renderer.uploadFullBoard(curBuf.gpuTex, msgW, curBuf.ctrl, msgH);
   params.labelDirtyRef.current = true;
   deps.clearScheduledLabelRecompute();
@@ -984,7 +1000,7 @@ for (let i = 0; i < count; i++) {
   const y = view.getUint16(off + 2, true);
   if (x >= bw || y >= bh) continue;
   const cellIdx = y * bw + x;
-  if (computedInvalidatedCells !== null) {
+  {
     const oldOff = cellIdx * CELL_BYTES;
     const oldLand = curBuf.rawCells[oldOff] & 1;
     const oldCore = curBuf.rawCells[oldOff + 3] & 1;
@@ -992,8 +1008,12 @@ for (let i = 0; i < count; i++) {
     const newLand = bytes[off + 4] & 1;
     const newCore = bytes[off + 4 + 3] & 1;
     const newFid = bytes[off + 4 + 4] | (bytes[off + 4 + 5] << 8);
+    if (oldLand !== newLand || oldFid !== newFid || oldCore !== newCore) {
+      if (oldLand !== newLand) curBuf.geographyTerrainRev = (curBuf.geographyTerrainRev ?? 0) + 1;
+      curBuf.geographyRev = (curBuf.geographyRev ?? curBuf.fallbackRev ?? 0) + 1;
+    }
     if (oldLand !== newLand || oldFid !== newFid || (!oldCore && newCore)) {
-      computedInvalidatedCells.push(cellIdx);
+      computedInvalidatedCells?.push(cellIdx);
     }
   }
   for (let j = 0; j < CELL_BYTES; j++) curBuf.rawCells[cellIdx * CELL_BYTES + j] = bytes[off + 4 + j];
@@ -1064,6 +1084,7 @@ logicWorker.postMessage(
 );
 state.batchReconciler.noteDiff(msg.boardVersion);
 state.batchReconciler.reconcile(curBuf);
+if (needsRepack) msg.gpuDirtyRects = undefined;
 finalizeDirtyRectUpdate(deps, curBuf, msg);
 return;
 }

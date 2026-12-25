@@ -424,7 +424,17 @@ pub static FRAME_CACHE: FrameCache = parking_lot::Mutex::new(Vec::new());
 const FRAME_CACHE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 const FRAME_CACHE_MAX_ENTRIES: usize = 16;
 
-fn frame_chain_keys(
+pub(crate) type DeltaResponse = Result<(axum::body::Bytes, String), String>;
+pub(crate) type DeltaFlights = std::collections::HashMap<
+    (i64, i64, i64, String, FrameKey), tokio::sync::watch::Receiver<Option<DeltaResponse>>,
+>;
+
+#[cfg(test)]
+thread_local! {
+    static CHAIN_HASH_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn frame_chain_keys(
     season: i64,
     ids: &[i64],
     width: usize,
@@ -436,6 +446,8 @@ fn frame_chain_keys(
     hash.update(season.to_le_bytes());
     hash.update(width.to_le_bytes());
     hash.update(height.to_le_bytes());
+    #[cfg(test)]
+    CHAIN_HASH_PASSES.with(|n| n.set(n.get() + 1));
     let mut keys = Vec::<FrameKey>::with_capacity(ids.len());
     for (id, data) in ids.iter().zip(std::iter::once(keyframe).chain(deltas.iter().map(Vec::as_slice))) {
         hash.update(id.to_le_bytes());
@@ -496,16 +508,27 @@ pub fn reconstruct_cached(
 
 /// 配信用タイムラプス応答（gzip バイト列 + 強ハッシュ）をキャッシュ付きで復元する。
 /// 同一確定フレームの完全命中時は生盤面コピー・再ハッシュ・再 gzip を省略する。
-pub fn reconstruct_frame_response_cached(
+#[cfg(test)]
+fn reconstruct_frame_response_cached(
     cache: &FrameCache, season: i64, ids: &[i64], width: usize, height: usize,
     keyframe: &[u8], deltas: &[Vec<u8>],
 ) -> Result<(Vec<u8>, String, usize), String> {
     if deltas.len() > MAX_TIMELAPSE_DELTA_CHAIN_LEN || ids.len() != deltas.len() + 1 {
         return Err("タイムラプス差分チェイン長が不正です".into());
     }
+    let keys = frame_chain_keys(season, ids, width, height, keyframe, deltas);
+    restore_prepared_response(cache, &keys, width, height, keyframe, deltas)
+}
+
+pub(crate) fn restore_prepared_response(
+    cache: &FrameCache, keys: &[FrameKey], width: usize, height: usize,
+    keyframe: &[u8], deltas: &[Vec<u8>],
+) -> Result<(Vec<u8>, String, usize), String> {
+    if deltas.len() > MAX_TIMELAPSE_DELTA_CHAIN_LEN || keys.len() != deltas.len() + 1 {
+        return Err("タイムラプス差分チェイン長が不正です".into());
+    }
     let expected = expected_board_raw_bytes(width, height)?;
     let max_delta = max_delta_raw_bytes(width, height)?;
-    let keys = frame_chain_keys(season, ids, width, height, keyframe, deltas);
     let target_key = keys[deltas.len()];
 
     let hit = {
@@ -800,6 +823,7 @@ mod tests {
         let kf_gz = compress_gzip_fast(&f0).unwrap();
         let d1_gz = compress_gzip_fast(&encode_delta_if_compact_with_seq(&f0, &f1, 1).unwrap()).unwrap();
         let cache: FrameCache = parking_lot::Mutex::new(Vec::new());
+        CHAIN_HASH_PASSES.set(0);
         let (gz1, hash1, decoded1) = reconstruct_frame_response_cached(
             &cache, 1, &[10, 11], board_size, board_size, &kf_gz, &[d1_gz.clone()],
         ).unwrap();
@@ -807,6 +831,7 @@ mod tests {
         let (gz2, hash2, decoded2) = reconstruct_frame_response_cached(
             &cache, 1, &[10, 11], board_size, board_size, &kf_gz, &[d1_gz.clone()],
         ).unwrap();
+        assert_eq!(CHAIN_HASH_PASSES.get(), 2);
         assert_eq!(decoded2, 0);
         assert_eq!(gz1, gz2);
         assert_eq!(hash1, hash2);

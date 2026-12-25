@@ -579,6 +579,58 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('50万マスを先取りした後の遅着通知を転送せず、次の部分更新へ復帰する', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    const gpu = new Uint8Array(1000 * 500 * 4);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    flushFrames(0);
+    mock.texSubImage2D.mockClear();
+    Atomics.store(ctrl, 0, 40);
+    for (let seq = 4; seq <= 40; seq += 2) {
+      expect(renderer.acceptGpuBatch(gpu, ctrl, seq, seq % 4 === 0)).toBe(false);
+    }
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    Atomics.store(ctrl, 0, 42);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, 42, false)).toBe(true);
+    renderer.uploadDirtyRect(gpu, 0, 0, 0, 0, ctrl, 42);
+    flushFrames(16);
+    expect(renderer.lastCommittedSabSeq).toBe(42);
+    expect(mock.texSubImage2D.mock.calls.at(-1)?.slice(4, 6)).toEqual([1, 1]);
+    Atomics.store(ctrl, 0, 2147483646);
+    renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    Atomics.store(ctrl, 0, -2147483648);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, -2147483648, true)).toBe(false);
+    expect(renderer.lastCommittedSabSeq).toBe(-2147483648);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, 2147483646, false)).toBe(false);
+    expect(renderer.acceptGpuBatch(gpu.slice(), ctrl, 2147483646, false)).toBe(false);
+    renderer.dispose();
+  });
+
+  it('空のGPU差分では転送せず、欠落版では全量を同期する', () => {
+    const mock = createMockGl();
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 16);
+    const gpu = new Uint8Array(16 * 16 * 4);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    renderer.uploadFullBoard(gpu, 16, ctrl, 16);
+    flushFrames(0);
+    mock.texSubImage2D.mockClear();
+    Atomics.store(ctrl, 0, 2);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, 2, true)).toBe(false);
+    flushFrames(16);
+    expect(renderer.lastCommittedSabSeq).toBe(2);
+    expect(mock.texSubImage2D).not.toHaveBeenCalled();
+    Atomics.store(ctrl, 0, 6);
+    expect(renderer.acceptGpuBatch(gpu, ctrl, 6, true)).toBe(false);
+    flushFrames(32);
+    expect(renderer.lastCommittedSabSeq).toBe(6);
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    renderer.dispose();
+  });
+
   it('uploadDirtyRect は同一バッファの矩形を最小包含矩形へマージし無効座標を無視する', () => {
     const mock = createMockGl();
     const { canvas } = createMockCanvas(mock.gl);

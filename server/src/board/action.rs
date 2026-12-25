@@ -356,6 +356,11 @@ impl Board {
                 }
                 let row = cy * w;
                 for cx in x0..x1 {
+                    let d = cx.abs_diff(x).max(dy);
+                    // 同じ行・チャンクでも海域照合と連結探索の前に距離で除外する。
+                    if best_dist.or(max_dist).is_some_and(|limit| d > limit) {
+                        continue;
+                    }
                     let c = self.cells[row + cx];
                     if c.is_land()
                         && c.faction_id == faction_id
@@ -376,12 +381,6 @@ impl Board {
                                 bfs_visits,
                             ))
                     {
-                        let d = cx.abs_diff(x).max(dy);
-                        if let Some(limit) = max_dist {
-                            if d > limit {
-                                continue;
-                            }
-                        }
                         match best_dist {
                             None => {
                                 best_dist = Some(d);
@@ -802,6 +801,8 @@ impl Board {
         sea_supply_support: Option<&super::SeaSupplySupport>,
         visited_all: &mut std::collections::HashSet<usize>,
     ) -> bool {
+        #[cfg(test)]
+        SUPPLY_SEARCHES.with(|v| v.borrow_mut().push(faction_id));
         if faction_id == 0 || !visited_all.insert(start_idx) {
             return false;
         }
@@ -1269,8 +1270,8 @@ impl Board {
                 } else {
                     // 他勢力マスを奪う（補給済みの自勢力マスとの8近傍隣接、または発進港と同じ海域の沿岸同士が必要）
                     let priority = |id: &u16| (*id != faction_id, *id);
-                    let adjacent = ids.iter().copied()
-                        .filter(|&id| {
+                    let adjacent = supply_priority(ids, faction_id)
+                        .find(|&id| {
                             let ps = if id == faction_id { own_port_seas } else { None };
                             self.has_supplied_adjacent_faction_with_support(
                                 x,
@@ -1279,8 +1280,7 @@ impl Board {
                                 ps,
                                 sea_supply_support,
                             )
-                        })
-                        .min_by_key(priority);
+                        });
                     let is_adjacent = adjacent.is_some();
                     let mut owner = adjacent.unwrap_or(faction_id);
                     let overseas_ports = if !is_adjacent {
@@ -2053,6 +2053,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overseas_skips_distant_isolated_cell_on_same_row() {
+        let mut terrain = vec![0; 500_000];
+        for x in [8, 10, 12, 25] {
+            terrain[10_000 + x] = 1;
+        }
+        let mut board = Board::from_terrain(1000, 500, &terrain);
+        for x in [8, 12, 25] {
+            let cell = &mut board.cells[10_000 + x];
+            cell.faction_id = 1;
+            cell.layers = 1;
+            cell.set_core(x != 25);
+            board.mark_chunk_dirty(x, 10);
+        }
+        for limit in [None, Some(2)] {
+            let mut visits = 0;
+            let found = board.find_nearest_overseas_coastal_cells_within_counted(
+                10, 10, 1, limit, &mut visits,
+            );
+            assert_eq!(found, Some((2, vec![(8, 10), (12, 10)])));
+            assert_eq!(visits, 0);
+        }
+    }
+
+    #[test]
     fn find_nearest_overseas_coastal_cells_within_prunes_strictly_farther_and_keeps_ties() {
         // 200x100 (CHUNK_SIZE=50 の倍数) の盤面で、海を挟んで複数の港を配置する
         let w = 200usize;
@@ -2096,4 +2120,19 @@ mod tests {
             .find_nearest_overseas_coastal_cells_within(10, 10, 3, Some(d1))
             .is_none());
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SUPPLY_SEARCHES: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 自国を先頭にし、DB の昇順候補はそのまま利用する。
+pub(crate) fn supply_priority(ids: &[u16], own: u16) -> impl Iterator<Item = u16> + '_ {
+    let mut ordered = std::borrow::Cow::Borrowed(ids);
+    if !ids.is_sorted() {
+        ordered.to_mut().sort_unstable();
+    }
+    let first = ids.contains(&own).then_some(own);
+    first.into_iter().chain((0..ids.len()).map(move |i| ordered[i]).filter(move |&id| id != own))
 }

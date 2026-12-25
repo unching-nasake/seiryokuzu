@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CELL_BYTES } from './protocol';
 import {
   buildCessionSeaCache,
+  CessionSelectionIndex,
   canAcceptCession,
   canManageOutgoingCession,
   collectAllFactionCellKeys,
@@ -21,6 +22,45 @@ import {
   isOutgoingCessionForFaction,
   summarizeCessionSelection,
 } from './cession';
+
+it('50万マス中10万選択の差分編集は集合を再走査せず全量集計と一致する', () => {
+  const w = 1000, h = 500;
+  const cells = new Uint8Array(w * h * CELL_BYTES);
+  const keys = new Set<number>();
+  for (let k = 0; k < 100_000; k++) {
+    cells[k * CELL_BYTES] = 1;
+    cells[k * CELL_BYTES + 4] = 1;
+    keys.add(k);
+  }
+  cells[3] = 1;
+  cells[100_000 * CELL_BYTES] = 1;
+  cells[100_000 * CELL_BYTES + 4] = 2;
+  let sea = buildCessionSeaCache(cells, w, undefined, h);
+  let index = new CessionSelectionIndex(cells, w, h, 1, sea);
+  const compare = (changed: Iterable<number>) => {
+    const totals = countFactionTerritoryAndCores(cells, w, 1, h);
+    const spans = index.update(keys, changed);
+    expect(index.summary(totals)).toEqual(summarizeCessionSelection(cells, w, keys, 1, totals, sea, h));
+    expect(spans).toEqual(filterActiveFactionSpans(cells, w, keys, 1, h));
+    return spans;
+  };
+  const initial = compare(keys);
+  keys.delete(0);
+  const single = compare([0]);
+  expect(single[1]).toBe(initial[1]);
+  expect(index.update(keys, [0])).toBe(single);
+  keys.add(0);
+  compare([0]);
+  keys.delete(99_999);
+  compare([99_999]);
+  cells[4] = 3;
+  sea = buildCessionSeaCache(cells, w, undefined, h);
+  index = new CessionSelectionIndex(cells, w, h, 1, sea);
+  compare(keys);
+  keys.clear();
+  index = new CessionSelectionIndex(cells, w, h, 1, sea);
+  expect(compare(keys)).toEqual([]);
+});
 
 describe('併合人数の確認', () => {
   it('提案は相手が受取側、要求は自勢力が受取側になる', () => {
