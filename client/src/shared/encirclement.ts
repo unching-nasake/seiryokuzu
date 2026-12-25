@@ -1059,6 +1059,8 @@ export function hasSuppliedAdjacentFaction(
     cache,
     extraCorePortSeas,
     extraSuppliedKeys,
+    undefined,
+    undefined,
     seaSupplySupport
   );
 }
