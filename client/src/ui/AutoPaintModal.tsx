@@ -497,8 +497,8 @@ export function AutoPaintModal({
   );
 
   const existingFactionIds = useMemo(
-    () => new Set(factions.map((f) => f.id)),
-    [factions]
+    () => new Set([...factions.map((f) => f.id), savedBaseline.strategy_faction_id]),
+    [factions, savedBaseline.strategy_faction_id]
   );
 
   const otherFactions = useMemo(
@@ -538,18 +538,8 @@ export function AutoPaintModal({
       }
       return;
     }
-    if (autoPaintStrategy === 'defend') {
-      if (factions.length === 0) {
-        return;
-      }
-      if (
-        autoPaintStrategyFactionId > 0 &&
-        !otherFactions.some((f) => f.id === autoPaintStrategyFactionId)
-      ) {
-        setAutoPaintStrategyFactionId(0);
-      }
-      return;
-    }
+    // 勢力一覧と /me は別々に届く。消滅時の解除はサーバーの正規化結果に従う。
+    if (autoPaintStrategy === 'defend') return;
     if (autoPaintStrategyFactionId !== 0) {
       setAutoPaintStrategyFactionId(0);
     }

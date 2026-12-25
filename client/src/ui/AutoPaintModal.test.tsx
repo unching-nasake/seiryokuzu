@@ -458,6 +458,31 @@ describe('AutoPaintModal', () => {
     expect(sentPayload).not.toHaveProperty('targets');
   });
 
+  it('古い一覧にない防衛先を保持し、割合だけ保存して一覧復旧後に名前を表示する', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('確認'));
+    const stale = [FACTIONS[0], { ...FACTIONS[1], id: 3, name: 'C' }];
+    const show = async (factions: FactionSummary[], id: number, version: number) => {
+      render(<AutoPaintModal user={makeUser({ auto_paint_strategy: 'defend',
+        auto_paint_strategy_faction_id: id, auto_paint_version: version })}
+        myFaction={FACTIONS[0]} factions={factions} diplomacy={EMPTY_DIPLOMACY} phase="active"
+        boardWidth={50} boardHeight={50} maxLayers={10} showAutoPaintTargets={false}
+        onToggleShowAutoPaintTargets={() => {}} onClose={() => {}}
+        onRefresh={async () => {}} onToast={() => {}} />, container as unknown as Element);
+      await flushEffects();
+    };
+    await show(stale, 0, 3);
+    await show(stale, 2, 4);
+    expect(container.textContent).toContain('勢力 #2（状態未確認）');
+    await click('75%');
+    await click('設定保存');
+    expect(update.mock.calls[0][0]).toEqual({ expected_faction_id: 1, pct: 75, base_version: 4 });
+    await show(FACTIONS, 2, 4);
+    expect(container.textContent).toContain(FACTIONS[1].name);
+    expect(container.textContent).not.toContain('状態未確認');
+    await show(stale, 0, 5);
+    expect(container.textContent).not.toContain('状態未確認');
+  });
+
   it('外交取得済みで勢力一覧が空または1件欠損でも侵攻方針・指定相手を保持し、AP割合のみ保存する', async () => {
     const diplomacyWithTwoWars: DiplomacyState = {
       wars: [
