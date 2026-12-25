@@ -1118,6 +1118,23 @@ impl From<HashMap<usize, CellEncirclement>> for EncirclementRecords {
 impl EncirclementRecords {
     pub(crate) fn into_map(self) -> HashMap<usize, CellEncirclement> { self.records }
 
+    // DB 確定後にだけ公開。停戦で同じキーが再変更されても最終値を採用する。
+    pub(crate) fn publish_tick(&mut self, next: HashMap<usize, CellEncirclement>, changes: &[usize]) {
+        if next.is_empty() {
+            self.clear();
+        } else if self.owners.get().is_some() {
+            for i in changes {
+                if let Some(&entry) = next.get(i) {
+                    self.insert(*i, entry);
+                } else {
+                    self.remove(i);
+                }
+            }
+        }
+        self.records = next;
+        self.by_owner();
+    }
+
     pub(crate) fn by_owner(&self) -> &HashMap<u16, HashSet<usize>> {
         self.owners.get_or_init(|| {
             let mut owners = HashMap::<u16, HashSet<usize>>::new();
@@ -1670,6 +1687,29 @@ where
 thread_local! {
     pub(crate) static PROGRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SYNC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn tick_progress_reuses_owner_index() {
+    let mut records = EncirclementRecords::default();
+    let mut next: HashMap<_, _> = (0..50_000).map(|i| (i, CellEncirclement { owner_faction_id: 1, ticks: 1 })).collect();
+    PROGRESS_READS.with(|n| n.set(0));
+    records.publish_tick(next.clone(), &[]);
+    for _ in 0..10 {
+        for e in next.values_mut() { e.ticks += 1; }
+        let diff = crate::db::prepare_encirclement_diff(&records, &next);
+        assert!(diff.owner_changes.is_empty());
+        records.publish_tick(next.clone(), &diff.owner_changes);
+    }
+    next.remove(&0);
+    next.get_mut(&1).unwrap().owner_faction_id = 2;
+    next.insert(50000, next[&1]);
+    let diff = crate::db::prepare_encirclement_diff(&records, &next);
+    assert_eq!(records.by_owner()[&1].len(), 50000);
+    records.publish_tick(next, &diff.owner_changes);
+    assert_eq!(records.by_owner()[&2], HashSet::from([1, 50000]));
+    assert_eq!(records.by_owner()[&1].len(), 49998);
+    assert_eq!(PROGRESS_READS.with(|n| n.get()), 50000);
 }
 
 #[test]

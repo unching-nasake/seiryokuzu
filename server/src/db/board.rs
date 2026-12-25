@@ -739,6 +739,7 @@ pub async fn save_development_chunks_in_tx(
 
 #[derive(Default)]
 pub struct EncirclementDiff {
+    pub(crate) owner_changes: Vec<usize>,
     clear: bool,
     removed: Vec<usize>,
     use_bulk_increment: bool,
@@ -753,9 +754,11 @@ pub fn prepare_encirclement_diff(
         return EncirclementDiff { clear: !prev.is_empty(), ..Default::default() };
     }
     let mut removed: Vec<usize> = Vec::new();
+    let mut owner_changes = Vec::new();
     let mut surviving_count = 0usize;
     let mut incremented_count = 0usize;
     for (&idx, &old_e) in prev {
+        if !next.contains_key(&idx) { owner_changes.push(idx); }
         match next.get(&idx) {
             Some(&new_e) if new_e.owner_faction_id != 0 && new_e.ticks > 0 => {
                 surviving_count += 1;
@@ -773,6 +776,7 @@ pub fn prepare_encirclement_diff(
     let use_bulk_increment = incremented_count > 0 && incremented_count * 2 >= surviving_count;
     let mut upserts: Vec<(usize, CellEncirclement)> = Vec::new();
     for (&idx, &new_e) in next {
+        if prev.get(&idx).map(|e| e.owner_faction_id) != Some(new_e.owner_faction_id) { owner_changes.push(idx); }
         if new_e.owner_faction_id == 0 || new_e.ticks == 0 {
             continue;
         }
@@ -794,7 +798,7 @@ pub fn prepare_encirclement_diff(
 
     removed.sort_unstable();
     upserts.sort_unstable_by_key(|&(idx, _)| idx);
-    EncirclementDiff { clear: false, removed, use_bulk_increment, upserts }
+    EncirclementDiff { owner_changes, clear: false, removed, use_bulk_increment, upserts }
 }
 
 pub async fn sync_encirclement_diff_in_tx(
