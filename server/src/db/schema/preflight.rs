@@ -319,6 +319,12 @@ async fn validate_existing_db_structure(
     if version >= 32 {
         required_columns.push(("cession_proposals", "agreed_debt_floor"));
     }
+    if version >= 34 {
+        required_columns.extend([
+            ("war_members", "defense_protectorate_id"),
+            ("war_members", "defense_suzerain_fid"),
+        ]);
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);

@@ -58,3 +58,75 @@ pub(super) async fn migrate_schema_v33(conn: &mut sqlx::SqliteConnection) -> Res
     }
     Ok(())
 }
+
+// 保護関係経由の防衛任意参戦招待に資格元の保護関係ID・宗主国を記録し、保護解除後に失効させる。
+pub(super) async fn migrate_schema_v34(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    for col in ["defense_protectorate_id", "defense_suzerain_fid"] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('war_members') WHERE name = ?)",
+        )
+        .bind(col)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !exists {
+            sqlx::query(&format!("ALTER TABLE war_members ADD COLUMN {col} INTEGER"))
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    // 既存 v33 以前の未参戦宗主国同盟員招待も、当該戦争の宗主国自動防衛行が1件だけ明確な場合に限り補完する。
+    sqlx::query(
+        "UPDATE war_members
+         SET defense_protectorate_id = (
+               SELECT s.protectorate_id FROM war_members s
+               WHERE s.war_id = war_members.war_id AND s.attacking = 0 AND s.protectorate_id IS NOT NULL
+               LIMIT 1
+             ),
+             defense_suzerain_fid = (
+               SELECT s.fid FROM war_members s
+               WHERE s.war_id = war_members.war_id AND s.attacking = 0 AND s.protectorate_id IS NOT NULL
+               LIMIT 1
+             )
+         WHERE attacking = 0 AND joined = 0 AND protectorate_id IS NULL AND defense_protectorate_id IS NULL
+           AND seat IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM war_members s
+             JOIN alliance_members am_s ON am_s.faction_id = s.fid
+             JOIN alliance_members am_c ON am_c.id = war_members.seat AND am_c.alliance_id = am_s.alliance_id
+             WHERE s.war_id = war_members.war_id AND s.attacking = 0 AND s.protectorate_id IS NOT NULL
+               AND s.fid != war_members.fid
+           )
+           AND (
+             SELECT COUNT(*) FROM war_members s
+             WHERE s.war_id = war_members.war_id AND s.attacking = 0 AND s.protectorate_id IS NOT NULL
+           ) = 1",
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DROP VIEW IF EXISTS war_roster")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "CREATE VIEW war_roster AS SELECT p.*,m.alliance_id,f.id IS NOT NULL alive,
+          CASE
+            WHEN p.seat IS NULL THEN p.fid
+            WHEN m.alliance_id IS NOT NULL THEN
+              (SELECT faction_id FROM alliance_members WHERE alliance_id=m.alliance_id ORDER BY designated DESC,id LIMIT 1)
+            WHEN p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id) THEN p.fid
+            ELSE NULL
+          END representative,
+          (p.protectorate_id IS NOT NULL AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.protectorate_id)) protectorate_active,
+          (p.defense_protectorate_id IS NULL
+            OR EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=p.defense_protectorate_id AND pr.suzerain_faction_id=p.defense_suzerain_fid)
+            OR EXISTS(SELECT 1 FROM diplomacy_wars dw WHERE dw.season_id=c.season_id AND dw.war_id=p.war_id
+                      AND (dw.faction_a=p.defense_suzerain_fid OR dw.faction_b=p.defense_suzerain_fid))
+            OR EXISTS(SELECT 1 FROM war_wait ww WHERE ww.war_id=p.war_id AND ww.defender=p.defense_suzerain_fid)
+          ) defense_invite_active
+          FROM war_members p JOIN campaigns c ON c.id=p.war_id
+          LEFT JOIN alliance_members m ON p.seat=m.id
+          LEFT JOIN factions f ON f.season_id=c.season_id AND f.id=p.fid",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
