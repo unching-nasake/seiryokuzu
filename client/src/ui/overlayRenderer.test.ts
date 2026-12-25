@@ -258,6 +258,17 @@ describe('renderOverlayFrame', () => {
       const neutral = { A: white, B: white, C: white };
       const live = { '⚑ A': gold, B: white, C: white };
       const war = { myWarSet: new Set([3]) };
+      // 詳細一覧が未着でも、表示用の3項目だけで描画し同じ座標の改名を反映する。
+      const display = factions.map(({ id, name, color_id }) => ({ id, name, color_id }));
+      const drawDisplay = (rows: typeof display) => {
+        bridge.factionMapRef.current = new Map(rows.map(f => [f.id, f]));
+        return sync({ factions: [], effectiveFactionsForRender: rows,
+          effectiveFactionNamesForRender: new Map(rows.map(f => [f.id, f.name])) });
+      };
+      expect(drawDisplay(display)).toEqual(live);
+      expect(drawDisplay(display.map(f => f.id === 2 ? { ...f, name: '新名' } : f)))
+        .toEqual({ '⚑ A': gold, 新名: white, C: white });
+      bridge.factionMapRef.current = new Map(factions.map(f => [f.id, f]));
       expect(sync()).toEqual(live);
       expect(draw()).toEqual({});
       expect(sync(war)).toEqual({ ...live, C: red });

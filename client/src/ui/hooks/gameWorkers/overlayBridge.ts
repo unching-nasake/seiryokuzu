@@ -13,7 +13,7 @@ import {
   CessionSpan,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   FactionClusterAnchor,
-  FactionSummary,
+  FactionDisplay,
   SeasonStatus,
   TimelapseFactionMeta,
   TimelapseWarSnapshotEntry,
@@ -91,7 +91,7 @@ export interface OverlayBridgeDeps {
   reducedMotionRef: RefBox<boolean>;
   showFactionNamesRef: RefBox<boolean>;
   factionLabelsRef: RefBox<FactionClusterAnchor[]>;
-  factionMapRef: RefBox<Map<number, FactionSummary>>;
+  factionMapRef: RefBox<ReadonlyMap<number, FactionDisplay>>;
   timelapseFactionMapRef: RefBox<Map<number, TimelapseFactionMeta>>;
   timelapseFrameFactionsRef?: RefBox<ReadonlyArray<{ id: number; color_id: number }>>;
   lastTimelapseFrameIdRef: RefBox<number | null>;

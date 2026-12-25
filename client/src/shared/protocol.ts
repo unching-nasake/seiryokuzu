@@ -792,6 +792,8 @@ export interface AdminSeedFactionsResult {
   }>;
 }
 
+export type FactionDisplay = Pick<FactionSummary, 'id' | 'name' | 'color_id'>;
+
 export interface FactionSummary {
   id: number;
   name: string;

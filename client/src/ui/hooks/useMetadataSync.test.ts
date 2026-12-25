@@ -143,7 +143,7 @@ it('初期化後の /me 503 では本人情報を消さず再試行する', asyn
   }
 });
 
-it.each(['refresh', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
+it.each(['refresh', '初回503', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
   const onlineCountFromWsRef = { current: false };
   const onlineCountWsGenRef = { current: 2 };
   vi.useFakeTimers();
@@ -151,12 +151,17 @@ it.each(['refresh', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧',
   let resolveSeason!: (v: Awaited<ReturnType<typeof api.getSeasonStatus>>) => void;
   let resolveFactions!: (v: Awaited<ReturnType<typeof api.listFactions>>) => void;
   let resolveDiplomacy!: (v: Awaited<ReturnType<typeof api.getDiplomacy>>) => void;
+  const display = vi.spyOn(api, 'listFactionDisplay').mockResolvedValue({
+    generation: '9:4', rows: [{ id: 1, name: '表示名', color_id: 2 }],
+  });
+  if (mode === '初回503') display.mockRejectedValueOnce(new ApiError(503, 'busy'));
   vi.spyOn(api, 'getSeasonStatus').mockImplementation(
     () => new Promise((resolve) => { resolveSeason = resolve; })
   );
   vi.spyOn(api, 'listFactions').mockImplementation(
     () => new Promise((resolve) => { resolveFactions = resolve; })
   );
+  if (mode === '初回503') vi.mocked(api.listFactions).mockRejectedValueOnce(new ApiError(503, 'busy'));
   vi.spyOn(api, 'getDiplomacy').mockImplementation(
     () => new Promise((resolve) => { resolveDiplomacy = resolve; })
   );
@@ -263,6 +268,24 @@ it.each(['refresh', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧',
 
     // 1. 公開情報取得を開始（応答はまだ返らない）
     const metaPromise = sync.refreshMetadata(true);
+
+    if (mode === '初回503') {
+      sync.noteFactionBoard('9:4');
+      resolveSeason({ season_id: 9, map_generation: 4, phase: 'active', tick_number: 1 } as never);
+      resolveDiplomacy(stateRef.current.diplomacy as never);
+      await metaPromise;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(display).toHaveBeenCalledTimes(2);
+      expect(api.listFactions).toHaveBeenCalledTimes(1);
+      expect(setFactions).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.listFactions).toHaveBeenCalledTimes(2);
+      resolveFactions([{ id: 1, season_id: 9, map_generation: 4, name: '表示名' }] as never);
+      await Promise.resolve();
+      expect(setFactions).toHaveBeenCalledTimes(1);
+      expect(api.getSeasonStatus).toHaveBeenCalledTimes(1);
+      return;
+    }
 
     if (reconnect) {
       const rows = Object.assign(mode === '空一覧' ? [] : [

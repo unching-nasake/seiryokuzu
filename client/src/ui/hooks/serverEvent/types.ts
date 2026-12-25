@@ -57,6 +57,7 @@ export interface ServerEventDeps {
   userGenRef: RefBox<number>;
   appliedUserGenRef: RefBox<number>;
   joinCheckGenRef: RefBox<number>;
+  changeFactionDisplay?: import('../factionDisplay').DisplayChange;
   listFactionsGenRef: RefBox<number>;
   pendingFactionsRef?: RefBox<{ gen: number } | null>;
   listFactionsFailedRef?: RefBox<boolean>;

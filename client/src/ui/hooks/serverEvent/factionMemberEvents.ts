@@ -401,6 +401,7 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
       deps.markActionNotificationsRead('ceasefire_offer', extinctFid);
       deps.markActionNotificationsRead('point_request', extinctFid);
       deps.listFactionsGenRef.current += 1;
+      deps.changeFactionDisplay?.(rows => rows.filter(f => f.id !== extinctFid));
       deps.setFactions((prev) => prev.filter((f) => f.id !== extinctFid));
       deps.setPinnedFactionId((prev) => (prev === extinctFid ? 0 : prev));
       deps.setPendingWar((prev) =>
@@ -626,6 +627,8 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
   }
 
   if (e.type === 'faction_created') {
+    deps.listFactionsGenRef.current += 1;
+    deps.changeFactionDisplay?.();
     if (e.name && deps.stateRef.current.user?.id !== Number(e.leader_user_id)) {
       deps.addToast(`新勢力「${e.name}」が設立されました`, 'info');
     } else if (deps.stateRef.current.user?.id === Number(e.leader_user_id)) {
@@ -637,6 +640,8 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
   }
 
   if (e.type === 'faction_seceded') {
+    deps.listFactionsGenRef.current += 1;
+    deps.changeFactionDisplay?.();
     const curUser = deps.stateRef.current.user;
     const newLeaderUid = Number(e.leader_user_id ?? 0);
     const originFid = Number(e.origin_faction_id ?? 0);
@@ -698,6 +703,7 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
       deps.markActionNotificationsRead('ceasefire_offer', deletedFid);
       deps.markActionNotificationsRead('point_request', deletedFid);
       deps.listFactionsGenRef.current += 1;
+      deps.changeFactionDisplay?.(rows => rows.filter(f => f.id !== deletedFid));
       deps.setFactions((prev) => prev.filter((f) => f.id !== deletedFid));
       deps.setPinnedFactionId((prev) => (prev === deletedFid ? 0 : prev));
       deps.diplomacyGenRef.current += 1;
@@ -788,6 +794,12 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
       targetFid > 0 &&
       (e.color_id !== undefined || e.join_policy !== undefined || updatedName !== undefined)
     ) {
+      if (updatedName !== undefined || e.color_id !== undefined) {
+        deps.changeFactionDisplay?.(rows => rows.map(f => f.id !== targetFid ? f : {
+          ...f, name: updatedName ?? f.name,
+          color_id: e.color_id === undefined ? f.color_id : Number(e.color_id),
+        }));
+      }
       // 取得中の /api/factions（別勢力の新設等を含み得る）を無効化した場合のみ後続取得を一度保証する
       invalidatedInFlightList = (deps.inFlightListFactionsCountRef?.current ?? 0) > 0 ||
         deps.pendingFactionsRef?.current?.gen === deps.listFactionsGenRef.current;

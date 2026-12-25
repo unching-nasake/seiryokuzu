@@ -163,6 +163,7 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       userGenRef: params.userGenRef,
       appliedUserGenRef: params.appliedUserGenRef,
       joinCheckGenRef: params.joinCheckGenRef,
+      changeFactionDisplay: params.changeFactionDisplay,
       listFactionsGenRef: params.listFactionsGenRef,
       pendingFactionsRef: params.pendingFactionsRef,
       listFactionsFailedRef: params.listFactionsFailedRef,
@@ -224,7 +225,11 @@ export function createServerEventDispatcher(deps: NetWorkerHandlerDeps) {
       scheduleUserRefresh: params.scheduleUserRefresh,
       scheduleDiplomacyRefreshNow: params.scheduleDiplomacyRefreshNow,
       scheduleJitteredDiplomacyRefresh: params.scheduleJitteredDiplomacyRefresh,
-      cancelPendingMetadataRefresh: params.cancelPendingMetadataRefresh,
+      cancelPendingMetadataRefresh: () => {
+        // ライフサイクル通知で旧盤面を破棄する。本人情報だけの失効とは区別する。
+        params.noteFactionBoard?.(undefined);
+        params.cancelPendingMetadataRefresh();
+      },
       resetTimelapseOnLifecycleReset: params.resetTimelapseOnLifecycleReset,
       resetAutoPaintOnLifecycleReset: params.resetAutoPaintEditSession,
       resetCessionState: () => params.resetCessionStateRef.current(),
@@ -758,6 +763,8 @@ if (msg.rawBytes && msg.gpuBytes) {
   return;
 }
 inspectContexts.delete(logicWorker);
+// 新しい盤面の計算結果が届くまで旧盤面の座標で描かない。
+if (params.factionLabelsRef) params.factionLabelsRef.current = [];
 params.noteFactionBoard?.(msg.boardGeneration ?? null);
 if (curBuf.devCells) {
   beginMapDevelopment(curBuf.devCells, {

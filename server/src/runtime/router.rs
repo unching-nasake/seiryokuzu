@@ -43,6 +43,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/timelapse/frames/{id}", get(api::get_timelapse_frame))
         .route("/api/timelapse/bundle", get(api::export_timelapse_bundle))
         .route("/api/factions", get(api::list_factions).post(api::create_faction))
+        .route("/api/factions/display", get(api::list_faction_display))
         .route("/api/factions/{id}", get(api::get_faction_detail))
         .route("/api/factions/{id}/join", post(api::join_faction))
         .route(

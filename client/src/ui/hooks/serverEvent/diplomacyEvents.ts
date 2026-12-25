@@ -575,6 +575,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
         ...deps.stateRef.current,
         factions: deps.stateRef.current.factions.filter((f) => f.id !== fromFid),
       };
+      deps.changeFactionDisplay?.(rows => rows.filter(f => f.id !== fromFid));
       deps.setFactions((prev) => prev.filter((f) => f.id !== fromFid));
       deps.setPinnedFactionId((prev) => (prev === fromFid ? 0 : prev));
       deps.setPendingWar((prev) =>

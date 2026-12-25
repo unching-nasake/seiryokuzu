@@ -45,6 +45,27 @@ async fn list_factions_cache_hits_and_invalidates_on_create() {
     assert_eq!(create_resp.status(), StatusCode::CREATED);
     assert!(state.factions_cache.read().is_none());
 
+    // 通常操作中でも、経済一覧の更新ロックやキャッシュに依存しない。
+    {
+        let _action = state.action_mutex.lock().await;
+        let _refresh = state.factions_refresh_lock.lock().await;
+        let display = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            list_faction_display(ConnectInfo(addr), State(state.clone()), HeaderMap::new()),
+        ).await.unwrap();
+        assert_eq!(display.status(), StatusCode::OK);
+        assert_eq!(display.headers()["x-board-generation"],
+            format!("1:{}", state.map_generation.load(std::sync::atomic::Ordering::Acquire)));
+        let body = axum::body::to_bytes(display.into_body(), usize::MAX).await.unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].as_object().unwrap().len(), 3);
+        assert_eq!(rows[0]["name"], "CacheTest");
+        assert_eq!(rows[0]["color_id"], 3);
+        assert!(rows[0]["id"].as_i64().unwrap() > 0);
+        assert!(state.factions_cache.read().is_none());
+    }
+
     let resp2 = list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
     assert_eq!(resp2.status(), StatusCode::OK);
     let body2 = axum::body::to_bytes(resp2.into_body(), usize::MAX)
