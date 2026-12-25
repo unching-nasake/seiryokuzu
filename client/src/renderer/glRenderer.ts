@@ -148,6 +148,8 @@ export class BoardGLRenderer {
   private renderingFrame = false;
   private needsRender = true;
   private restorePhase: 'idle' | 'awaiting_upload' | 'awaiting_render' = 'idle';
+  private committedGpu?: Uint8Array;
+  private committedCtrl?: Int32Array;
   private _lastCommittedSabSeq: number | null = null;
   private hasWarFactions = false;
   private startTime = performance.now();
@@ -1034,6 +1036,8 @@ export class BoardGLRenderer {
         knownHasOldCore
       );
       if (replaced) {
+        this.committedGpu = gpuTex;
+        this.committedCtrl = ctrl;
         this._lastCommittedSabSeq = committedSeq;
         if (this.restorePhase === 'awaiting_upload') {
           this.restorePhase = 'awaiting_render';
@@ -1072,6 +1076,8 @@ export class BoardGLRenderer {
         return false;
       }
     }
+    this.committedGpu = gpuTex;
+    this.committedCtrl = ctrl;
     this._lastCommittedSabSeq = committedSeq;
     this.boardRevision++;
     this.fullBoardRevision++;
@@ -1094,7 +1100,12 @@ export class BoardGLRenderer {
     if (this.disposed || this.contextLost || this.pendingUpload) return false;
     const last = this.pendingDirtyRects.at(-1);
     const previous = last ? last.writtenSeq : this._lastCommittedSabSeq;
-    if (previous == null || seq === undefined || ((previous + 2) | 0) !== seq ||
+    const sameSource = gpuTex === this.committedGpu && ctrl === this.committedCtrl;
+    // 同じ確定盤面に追いつくまでの遅着分。符号境界をまたぐ差も32bitで比較する。
+    if (sameSource && this._lastCommittedSabSeq !== null && seq !== undefined &&
+        (seq & 1) === 0 && ((seq - this._lastCommittedSabSeq) | 0) <= 0 &&
+        ((seq - this._lastCommittedSabSeq) | 0) !== -2147483648) return false;
+    if (!sameSource || previous == null || seq === undefined || ((previous + 2) | 0) !== seq ||
         (last && (last.gpuTex !== gpuTex || last.ctrl !== ctrl))) {
       this.uploadFullBoard(gpuTex, this.boardWidth, ctrl, this.boardHeight);
       return false;
@@ -1148,7 +1159,7 @@ export class BoardGLRenderer {
       const pending = this.pendingDirtyRects;
       let seq = writtenSeq;
       for (const r of pending) {
-        seq = seq === undefined || r.writtenSeq === undefined ? undefined : Math.max(seq, r.writtenSeq);
+        seq = seq === undefined || r.writtenSeq === undefined ? undefined : writtenSeq;
       }
       this.pendingDirtyRects = planUploads(pending, this.boardWidth, this.boardHeight, 4)
         .map(r => ({ ...r, gpuTex, ctrl, writtenSeq: seq }));
@@ -1176,7 +1187,7 @@ export class BoardGLRenderer {
     for (let i = 1; i < dirties.length; i++) {
       const ws = dirties[i].writtenSeq;
       if (coveredSeq !== undefined && ws !== undefined) {
-        coveredSeq = Math.max(coveredSeq, ws);
+        coveredSeq = ws;
       } else {
         coveredSeq = undefined;
       }
