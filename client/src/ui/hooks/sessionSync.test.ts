@@ -27,7 +27,7 @@ it('認証失効で旧世代のキュー・外交・遅延プロフィールを�
   const sentActionQueueRef = { current: [{ id: 1 }] };
   const postMessage = vi.fn();
   const stateRef = { current: { user: { id: 1 }, diplomacy: {
-    point_proposals: [4], ceasefire_schedules: [5],
+    points_generation: "7", point_proposals: [4], ceasefire_schedules: [5],
     ceasefire_proposals: [{id: 6, terms: [7], terms_version: 'old'}],
     wars: [1], cession_proposals: [2], alliance_invites: [3], alliance_rejoin_remaining_ticks: 4,
   } } };
@@ -53,7 +53,7 @@ it('認証失効で旧世代のキュー・外交・遅延プロフィールを�
   expect(stateRef.current.user).toBeNull();
   expect(stateRef.current.diplomacy).toEqual({
     wars: [1],
-    point_proposals: [], ceasefire_schedules: [], ceasefire_proposals: [{id: 6}],
+    points_generation: null, point_proposals: [], ceasefire_schedules: [], ceasefire_proposals: [{id: 6}],
     viewer_user_id: null,
     viewer_faction_id: 0,
     cession_proposals: [],
