@@ -1184,3 +1184,30 @@ describe('multiPaint (core distance & layers)', () => {
   });
 
 });
+
+import { portCoreDistances } from './multiPaint/cost';
+
+it('同じ発進港では仮中核の追加分だけ比較し、別の敵には流用しない', () => {
+  const cores = Array.from({ length: 100 }, (_,i) => 200-i);
+  let visits = 0;
+  const dist = portCoreDistances(1000,500,()=>cores.length,()=>300,
+    (x,_y,target,best,start) => {
+      for (let i=start;i<cores.length;i++) {
+        visits++;
+        if (target === 2) best = Math.min(best, Math.abs(cores[i]-x));
+      }
+      return best;
+    });
+  let baseline = 0;
+  for (let i=0;i<500;i++) {
+    let best = 300;
+    for (const x of cores) { baseline++; best = Math.min(best, Math.abs(x-1)); }
+    expect(dist(1,1,2)).toBe(best);
+  }
+  expect(baseline).toBe(50000);
+  expect(visits).toBe(100);
+  cores.push(3);
+  expect(dist(1,1,2)).toBe(2);
+  expect(visits).toBe(101);
+  expect(dist(1,1,3)).toBe(300);
+});

@@ -28,7 +28,7 @@ import {
   computeActionCost,
   computeCoreDistanceAddedAp,
   computeEnemyCaptureCost,
-  computeOverseasCoastalCoreDistance,
+  computeOverseasCoastalCoreDistance, portCoreDistances,
   scanNearestCoreChebyshevDist,
 } from './cost';
 import {
@@ -909,6 +909,9 @@ export function planMultiSelectExecution(
     }
     return best;
   };
+
+  const portDistance = portCoreDistances(boardWidth, boardHeight,
+    () => virtualCoreCoords.length, sharedCore, includeVirtualCores);
 
   const getEffectiveNearestCoreDist = (candIdx: number): number => {
     const c = candidates[candIdx];
@@ -1893,10 +1896,7 @@ export function planMultiSelectExecution(
           const totalDist = computeOverseasCoastalCoreDistance(
             overseasInfo.dist,
             overseasInfo.ports,
-            (px, py) => {
-              const baseDist = sharedCore(px, py, c.targetFactionId);
-              return includeVirtualCores(px, py, c.targetFactionId, baseDist, 0, 0);
-            },
+            (px, py) => portDistance(px, py, c.targetFactionId),
             portCutoff
           );
           coreRes = computeCoreDistanceAddedAp(totalDist, cfg);

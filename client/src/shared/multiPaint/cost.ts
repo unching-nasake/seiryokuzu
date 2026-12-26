@@ -1,6 +1,28 @@
 import { CELL_BYTES, CostConfig } from '../protocol';
 import { DEFAULT_COST_CONFIG } from './types';
 
+// 計画内の実盤面・外交は固定で、仮中核は末尾にだけ追加される。
+export function portCoreDistances(
+  width: number, height: number, length: () => number,
+  base: (x: number, y: number, target: number) => number,
+  extend: (x: number, y: number, target: number, best: number, start: number, cutoff: number) => number
+) {
+  const cache = new Map<number, { best: number; end: number }>();
+  return (x: number, y: number, target: number) => {
+    const key = (target * height + y) * width + x;
+    let entry = cache.get(key);
+    if (!entry || entry.end > length()) {
+      entry = { best: base(x,y,target), end: 0 };
+      cache.set(key, entry);
+    }
+    if (entry.end < length() && entry.best !== 0) {
+      entry.best = extend(x,y,target,entry.best,entry.end,0);
+      entry.end = length();
+    }
+    return entry.best;
+  };
+}
+
 export function computeEnemyCaptureCost(
   layers: number,
   claimCost: number,
