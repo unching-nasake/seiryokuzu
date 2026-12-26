@@ -194,7 +194,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const appliedDiplomacySeqRef = useRef(-1);
   const appliedUserSeqRef = useRef(-1);
   const onNeedActionableListRefreshRef = useRef<
-    ((kinds: { joinRequest: boolean; diplomacy: boolean }) => void) | null
+    ((kinds: { joinRequest: boolean; diplomacy: boolean; pointRequest?: boolean }) => void) | null
   >(null);
   const onBrowserNotifClickRef = useRef<() => void>(() => {});
   const unmountedRef = useRef(false);
@@ -1156,7 +1156,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
   }, [scheduleListFactions]);
   onNeedActionableListRefreshRef.current = (kinds) => {
-    if (kinds.joinRequest || kinds.diplomacy) {
+    if (kinds.pointRequest) {
+      if (kinds.joinRequest) scheduleUserRefresh();
+      scheduleJitteredDiplomacyRefresh(true);
+    } else if (kinds.joinRequest || kinds.diplomacy) {
       void refreshMetadata();
     }
   };

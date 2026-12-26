@@ -98,7 +98,7 @@ export interface UseNotificationControllerParams {
   appliedDiplomacySeqRef: RefBox<number>;
   appliedUserSeqRef?: RefBox<number>;
   onNeedActionableListRefreshRef?: RefBox<
-    ((kinds: { joinRequest: boolean; diplomacy: boolean }) => void) | null
+    ((kinds: { joinRequest: boolean; diplomacy: boolean; pointRequest?: boolean }) => void) | null
   >;
   preReloadFactionIdRef: RefBox<number>;
   addToast: AddToastFn;
@@ -1459,6 +1459,7 @@ export function useNotificationController({
         let fetchSeq: number | null = null;
         let needJoinRefresh = false;
         let needDiplomacyRefresh = false;
+        let pointRequest = false;
         const mergedById = new Map(merged.map((m) => [m.id, m]));
         for (const id of addedServerIds) {
           if (!notifSeqMapRef.current.has(id)) {
@@ -1473,9 +1474,11 @@ export function useNotificationController({
                 needJoinRefresh = true;
               } else if (
                 item.actionKind === 'ceasefire_offer' ||
+                item.actionKind === 'point_request' ||
                 item.actionKind === 'cession_offer'
               ) {
                 needDiplomacyRefresh = true;
+                if (item.actionKind === 'point_request') pointRequest = true;
               }
             }
           }
@@ -1525,6 +1528,7 @@ export function useNotificationController({
             onNeedActionableListRefreshRef?.current?.({
               joinRequest: needJoinRefresh,
               diplomacy: needDiplomacyRefresh,
+              ...(pointRequest ? { pointRequest: true } : {}),
             });
           }
         }

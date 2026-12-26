@@ -2090,3 +2090,19 @@ it('本文なしの連続通知でも進行中の一覧を表示してから後�
   expect(c.notificationsRef.current).toHaveLength(3);
   expect(api.listNotifications).toHaveBeenCalledTimes(2);
 });
+
+it('支払要求の履歴が先着したら既読化せず外交の更新をまとめて依頼する', async () => {
+  const refresh = vi.fn();
+  const user = { id: 1, faction_id: 1, logout_id: 'displayed', permissions: { is_leader: true } };
+  const c = setup({ user: user as never, onNeedActionableListRefreshRef: { current: refresh },
+    stateRef: { current: { user, season: { season_id: 1 }, diplomacy: {} } } as never });
+  vi.mocked(api.listNotifications).mockResolvedValue({ season_id: 1, unread_count: 2,
+    items: [8, 9].map(id => ({ id, kind: 'diplomacy', title: 'ポイント要求', message: '要求',
+      created_at: new Date().toISOString(), action_kind: 'point_request' as const,
+      action_target_id: 3, proposal_id: id, read: false })) });
+  await c.fetchServerNotifications();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledWith({ joinRequest: false, diplomacy: true, pointRequest: true });
+  expect(c.notificationsRef.current.every(n => !n.read && n.pointProposalId === n.serverId)).toBe(true);
+  expect(api.markNotificationsRead).not.toHaveBeenCalled();
+});

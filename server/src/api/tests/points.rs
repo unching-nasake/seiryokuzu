@@ -947,6 +947,12 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     .await;
     assert_eq!(dip_anon["point_proposals"].as_array().unwrap().len(), 0);
 
+    let (history, _) = crate::db::list_user_notifications(
+        &state.pool, state.current_season_id(), payer, 20,
+    ).await.unwrap();
+    assert!(history.iter().any(|row| row.action_kind.as_deref() == Some("point_request")
+        && row.proposal_id == Some(prop_id) && !row.read));
+
     // Alpha の残高(450) < 1000 のため承認は 409 で提案は保持される
     let (status, _) = response_json(
         respond_point_proposal(

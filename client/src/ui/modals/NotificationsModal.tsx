@@ -198,6 +198,13 @@ export function NotificationsModal({
     }
   }, [incomingJoinRequests, confirmRejectReqId]);
 
+  const incomingPointRequests = canManageCession && user && user.season_id != null &&
+    user.map_generation != null && diplomacy.season_id === user.season_id &&
+    diplomacy.map_generation === user.map_generation && diplomacy.viewer_user_id === user.id &&
+    diplomacy.viewer_faction_id === myFid && diplomacy.points_generation != null
+    ? incomingPointProposals(diplomacy, myFid) : [];
+  const pointTargets = new Map((onOpenPoints && !busy ? incomingPointRequests : [])
+    .map(p => [p.id, p.to_faction_id]));
   const activeJoinApplicantIds = new Set(incomingJoinRequests.map((r) => r.user_id));
   const activeCeasefireFromIds = new Set(incomingCeasefires.map((p) => p.from_faction_id));
   const activeCessionIds = new Set(incomingCessions.map((p) => p.id));
@@ -207,7 +214,7 @@ export function NotificationsModal({
     canManageCession,
     activeJoinApplicantIds,
     activeCeasefireFromIds,
-    activeCessionIds,
+    activeCessionIds, pointTargets,
   });
   syncStateRef.current = {
     canManageJoin,
@@ -215,12 +222,16 @@ export function NotificationsModal({
     canManageCession,
     activeJoinApplicantIds,
     activeCeasefireFromIds,
-    activeCessionIds,
+    activeCessionIds, pointTargets,
   };
 
   // 要対応通知はサーバー側の最新一覧へ同期済みと確認できるまで自動既読化しない
   const isAutoReadable = useCallback((n: NotificationItem): boolean => {
     const st = syncStateRef.current;
+    if (n.actionKind === 'point_request') {
+      return n.pointProposalId !== undefined && n.actionTargetId !== undefined &&
+        st.pointTargets.get(n.pointProposalId) === n.actionTargetId;
+    }
     if (n.actionKind === 'join_request' && st.canManageJoin && n.actionTargetId !== undefined) {
       return st.activeJoinApplicantIds.has(n.actionTargetId);
     }
@@ -341,7 +352,7 @@ export function NotificationsModal({
     visibleNotifications,
     incomingJoinRequests,
     incomingCeasefires,
-    incomingCessions,
+    incomingCessions, incomingPointRequests,
     isPhaseLocked,
     myFid,
     canManageJoin,
@@ -485,9 +496,6 @@ export function NotificationsModal({
     !isPhaseLocked && (user?.permissions.is_leader || user?.permissions.is_vice_leader)
       ? incomingProtectorateProposals(diplomacy, myFid)
       : [];
-  const incomingPointRequests = canManageCession
-    ? incomingPointProposals(diplomacy, myFid)
-    : [];
   const hasActionItems = requestCount > 0 ||
     incomingProtectorates.length > 0 ||
     incomingPointRequests.length > 0 ||

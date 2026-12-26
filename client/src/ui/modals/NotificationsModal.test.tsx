@@ -93,10 +93,11 @@ describe('NotificationsModal', () => {
 
   it('未処理のポイント支払い要求を要対応に表示し、勢力ポイントタブへの導線を出す', () => {
     const onOpenPoints = vi.fn();
-    const leader = { faction_id: 1, permissions: { is_leader: true } } as NotificationsModalProps['user'];
+    const leader = { id: 7, season_id: 1, map_generation: 2, faction_id: 1, permissions: { is_leader: true } } as NotificationsModalProps['user'];
     const member = { faction_id: 1, permissions: { is_leader: false, is_vice_leader: false } } as NotificationsModalProps['user'];
     const diplomacy = {
-      ...EMPTY_DIPLOMACY,
+      ...EMPTY_DIPLOMACY, viewer_user_id: 7, viewer_faction_id: 1,
+      season_id: 1, map_generation: 2, points_generation: '3',
       point_proposals: [
         { id: 9, from_faction_id: 1, to_faction_id: 2, amount: 100, created_at: '' },
       ],
@@ -259,6 +260,32 @@ describe('NotificationsModal', () => {
       .findAll((el) => el.tagName === 'BUTTON' && el.getAttribute('role') === 'tab')
       .find((b) => b.textContent.startsWith('すべて'));
     expect(allTab?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('支払要求は同じ盤面の本人が該当提案を開けるまで表示・閉じる操作で既読にしない', async () => {
+    const mark = vi.fn();
+    const props = {
+      user: { id: 7, season_id: 1, map_generation: 2, faction_id: 1, permissions: { is_leader: true } } as NotificationsModalProps['user'],
+      notifications: [{ ...makeNotif('p', 'diplomacy', '要求'), actionKind: 'point_request' as const,
+        pointProposalId: 9, actionTargetId: 2 }],
+      onMarkReadByIds: mark, onOpenPoints: vi.fn(),
+    };
+    const diplomacy = { ...EMPTY_DIPLOMACY, viewer_user_id: 7, viewer_faction_id: 1,
+      season_id: 1, map_generation: 2, points_generation: '3',
+      point_proposals: [{ id: 9, from_faction_id: 1, to_faction_id: 2, from_faction_name: '赤', to_faction_name: '青', amount: 100, created_at: '' }] };
+    for (const stale of [EMPTY_DIPLOMACY, { ...diplomacy, viewer_user_id: 8 },
+        { ...diplomacy, map_generation: 3 }, { ...diplomacy, point_proposals: [{ ...diplomacy.point_proposals[0], id: 8 }] }]) {
+      renderModal({ ...props, diplomacy: stale });
+      await flushEffects();
+      vi.advanceTimersByTime(3000);
+      render(null, container as unknown as Element);
+      await flushEffects();
+      expect(mark).not.toHaveBeenCalled();
+    }
+    renderModal({ ...props, diplomacy });
+    await flushEffects();
+    vi.advanceTimersByTime(2500);
+    expect(mark).toHaveBeenCalledWith(new Set(['p']));
   });
 
   it('別タブへ切り替えてモーダルを閉じても、非表示タブの未読通知は既読化されない', async () => {
