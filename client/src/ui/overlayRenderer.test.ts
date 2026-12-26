@@ -18,7 +18,7 @@ import {
   drawLayerHeatmapValues,
   drawLogHighlightOverlay,
   renderOverlayFrame,
-  visibleSpanView,
+  visibleSpanView, visibleCessionCores,
   type OverlayRenderParams,
 } from './overlayRenderer';
 import {
@@ -2003,4 +2003,38 @@ it('4000区間の画面外・端・再入場で可視区間を再利用する', 
   expect(edge.visible.length).toBeLessThan(20);
   expect(edge.minX).toBe(0);
   expect(edge.maxY).toBe(999);
+});
+
+it('割譲プレビューの点滅は確定した可視中核を再利用する', () => {
+  const b = createBuffers(500,2);
+  let reads = 0;
+  b.rawCells[3] = 1;
+  b.rawCells = new Proxy(b.rawCells,{ get(a,k) { reads++; return Reflect.get(a,k); } });
+  const spans = Array.from({length: 500},(_,y): [number,number,number] => [y,0,499]);
+  const cam = { cx: 120, cy: 67, zoom: 8 };
+  const draw = () => visibleCessionCores(spans,cam,1920,1080,b);
+  expect(draw()).toEqual([0,0]);
+  expect(reads).toBe(241*136);
+  reads = 0;
+  expect(draw()).toEqual([0,0]);
+  expect(reads).toBe(0);
+  b.ctrl![0] = 3;
+  expect(draw()).toEqual([]);
+  b.rawCells[3] = 0;
+  b.rawCells[CELL_BYTES+3] = 1;
+  b.ctrl![0] = 4;
+  expect(draw()).toEqual([1,0]);
+  const other = [[0,0,0]] as [number,number,number][];
+  expect(visibleCessionCores(other,cam,1920,1080,b)).toEqual([]);
+  reads = 0;
+  expect(draw()).toEqual([1,0]);
+  expect(visibleCessionCores(other,cam,1920,1080,b)).toEqual([]);
+  expect(reads).toBe(0);
+  b.geographyRev = 1;
+  expect(draw()).toEqual([1,0]);
+  expect(reads).toBeGreaterThan(0);
+  cam.cx=350;
+  expect(draw()).toEqual([]);
+  cam.cx=120;
+  expect(visibleCessionCores(spans,cam,1920,1080,createBuffers(500,4))).toEqual([]);
 });

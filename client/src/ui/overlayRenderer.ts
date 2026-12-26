@@ -48,7 +48,6 @@ import {
 } from '../shared/protocol';
 import {
   sabLoadSeq,
-  sabTrySnapshotRead,
   sabTrySnapshotReadWithSeq,
   SharedBoardBuffers,
 } from '../shared/sab';
@@ -1333,6 +1332,58 @@ function drawHatchedSpansRegion(
 }
 
 /** 割譲1方向分（失効斜線・有効領域・中核非中核化マーカー）を描画する */
+const coreViews = new WeakMap<SpanView, {
+  raw: SharedBoardBuffers['rawCells']; seq: number; rev?: number; terrain?: number; geography?: number; generation?: number;
+  width: number; height: number; coords: number[];
+}>();
+
+export function visibleCessionCores(spans: readonly CessionSpan[], cam: CameraState,
+  cssW: number, cssH: number, buffers: SharedBoardBuffers): readonly number[] {
+  const view = visibleSpanView(spans, cam, cssW, cssH);
+  const { boardWidth, boardHeight, fallbackRev, terrainRev, rawCells } = buffers;
+  const old = coreViews.get(view);
+  const seq = sabLoadSeq(buffers.ctrl);
+  if (old && old.raw === rawCells && old.width === boardWidth && old.height === boardHeight &&
+      old.seq === seq && !(seq & 1) && old.rev === fallbackRev && old.terrain === terrainRev && old.geography === buffers.geographyTerrainRev && old.generation === buffers.geographyRev) {
+    return old.coords;
+  }
+  const halfW = (cssW * 0.5) / cam.zoom;
+  const halfH = (cssH * 0.5) / cam.zoom;
+  const minVisX = Math.max(0, Math.floor(cam.cx - halfW));
+  const maxVisX = Math.min(boardWidth - 1, Math.ceil(cam.cx + halfW));
+  const minVisY = Math.max(0, Math.floor(cam.cy - halfH));
+  const maxVisY = Math.min(boardHeight - 1, Math.ceil(cam.cy + halfH));
+
+  const coreCoords: number[] = [];
+  const snap = sabTrySnapshotReadWithSeq(
+    buffers.ctrl,
+    () => {
+      coreCoords.length = 0;
+      for (const [y, rawX1, rawX2] of view.visible) {
+        if (y < minVisY || y > maxVisY) continue;
+        const x1 = Math.max(minVisX, Math.min(rawX1, rawX2));
+        const x2 = Math.min(maxVisX, Math.max(rawX1, rawX2));
+        if (x1 > x2) continue;
+        const rowBase = y * boardWidth;
+        for (let x = x1; x <= x2; x++) {
+          const off = (rowBase + x) * CELL_BYTES;
+          if ((buffers.rawCells[off + 3] & 1) !== 0) {
+            coreCoords.push(x, y);
+          }
+        }
+      }
+      return true;
+    },
+    2
+  );
+  if (!snap.ok) return [];
+  if (buffers.ctrl || fallbackRev !== undefined) {
+    coreViews.set(view, { raw: rawCells, seq: snap.seq, rev: fallbackRev, terrain: terrainRev, geography: buffers.geographyTerrainRev, generation: buffers.geographyRev,
+      width: boardWidth, height: boardHeight, coords: coreCoords });
+  }
+  return coreCoords;
+}
+
 function drawCessionOverlayRegion(
   ctx: CanvasRenderingContext2D,
   cam: CameraState,
@@ -1401,36 +1452,8 @@ function drawCessionOverlayRegion(
       buffers.boardWidth === boardWidth &&
       buffers.boardHeight === boardHeight
     ) {
-      const halfW = (cssW * 0.5) / cam.zoom;
-      const halfH = (cssH * 0.5) / cam.zoom;
-      const minVisX = Math.max(0, Math.floor(cam.cx - halfW));
-      const maxVisX = Math.min(boardWidth - 1, Math.ceil(cam.cx + halfW));
-      const minVisY = Math.max(0, Math.floor(cam.cy - halfH));
-      const maxVisY = Math.min(boardHeight - 1, Math.ceil(cam.cy + halfH));
-
-      const coreCoords: number[] = [];
-      const snap = sabTrySnapshotRead(
-        buffers.ctrl,
-        () => {
-          coreCoords.length = 0;
-          for (const [y, rawX1, rawX2] of visibleSpanView(region.activeSpans, cam, cssW, cssH).visible) {
-            if (y < minVisY || y > maxVisY) continue;
-            const x1 = Math.max(minVisX, Math.min(rawX1, rawX2));
-            const x2 = Math.min(maxVisX, Math.max(rawX1, rawX2));
-            if (x1 > x2) continue;
-            const rowBase = y * boardWidth;
-            for (let x = x1; x <= x2; x++) {
-              const off = (rowBase + x) * CELL_BYTES;
-              if ((buffers.rawCells[off + 3] & 1) !== 0) {
-                coreCoords.push(x, y);
-              }
-            }
-          }
-          return true;
-        },
-        2
-      );
-      if (snap.ok && coreCoords.length > 0) {
+      const coreCoords = visibleCessionCores(region.activeSpans, cam, cssW, cssH, buffers);
+      if (coreCoords.length > 0) {
         ctx.strokeStyle = 'rgba(251, 146, 60, 0.95)';
         ctx.lineWidth = Math.max(1.5, Math.min(2.6, cam.zoom * 0.1));
         ctx.setLineDash([3, 2]);
