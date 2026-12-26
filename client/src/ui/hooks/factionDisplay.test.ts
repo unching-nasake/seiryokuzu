@@ -1,3 +1,4 @@
+import { handleLifecycleNotificationServerEvent } from './serverEvent/lifecycleEvents';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../../shared/api';
 import { createFactionDisplaySync } from './factionDisplay';
@@ -80,4 +81,35 @@ it('詳細一覧反映後や破棄後は遅れた軽量応答を使わない', a
   sync.cancel();
   await Promise.resolve();
   expect(publish).not.toHaveBeenCalledWith(rows);
+});
+
+it.each([true, false])('通知欠落時に同世代の旧名称を失効する（盤面待ち %s）', async waiting => {
+  vi.useFakeTimers();
+  const publish = vi.fn();
+  const sync = createFactionDisplaySync(publish);
+  const next = [{ id: 1, name: '新名', color_id: 4 }];
+  let resolve!: (value: typeof result) => void;
+  const request = vi.spyOn(api, 'listFactionDisplay')
+    .mockImplementationOnce(() => new Promise(r => { resolve = r; }))
+    .mockResolvedValue({ ...result, rows: next });
+  if (!waiting) sync.acceptBoard('2:3');
+  sync.refresh();
+  if (waiting) {
+    resolve(result);
+    await Promise.resolve();
+  }
+  const deps = {
+    changeFactionDisplay: sync.change, listFactionsGenRef: { current: 1 },
+    onlineCountFromWsRef: { current: true }, scheduleJitteredMetadataRefresh: vi.fn(),
+    setFactionRefreshSeq: vi.fn(), scheduleNotifReconnectFetch: vi.fn(),
+  };
+  for (let i = 0; i < 2; i++) {
+    handleLifecycleNotificationServerEvent({ type: 'metadata_resync_required' }, deps as never);
+  }
+  resolve(result);
+  sync.acceptBoard('2:3');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(publish).not.toHaveBeenCalledWith(rows);
+  expect(publish).toHaveBeenLastCalledWith(next);
 });

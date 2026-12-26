@@ -95,7 +95,13 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
     const incomplete = request || pending || timer !== undefined;
     cancel();
     if (current && update) show(update(current));
-    if (incomplete || !update) refresh();
+    if (!update) {
+      // イベント欠落後は同じ盤面でも取得済みの保留結果を使わない。
+      timer = setTimeout(() => {
+        timer = undefined;
+        refresh();
+      }, 100);
+    } else if (incomplete) refresh();
   };
 
   return {
