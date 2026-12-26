@@ -241,6 +241,24 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('CSS幅の変更だけホバー再投影を通知しDPR単独変更は無視する', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    let width = 800;
+    Object.assign(canvas, { getBoundingClientRect: () => ({ width, height: 400, left: 0, top: 0 }) });
+    const renderer = new BoardGLRenderer(canvas, 100);
+    renderer.camera.zoom = 10;
+    const refresh = vi.fn(() => { renderer.hoverX = renderer.screenToBoard(400, 200).x; });
+    renderer.onCssResize = refresh;
+    expect(renderer.screenToBoard(400, 200).x).toBe(50);
+    width = 1000;
+    renderer.resize();
+    expect(renderer.hoverX).toBe(40);
+    window.devicePixelRatio = 2;
+    renderer.resize();
+    expect(refresh).toHaveBeenCalledOnce();
+    renderer.dispose();
+  });
+
   it('全体表示では固定ヘッダーと操作欄の間に盤面が収まる', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     Object.assign(canvas, { closest: () => ({ querySelector: (selector: string) => ({

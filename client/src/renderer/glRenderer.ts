@@ -139,6 +139,7 @@ export class BoardGLRenderer {
   private _selectedY = -1;
   private _highlightFactionId = 0;
   private _hoverAccent: [number, number, number] = [0.98, 0.96, 0.75];
+  public onCssResize?: () => void;
   public onAfterRender?: () => void;
   public onContextLost?: () => void;
   public onContextRestored?: () => void;
@@ -908,8 +909,9 @@ export class BoardGLRenderer {
   public resize(): void {
     if (this.disposed) return;
     const rect = this.canvas.getBoundingClientRect();
-    if (this.cachedCssWidth !== Math.max(1, rect.width) ||
-        this.cachedCssHeight !== Math.max(1, rect.height)) this.cameraVersion++;
+    const cssChanged = this.cachedCssWidth !== Math.max(1, rect.width) ||
+      this.cachedCssHeight !== Math.max(1, rect.height);
+    if (cssChanged) this.cameraVersion++;
     this.cachedCssWidth = Math.max(1, rect.width);
     this.cachedCssHeight = Math.max(1, rect.height);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -925,6 +927,7 @@ export class BoardGLRenderer {
       const dbW = Math.max(1, this.gl.drawingBufferWidth);
       const dbH = Math.max(1, this.gl.drawingBufferHeight);
       this.gl.viewport(0, 0, dbW, dbH);
+      if (cssChanged) this.onCssResize?.();
       this.requestRender();
     }
   }
@@ -1991,6 +1994,7 @@ export class BoardGLRenderer {
     this.pendingDirtyRects = [];
     this.boardRenderedWaiters = [];
     this.stagingBuf = new Uint8Array(0);
+    this.onCssResize = undefined;
     this.onAfterRender = undefined;
     this.onContextLost = undefined;
     this.onContextRestoreFailed = undefined;
