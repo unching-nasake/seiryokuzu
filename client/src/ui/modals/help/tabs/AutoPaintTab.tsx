@@ -8,6 +8,7 @@ import { HelpScreenshot } from '../HelpScreenshot';
 import { Details } from '../HelpSection';
 import { useCompactViewport } from '../../../useCompactViewport';
 import auto from '../images/auto.jpg';
+import autoTouch from '../images/auto-touch.jpg';
 
 export function AutoPaintTab({ season }: { season: SeasonStatus }) {
   const { isTouchUi } = useCompactViewport();
@@ -24,13 +25,21 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
           <div><strong>通常</strong><p>拡大・侵攻・防衛の方針を選び、塗る場所を任せます。</p></div>
           <div><strong>範囲</strong><p>指定した範囲やマスだけを塗ります。完成後はAPを温存します。</p></div>
         </HelpComparison>
-        <HelpScreenshot src={auto} alt="自動塗り設定の例" width={660} height={720} marks={[
-          [78,28,'自動塗りを ON にする'],
-          [47,36,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
-          [43,43,'APの使い方を選ぶ'],
-          [47,66,'対象モードと方針を選ぶ'],
-          [81,89,'設定保存を押す'],
-        ]} />
+        {isTouchUi
+          ? <HelpScreenshot src={autoTouch} alt="スマホの自動塗り設定の例" width={390} height={844} marks={[
+              [79,26,'自動塗りを ON にする'],
+              [50,34,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
+              [44,41,'APの使い方を選ぶ'],
+              [40,65,'対象モードと方針を選ぶ'],
+              [86,91,'設定保存を押す'],
+            ]} />
+          : <HelpScreenshot src={auto} alt="自動塗り設定の例" width={660} height={720} marks={[
+              [78,28,'自動塗りを ON にする'],
+              [47,36,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
+              [43,43,'APの使い方を選ぶ'],
+              [47,66,'対象モードと方針を選ぶ'],
+              [81,89,'設定保存を押す'],
+            ]} />}
         <p>「侵攻」は交戦相手がいるときだけ表示されます。手動で使うAPを残すなら「AP温存」を選び、残したい量を入力します。停止するときも、OFFに切り替えて「設定保存」を押してください。</p>
         <h4>保有 {max} AP のときの予算例</h4>
         <HelpComparison>

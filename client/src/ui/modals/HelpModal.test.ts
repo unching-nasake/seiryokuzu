@@ -410,6 +410,7 @@ describe('HelpModal GitHubリンク', () => {
     const subtabs = () => doc.body.findAll(el => el.className.includes('help-subtabs'));
 
     try {
+      const imgSrcs = () => doc.body.findAll(el => el.tagName === 'IMG').map(el => el.getAttribute('src') ?? '');
       // PC環境
       vi.stubGlobal('window', Object.assign(new FakeEventTarget(), { innerWidth: 1024 }));
       act(() => render(h(HelpModal, { season, confirmedSettings: season, onClose: vi.fn() }), root));
@@ -419,6 +420,8 @@ describe('HelpModal GitHubリンク', () => {
       expect(text()).toContain('標準・勢力色表示');
       expect(text()).not.toContain('標準・勢力カラー表示');
       expect(text()).toContain('左右キーで1コマずつ比較');
+      expect(imgSrcs().some(s => s.includes('pc.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('touch'))).toBe(false);
 
       select('controls');
       expect(subtabs()).toHaveLength(0);
@@ -426,18 +429,29 @@ describe('HelpModal GitHubリンク', () => {
       expect(text()).toContain('キーボードショートカット(PC)');
       expect(text()).not.toContain('スマホ・タブレットでの操作');
       expect(text()).toContain('一括塗り・一括色変更・一括開発');
+      expect(imgSrcs().some(s => s.includes('palette.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('pc.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('touch'))).toBe(false);
 
       select('ap');
       expect(text()).toContain('中核マスをクリックすると');
       expect(text()).not.toContain('クリック/タップ');
+      expect(imgSrcs().some(s => s.includes('develop-bar.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('points-tab.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('touch'))).toBe(false);
 
       select('territory');
       expect(text()).toContain('Alt+ドラッグ');
       expect(text()).toContain('Space+ドラッグ');
+      expect(imgSrcs().some(s => s.includes('abandon-button.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('abandon-editor.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('touch'))).toBe(false);
 
       select('autopaint');
       expect(text()).toContain('「自動ON/OFF」ボタン');
       expect(text()).toContain('塊をクリックして自領を取り込み');
+      expect(imgSrcs().some(s => s.includes('auto.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('touch'))).toBe(false);
 
       render(null, root);
 
@@ -450,6 +464,8 @@ describe('HelpModal GitHubリンク', () => {
       expect(text()).not.toContain('「確認操作」がONなら');
       expect(text()).not.toContain('左右キーで1コマずつ比較');
       expect(text()).toContain('操作パネルは右上の赤い「×」で畳み');
+      expect(imgSrcs().some(s => s.includes('touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('pc.jpg'))).toBe(false);
 
       select('controls');
       expect(subtabs()).toHaveLength(0);
@@ -457,17 +473,30 @@ describe('HelpModal GitHubリンク', () => {
       expect(text()).not.toContain('PCでの操作');
       expect(text()).not.toContain('キーボードショートカット(PC)');
       expect(text()).toContain('「塊」は領土をタップして選択・解除');
+      expect(imgSrcs().some(s => s.includes('palette-touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('touch-map.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('pc.jpg'))).toBe(false);
 
       select('ap');
       expect(text()).toContain('中核マスをタップすると');
       expect(text()).not.toContain('クリック/タップ');
+      expect(imgSrcs().some(s => s.includes('develop-bar-touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('points-tab-touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('/develop-bar.jpg'))).toBe(false);
+      expect(imgSrcs().some(s => s.includes('/points-tab.jpg'))).toBe(false);
 
       select('territory');
       expect(text()).not.toContain('Alt+ドラッグ');
       expect(text()).not.toContain('Space+ドラッグ');
+      expect(imgSrcs().some(s => s.includes('abandon-button-touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('abandon-editor-touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('/abandon-button.jpg'))).toBe(false);
+      expect(imgSrcs().some(s => s.includes('/abandon-editor.jpg'))).toBe(false);
 
       select('autopaint');
       expect(text()).toContain('塊をタップして自領を取り込み');
+      expect(imgSrcs().some(s => s.includes('auto-touch.jpg'))).toBe(true);
+      expect(imgSrcs().some(s => s.includes('/auto.jpg'))).toBe(false);
     } finally {
       render(null, root);
       vi.unstubAllGlobals();

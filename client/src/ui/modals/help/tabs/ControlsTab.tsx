@@ -4,7 +4,9 @@ import { HelpComparison } from '../HelpComparison';
 import { HelpScreenshot } from '../HelpScreenshot';
 import { Details } from '../HelpSection';
 import palette from '../images/palette.jpg';
+import paletteTouch from '../images/palette-touch.jpg';
 import map from '../images/pc.jpg';
+import mapTouch from '../images/touch-map.jpg';
 import { MAX_LAYERS, type SeasonStatus } from '../../../../shared/protocol';
 import { useCompactViewport } from '../../../useCompactViewport';
 import { resolveMultiSelectMaxCells } from '../../../../shared/multiPaint';
@@ -73,8 +75,11 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
               : '全員の色変更を合算した上限はありません。'}</p>
         </Details>}
         <p>色を変更できるのは自勢力の領土だけです。パレットで今と違う色を選んでください。権限がない場合は勢力主・副主に相談しましょう。</p>
-        <HelpScreenshot src={palette} width={352} height={429} alt="マス色変更のパレット"
-          marks={[[50,10,'マス色変更を選択'],[43,54,'使いたい色を選ぶ'],[39,19,'スポイトで既存の色を拾う']]} />
+        {touch
+          ? <HelpScreenshot src={paletteTouch} width={374} height={338} alt="スマホのマス色変更のパレット"
+              marks={[[45,10,'マス色変更を選択'],[43,64,'使いたい色を選ぶ'],[19,23,'スポイトで既存の色を拾う']]} />
+          : <HelpScreenshot src={palette} width={352} height={429} alt="マス色変更のパレット"
+              marks={[[50,10,'マス色変更を選択'],[43,54,'使いたい色を選ぶ'],[39,19,'スポイトで既存の色を拾う']]} />}
         <p>マス色変更権限があれば、「塗る」でもパレットの256色から選べます。複数選択ではマスごとに指定できます。{layers > 1 && '勢力色以外を指定すると重ね塗りでも色を上書きします。'}</p>
         <p>絵の一部を直すには「マス色変更」で色の系統を絞り、色見本を選びます。「選択中」の番号を確認し、自領のマスに適用します。色だけが変わり、層数はそのままでAPも消費しません。</p>
         <p>スポイトで拾えるのは領土の色です。海や空き地からは拾えません。</p>
@@ -187,8 +192,11 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
       )}
       <div class="help-section">
         <h3>便利機能（ミニマップ・座標共有）</h3>
-        <HelpScreenshot src={map} width={1100} height={760} alt="ミニマップの位置"
-          marks={[[92,25,'右上のミニマップで場所を指定'], [49,48,'メイン画面が指定位置に移動']]} />
+        {touch
+          ? <HelpScreenshot src={mapTouch} width={390} height={844} alt="スマホのミニマップの位置"
+              marks={[[81,23,'右上のミニマップで場所を指定'], [50,49,'メイン画面が指定位置に移動']]} />
+          : <HelpScreenshot src={map} width={1100} height={760} alt="ミニマップの位置"
+              marks={[[92,25,'右上のミニマップで場所を指定'], [49,48,'メイン画面が指定位置に移動']]} />}
         <ul class="help-list">
           <li>
             <strong>ミニマップ</strong>: 画面右上のミニマップ（設定メニューで表示切替可）を

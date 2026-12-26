@@ -22,7 +22,9 @@ import {
 } from '../../../../shared/protocol';
 import { computeCoreDistanceExample, formatHelpTickInterval } from '../helpExamples';
 import developBar from '../images/develop-bar.jpg';
+import developBarTouch from '../images/develop-bar-touch.jpg';
 import pointsTab from '../images/points-tab.jpg';
+import pointsTabTouch from '../images/points-tab-touch.jpg';
 import { useCompactViewport } from '../../../useCompactViewport';
 
 export function ApTab({ season }: { season: SeasonStatus }) {
@@ -224,8 +226,8 @@ export function ApTab({ season }: { season: SeasonStatus }) {
           <li><strong>ポイント確認・APチャージ</strong>: ヘッダーの自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで、保有ポイント・決算内訳（中核産出 / 占領地維持費 / 保護国移転 / 純増減）を確認できます。勢力主・副主が<strong>「APチャージ」</strong>を実行すると、{chargeCost} {unit} を消費し、{chargeTicks} Tick分の抽選総APを対象メンバーに均等配布します。{cooldown ? `次のチャージまで${cooldown} Tickの待機が必要です。` : '待機期間はありません。'}</li>
           <li><strong>他勢力への送金・要求</strong>: 同タブ下部の「他勢力への送金・要求」から、勢力ポイントを送ったり支払いを要求したりできます。</li>
         </ol>
-        {maxDev > 1 && <img class="guide-diagram" src={developBar} alt="右下の操作バーで「開発」モードを選んだ状態" loading="lazy" />}
-        <img class="guide-diagram" src={pointsTab} alt="勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）" loading="lazy" />
+        {maxDev > 1 && <img class={isTouchUi ? 'guide-diagram guide-diagram-touch' : 'guide-diagram'} src={isTouchUi ? developBarTouch : developBar} alt={isTouchUi ? 'スマホの下部操作バーで「開発」モードを選んだ状態' : '右下の操作バーで「開発」モードを選んだ状態'} loading="lazy" />}
+        <img class={isTouchUi ? 'guide-diagram guide-diagram-touch' : 'guide-diagram'} src={isTouchUi ? pointsTabTouch : pointsTab} alt={isTouchUi ? 'スマホの勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）' : '勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）'} loading="lazy" />
       </div>
     </>
   );

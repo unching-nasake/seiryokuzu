@@ -81,6 +81,7 @@
 
 .guide-board { display: block; width: 100%; margin: 12px auto; }
 .guide-diagram { display: block; width: 100%; max-width: 640px; height: auto; margin: 12px auto; border: 1px solid #29425b; border-radius: 10px; }
+.guide-diagram-touch { max-width: 320px; }
 .guide figure { margin: 10px 0; }
 .guide figcaption { font-size: 13px; line-height: 1.6; }
 .guide-demo { margin: 12px 0; }

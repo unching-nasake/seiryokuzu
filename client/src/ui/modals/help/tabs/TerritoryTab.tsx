@@ -15,7 +15,9 @@ import {
 } from '../../../../shared/protocol';
 import { formatHelpTickInterval } from '../helpExamples';
 import abandonButton from '../images/abandon-button.jpg';
+import abandonButtonTouch from '../images/abandon-button-touch.jpg';
 import abandonEditor from '../images/abandon-editor.jpg';
+import abandonEditorTouch from '../images/abandon-editor-touch.jpg';
 import { useCompactViewport } from '../../../useCompactViewport';
 
 export function TerritoryTab({ season }: { season: SeasonStatus }) {
@@ -197,8 +199,8 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
           <li>マップ上で放棄するマスを選びます。<strong>矩形選択</strong>{!isTouchUi && <>（<code>Alt+ドラッグ</code> で解除）</>}、<strong>マス選択</strong>、<strong>解除</strong>、<strong>移動</strong>{!isTouchUi && <>（<code>Space+ドラッグ</code> も可）</>}を使い分けます。</li>
           <li><strong>「見積もりを確認...」</strong>を押し、放棄対象マス数（中核・完全包囲中は除外）・維持費の変化・孤立警告を確認してから<strong>「放棄を実行する」</strong>を押します。</li>
         </ol>
-        <img class="guide-diagram" src={abandonButton} alt="勢力管理モーダル右上の「占領地を放棄」ボタン" loading="lazy" />
-        <img class="guide-diagram" src={abandonEditor} alt="マップ下部に表示される占領地放棄の範囲選択ツールバー" loading="lazy" />
+        <img class={isTouchUi ? 'guide-diagram guide-diagram-touch' : 'guide-diagram'} src={isTouchUi ? abandonButtonTouch : abandonButton} alt={isTouchUi ? 'スマホの勢力管理モーダル右上の「占領地を放棄」ボタン' : '勢力管理モーダル右上の「占領地を放棄」ボタン'} loading="lazy" />
+        <img class={isTouchUi ? 'guide-diagram guide-diagram-touch' : 'guide-diagram'} src={isTouchUi ? abandonEditorTouch : abandonEditor} alt={isTouchUi ? 'スマホのマップ下部に表示される占領地放棄の範囲選択ツールバー' : 'マップ下部に表示される占領地放棄の範囲選択ツールバー'} loading="lazy" />
         <p class="help-note">放棄したマスに旧中核履歴が残っている場合は、元の有効期限まで維持されます。</p>
       </div>
       <div class="help-section">
