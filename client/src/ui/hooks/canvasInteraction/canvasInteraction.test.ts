@@ -879,7 +879,13 @@ describe('executeSingleCellAction', () => {
       {},
       { actionMode: 2, user: makeUser({ faction_id: 2, ap: 500 }) }
     );
+    valid.deps.developmentGenRef = { current: 4 };
     executeSingleCellAction(valid.deps, 2, 2, {
+      ...staleInfo, x: 2, y: 2, isCore: true, canExecute: true, developmentGeneration: 2,
+    });
+    expect(valid.postMessage).not.toHaveBeenCalled();
+    executeSingleCellAction(valid.deps, 2, 2, {
+      developmentGeneration: 4,
       x: 2,
       y: 2,
       terrain: 1,

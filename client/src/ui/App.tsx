@@ -349,6 +349,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const requestOverlayRedrawRef = useRef<() => void>(() => {});
   const onGlContextLostRef = useRef<() => void>(() => {});
   const boardSyncedRef = useRef<boolean>(false);
+  const developmentGenRef = useRef(0);
   const boardSyncConnSeqRef = useRef<number | null>(null);
   const autoPaintEditActiveRef = useRef<boolean>(false);
   const resetAutoPaintEditSessionRef = useRef<() => void>(() => {});
@@ -1282,6 +1283,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     wsSubscribedKeyRef,
     lastRefreshStartedSubscribedKeyRef,
     boardSyncedRef,
+    developmentGenRef,
     boardSyncConnSeqRef,
     bufferGenRef,
     labelGenRef,
@@ -1580,6 +1582,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     modalOpen: modal !== null,
     modalRef,
     boardSyncedRef,
+    developmentGenRef,
     boardSyncConnSeqRef,
     stateRef,
     user,

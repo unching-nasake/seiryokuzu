@@ -794,7 +794,7 @@ inspectContexts.delete(logicWorker);
 if (params.factionLabelsRef) params.factionLabelsRef.current = [];
 params.noteFactionBoard?.(msg.boardGeneration ?? null);
 if (curBuf.devCells) {
-  logicWorker.postMessage({ type: 'devReady', ready: false });
+  logicWorker.postMessage({ type: 'devReady', generation: params.developmentGenRef ? ++params.developmentGenRef.current : 0, ready: false });
   beginMapDevelopment(curBuf.devCells, {
     snapshotGen: msg.snapshotGen, bufferGen: params.bufferGenRef.current,
     wsGen: params.wsGenRef.current, wsConnSeq: msg.wsConnSeq,
@@ -1751,7 +1751,7 @@ export function createNetWorkerMessageHandler(
       case 'devSnapshotOverflow':
         if (curBuf?.devCells) noteMapDevelopment(curBuf.devCells, msg, false);
         state.batchReconciler.invalidateDev();
-        logicWorker.postMessage({ type: 'devReady', ready: false });
+        logicWorker.postMessage({ type: 'devReady', generation: params.developmentGenRef ? ++params.developmentGenRef.current : 0, ready: false });
         deps.scheduleActiveInspectRefresh();
         if (params.stateRef.current.actionMode === 2) params.scheduleMultiSelectPlanRef.current();
         break;
@@ -1792,7 +1792,7 @@ export function createNetWorkerMessageHandler(
         if (curBuf.devCells) {
           noteMapDevelopment(curBuf.devCells, msg, isAuthoritativeDev && !devReconcileDeferred);
         }
-        logicWorker.postMessage({ type: 'devReady', ready: isAuthoritativeDev && !devReconcileDeferred });
+        logicWorker.postMessage({ type: 'devReady', generation: params.developmentGenRef ? ++params.developmentGenRef.current : 0, ready: isAuthoritativeDev && !devReconcileDeferred });
         let devAccepted = false;
         if (isAuthoritativeDev && !devReconcileDeferred) {
           devAccepted = state.batchReconciler.noteDevSnapshot(
@@ -1827,7 +1827,7 @@ export function createNetWorkerMessageHandler(
           msg.wsConnSeq, msg.snapshotVersion
         );
         if (devAccepted) {
-          logicWorker.postMessage({ type: 'devReady', ready: true });
+          logicWorker.postMessage({ type: 'devReady', generation: params.developmentGenRef ? ++params.developmentGenRef.current : 0, ready: true });
           deps.scheduleActiveInspectRefresh();
           state.batchReconciler.reconcile(curBuf, true);
           params.scheduleMultiSelectPlanRef.current();

@@ -150,6 +150,7 @@ export interface UseGameWorkersParams {
   wsSubscribedKeyRef?: RefBox<string | null>;
   lastRefreshStartedSubscribedKeyRef?: RefBox<string | null>;
   boardSyncedRef?: RefBox<boolean>;
+  developmentGenRef?: RefBox<number>;
   boardSyncConnSeqRef?: RefBox<number | null>;
   bufferGenRef: RefBox<number>;
   labelGenRef: RefBox<number>;

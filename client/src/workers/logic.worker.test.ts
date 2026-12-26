@@ -95,13 +95,18 @@ describe('logic.worker inspectCell', () => {
     const send = (data: object) => mockSelf.onmessage!({ data } as MessageEvent);
     send({ type: 'devSnapshot', boardWidth: 2, boardHeight: 2, devBytes: new Uint8Array([2,0,0,0]).buffer });
     expect(inspect({}).development).toBeUndefined();
-    send({ type: 'devReady', ready: true });
+    expect(inspect({ mode: 2 }).canExecute).toBe(false);
+    send({ type: 'devReady', ready: true, generation: 2 });
+    expect(inspect({ mode: 2 })).toMatchObject({ canExecute: true, developmentGeneration: 2 });
     expect(inspect({})).toMatchObject({ development: 2, nextDevApCost: 100 });
     send({ type: 'patchDevFallback', boardWidth: 2, boardHeight: 2, count: 1,
       patchBytes: new Uint8Array([0,0,0,0,3]).buffer });
     expect(inspect({})).toMatchObject({ development: 3, nextDevApCost: 150 });
     send({ type: 'devReady', ready: false });
     expect(inspect({}).nextDevApCost).toBeUndefined();
+    expect(inspect({ mode: 2 }).canExecute).toBe(false);
+    send({ type: 'devReady', ready: true, generation: 4 });
+    expect(inspect({ mode: 2 })).toMatchObject({ canExecute: true, developmentGeneration: 4 });
   });
 
   afterEach(() => {
