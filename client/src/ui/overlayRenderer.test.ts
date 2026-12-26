@@ -1,3 +1,8 @@
+import { useMemo } from 'preact/hooks';
+import { handleLifecycleNotificationServerEvent } from './hooks/serverEvent/lifecycleEvents';
+import { api, ApiError } from '../shared/api';
+import { useMetadataSync } from './hooks/useMetadataSync';
+import { createLogicWorkerMessageHandler } from './hooks/gameWorkers/logicWorkerHandler';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
@@ -181,15 +186,22 @@ function createAllianceRenderer(boardSize: number): BoardGLRenderer {
 }
 
 describe('renderOverlayFrame', () => {
-  it.each([0, 1] as const)('静止中のモード%dで表示同期から描画まで外交色と所属を更新する', mode => {
+  function setupOverlay(mode: 0 | 1) {
     const doc = new FakeDocument();
     const root = doc.body as unknown as Element;
     vi.stubGlobal('document', doc);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
     vi.stubGlobal('ResizeObserver', undefined);
-    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
     vi.stubGlobal('cancelAnimationFrame', () => {});
     const renderer = createAllianceRenderer(100);
+    const dispose = () => {
+      act(() => render(null, root));
+      renderer.dispose();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    };
     try {
       const requested = vi.spyOn(renderer, 'requestRender');
       renderer.camera = { cx: 50, cy: 50, zoom: 8 };
@@ -238,6 +250,102 @@ describe('renderOverlayFrame', () => {
         requestOverlayRedraw: vi.fn(), effectiveOverlayMode: mode, myWarSet: new Set<number>(),
         myTruceSet: new Set<number>(),
       };
+      return { renderer, bridge, base, factions, user, ref, requested, root, colors, frames, dispose, ctx };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  }
+
+  it.each(['名称先着', '座標先着', '通知欠落'])('静止画面で後着側が予約したRAFに初回名を描く（%s）', async order => {
+    const namesFirst = order === '名称先着';
+    vi.useFakeTimers();
+    const { bridge, base, ref, root, frames, requested, dispose, ctx } = setupOverlay(0);
+    const anchors = bridge.factionLabelsRef.current;
+    bridge.factionLabelsRef.current = [];
+    bridge.stateRef.current.user = null;
+    const stateRef = ref({ user: null, factions: [], season: { season_id: 2, map_generation: 3 } });
+    const params = {
+      stateRef, resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {},
+      userInitializedRef: ref(true), unmountedRef: ref(false), apVersionRef: ref(0),
+      autoPaintVersionRef: ref(0), notifSeqRef: ref(0),
+    } as unknown as Parameters<typeof useMetadataSync>[0];
+    let sync!: ReturnType<typeof useMetadataSync>;
+    let release!: (value: Awaited<ReturnType<typeof api.listFactionDisplay>>) => void;
+    vi.spyOn(api, 'listFactionDisplay').mockImplementation(() => new Promise(r => { release = r; }));
+    vi.spyOn(api, 'getSeasonStatus').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(api, 'getDiplomacy').mockImplementation(() => new Promise(() => {}));
+    const economy = vi.spyOn(api, 'listFactions');
+    if (order !== '座標先着') economy.mockRejectedValue(new ApiError(503, 'busy'));
+    else economy.mockImplementation(() => new Promise(() => {}));
+    function Host() {
+      sync = useMetadataSync(params);
+      const rows = sync.displayFactions ?? stateRef.current.factions;
+      const names = useMemo(() => new Map(rows.map(f => [f.id, f.name])), [rows]);
+      bridge.factionMapRef.current = new Map(rows.map(f => [f.id, f]));
+      useRendererDisplaySync({ ...base, user: null, timelapseMode: false, factions: stateRef.current.factions,
+        effectiveFactionsForRender: rows, effectiveFactionNamesForRender: names });
+      return null;
+    }
+    const handle = createLogicWorkerMessageHandler({
+      ...base, ...bridge, labelGenRef: ref(2), inFlightTimelapseLabelsRef: ref(new Map()),
+      resolveTimelapseLabelWaiter: vi.fn(), pendingFocusFactionRef: ref(null),
+    } as unknown as Parameters<typeof createLogicWorkerMessageHandler>[0]);
+    const labels = (labelGen = 2) => handle(new MessageEvent('message', {
+      data: { type: 'factionLabels', labels: anchors, labelGen },
+    }));
+    const names = () => act(async () => {
+      release({ generation: '2:3', rows: [{ id: 1, name: '初回名', color_id: 2 }] });
+      await Promise.resolve();
+    });
+    const frame = () => {
+      expect(frames).toHaveLength(1);
+      frames.shift()!(performance.now());
+      expect(frames).toHaveLength(0);
+    };
+    try {
+      act(() => render(h(Host, {}), root));
+      await act(async () => {
+        sync.noteFactionBoard('2:3');
+        void sync.refreshMetadata();
+        await Promise.resolve();
+      });
+      expect(economy).toHaveBeenCalledOnce();
+      frame();
+      labels(1);
+      expect(frames).toHaveLength(0);
+      if (namesFirst) await names();
+      else labels();
+      frame();
+      expect(ctx.fillText).not.toHaveBeenCalled();
+      if (order === '通知欠落') {
+        handleLifecycleNotificationServerEvent({ type: 'metadata_resync_required' }, {
+          ...sync, onlineCountFromWsRef: ref(false), scheduleJitteredMetadataRefresh: vi.fn(),
+          setFactionRefreshSeq: vi.fn(), scheduleNotifReconnectFetch: vi.fn(),
+        } as never);
+        await act(async () => {
+          release({ generation: '2:3', rows: [{ id: 1, name: '欠落前', color_id: 7 }] });
+          await vi.advanceTimersByTimeAsync(100);
+        });
+        expect(frames).toHaveLength(0);
+        expect(api.listFactionDisplay).toHaveBeenCalledTimes(2);
+      }
+      requested.mockClear();
+      if (namesFirst) labels();
+      else await names();
+      expect(requested).toHaveBeenCalled();
+      frame();
+      expect(ctx.fillText).toHaveBeenCalledWith('初回名', expect.any(Number), expect.any(Number));
+    } finally {
+      sync?.cleanupMetadataRetryTimer();
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it.each([0, 1] as const)('静止中のモード%dで表示同期から描画まで外交色と所属を更新する', mode => {
+    const { renderer, bridge, base, factions, user, requested, root, colors, dispose } = setupOverlay(mode);
+    try {
       function Host(props: Partial<UseRendererDisplaySyncParams>) {
         useRendererDisplaySync({ ...base, user: bridge.stateRef.current.user,
           timelapseMode: bridge.timelapseModeRef.current, ...props });
@@ -258,6 +366,17 @@ describe('renderOverlayFrame', () => {
       const neutral = { A: white, B: white, C: white };
       const live = { '⚑ A': gold, B: white, C: white };
       const war = { myWarSet: new Set([3]) };
+      // 詳細一覧が未着でも、表示用の3項目だけで描画し同じ座標の改名を反映する。
+      const display = factions.map(({ id, name, color_id }) => ({ id, name, color_id }));
+      const drawDisplay = (rows: typeof display) => {
+        bridge.factionMapRef.current = new Map(rows.map(f => [f.id, f]));
+        return sync({ factions: [], effectiveFactionsForRender: rows,
+          effectiveFactionNamesForRender: new Map(rows.map(f => [f.id, f.name])) });
+      };
+      expect(drawDisplay(display)).toEqual(live);
+      expect(drawDisplay(display.map(f => f.id === 2 ? { ...f, name: '新名' } : f)))
+        .toEqual({ '⚑ A': gold, 新名: white, C: white });
+      bridge.factionMapRef.current = new Map(factions.map(f => [f.id, f]));
       expect(sync()).toEqual(live);
       expect(draw()).toEqual({});
       expect(sync(war)).toEqual({ ...live, C: red });
@@ -277,9 +396,7 @@ describe('renderOverlayFrame', () => {
       expect(draw()).toEqual(neutral);
       expect(sync()).toEqual(neutral);
     } finally {
-      act(() => render(null, root));
-      renderer.dispose();
-      vi.unstubAllGlobals();
+      dispose();
     }
   });
 

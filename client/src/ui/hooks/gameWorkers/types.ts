@@ -14,6 +14,7 @@ import {
   CessionSpan,
   DiplomacyState,
   FactionClusterAnchor,
+  FactionDisplay,
   FactionSummary,
   HoverInfo,
   NotificationItem,
@@ -320,8 +321,11 @@ export interface UseGameWorkersParams {
   userGenRef: RefBox<number>;
   appliedUserGenRef: RefBox<number>;
   joinCheckGenRef: RefBox<number>;
+  changeFactionDisplay?: import('../factionDisplay').DisplayChange;
   listFactionsGenRef: RefBox<number>;
-  noteFactionBoard?: (generation: string | null) => void;
+  displayFactions: FactionDisplay[] | null;
+  displayMap: ReadonlyMap<number, FactionDisplay>;
+  noteFactionBoard?: (generation: string | null | undefined) => void;
   pendingFactionsRef?: RefBox<{ gen: number } | null>;
   listFactionsFailedRef?: RefBox<boolean>;
   inFlightListFactionsCountRef?: RefBox<number>;

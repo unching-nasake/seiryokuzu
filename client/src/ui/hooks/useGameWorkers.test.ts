@@ -392,6 +392,8 @@ function createUseGameWorkersTestParams(overrides: Partial<UseGameWorkersParams>
     resetCessionStateRef: { current: noop },
     setCessionPreview: noop,
     setCessionConfirm: noop,
+    displayFactions: null,
+    displayMap: new Map(),
     factionMapRef: { current: new Map() },
     highlightedLogArea: null,
     highlightedLogAreaRef: { current: null },

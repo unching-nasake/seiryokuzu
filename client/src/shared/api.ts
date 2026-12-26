@@ -21,6 +21,7 @@ import {
   CostConfig,
   DiplomacyState,
   FactionDetail,
+  FactionDisplay,
   FactionSummary,
   GameRulesConfig,
   MAX_NOTIF_PER_CATEGORY,
@@ -326,6 +327,13 @@ export const api = {
     body: JSON.stringify({ push_endpoints: pushEndpoints }),
   }),
 
+  listFactionDisplay: async (signal?: AbortSignal) => {
+    let generation = '';
+    const rows = await request<FactionDisplay[]>('/api/factions/display',
+      { cache: 'no-store', signal }, headers => { generation = headers.get('x-board-generation') ?? ''; });
+    if (!generation) throw new Error('勢力表示一覧の盤面世代がありません');
+    return { generation, rows };
+  },
   listFactions: async (): Promise<FactionSummary[] & { boardGeneration?: string }> => {
     let boardGeneration: string | undefined;
     const rows = await request<FactionSummary[]>('/api/factions', {}, headers => {

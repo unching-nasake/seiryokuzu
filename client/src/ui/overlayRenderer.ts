@@ -38,7 +38,7 @@ import {
   CELL_BYTES,
   CessionSpan,
   FactionClusterAnchor,
-  FactionSummary,
+  FactionDisplay,
   normalizeAutoPaintTargets,
   OverlayMode,
   PALETTE_HEX,
@@ -312,7 +312,7 @@ export interface OverlayRenderParams {
   hasPendingBoardUpload?: boolean;
   showFactionNames: boolean;
   factionLabels: readonly FactionClusterAnchor[];
-  factionMap: ReadonlyMap<number, FactionSummary>;
+  factionMap: ReadonlyMap<number, FactionDisplay>;
   allianceLabels: ReadonlyMap<number, string> | undefined;
   getFactionRelation?: (id: number) => number;
   relationViewerFactionId?: number;

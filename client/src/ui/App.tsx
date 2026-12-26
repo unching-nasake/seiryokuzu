@@ -1031,6 +1031,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     joinCheckGenRef,
     listFactionsGenRef,
     noteFactionBoard,
+    displayFactions,
+    changeFactionDisplay,
     pendingFactionsRef,
     listFactionsFailedRef,
     inFlightListFactionsCountRef,
@@ -1203,6 +1205,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     if (list.length) rendererRef.current?.requestRender();
   }, [season.phase, season.season_id, diplomacy, diplomacyLoaded, timelapseMode]);
 
+  const displayMap = useMemo(() => displayFactions
+    ? new Map(displayFactions.map(f => [f.id, f]))
+    : factionMap, [displayFactions, factionMap]);
+
   const {
     effectiveOverlayMode,
     setOverlayMode,
@@ -1223,6 +1229,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     clearLabelFailRetry,
     requestOverlayRedraw,
   } = useGameWorkers({
+    displayMap,
     canvasRef,
     labelCanvasRef,
     labelCtxRef,
@@ -1421,6 +1428,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     joinCheckGenRef,
     listFactionsGenRef,
     noteFactionBoard,
+    displayFactions,
+    changeFactionDisplay,
     pendingFactionsRef,
     listFactionsFailedRef,
     inFlightListFactionsCountRef,
@@ -1994,7 +2003,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setSavingMap(true);
     setMapSaveError('');
     try {
-      await saveLiveMapImage(renderer, factionLabelsRef.current, factionMap,
+      await saveLiveMapImage(renderer, factionLabelsRef.current, displayMap,
         diplomacy.protectorates ?? [], showFactionNames,
         () => !unmountedRef.current && !timelapseModeRef.current && boardSyncedRef.current &&
           rendererRef.current === renderer && bufferGenRef.current === bufferGen &&

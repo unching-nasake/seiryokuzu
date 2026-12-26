@@ -1,3 +1,4 @@
+import { createFactionDisplaySync } from './factionDisplay';
 import { Dispatch, StateUpdater, useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { compareDiplomacyClock, extractDiplomacyClock } from '../../shared/diplomacy';
 import { api, ApiError } from '../../shared/api';
@@ -6,6 +7,7 @@ import { isWebPushSupported, notificationHistoryKey } from '../../shared/notific
 import {
   AP_UNCHANGED,
   DiplomacyState,
+  FactionDisplay,
   FactionSummary,
   SeasonPhase,
   SeasonStatus,
@@ -360,8 +362,19 @@ export function useMetadataSync({
   const userGenRef = useRef(0);
   const appliedUserGenRef = useRef(0);
   const joinCheckGenRef = useRef(0);
+  const [displayFactions, setDisplayFactions] = useState<FactionDisplay[] | null>(null);
+  const displayRef = useRef<ReturnType<typeof createFactionDisplaySync> | null>(null);
+  const display = (displayRef.current ??= createFactionDisplaySync(setDisplayFactions));
   const listFactionsGenRef = useRef(0);
   const listFactionsFailedRef = useRef(false);
+  // undefined は初回取得開始前。再試行回数とは独立に盤面ごとの確定を記録する。
+  const detailsAppliedRef = useRef<boolean | undefined>(undefined);
+  const factionRetryCountRef = useRef(0);
+  const factionRetryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const clearFactionRetry = useCallback(() => {
+    clearTimeout(factionRetryTimerRef.current);
+    factionRetryTimerRef.current = undefined;
+  }, []);
   const inFlightListFactionsCountRef = useRef(0);
   const diplomacyGenRef = useRef(0);
   const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
@@ -378,6 +391,7 @@ export function useMetadataSync({
   const jitteredTickRefreshTimerRef = useRef<number | null>(null);
 
   const cancelPendingMetadataRefresh = useCallback(() => {
+    clearFactionRetry();
     refreshGenRef.current += 1;
     seasonStatusGenRef.current += 1;
     userGenRef.current += 1;
@@ -410,7 +424,7 @@ export function useMetadataSync({
     }
     pendingRefreshRef.current?.resolve();
     pendingRefreshRef.current = null;
-  }, []);
+  }, [clearFactionRetry]);
 
   const clearUserInitRetry = useCallback(() => {
     if (userInitRetryTimerRef.current !== null) {
@@ -1145,14 +1159,37 @@ export function useMetadataSync({
       return;
     }
     pendingFactionsRef.current = null;
+    detailsAppliedRef.current = true;
     listFactionsFailedRef.current = false;
+    factionRetryCountRef.current = 0;
+    clearFactionRetry();
+    display.acceptDetails(rows);
     setFactions(rows);
-  }, [setFactions, stateRef]);
+  }, [clearFactionRetry, display, setFactions, stateRef]);
 
-  const noteFactionBoard = useCallback((generation: string | null) => {
+  const noteFactionBoard = useCallback((generation: string | null | undefined) => {
+    if (generation === undefined || (boardGenerationRef.current !== undefined &&
+        generation !== boardGenerationRef.current)) {
+      detailsAppliedRef.current = false;
+      factionRetryCountRef.current = 0;
+    }
+    display.acceptBoard(generation);
     boardGenerationRef.current = generation;
     applyPendingFactions();
-  }, [applyPendingFactions]);
+  }, [applyPendingFactions, display]);
+
+  // シーズン取得が成功しても詳細一覧だけが失敗することがある。WS 由来の予約と集約する。
+  const retryFactionDetails = useCallback(() => {
+    listFactionsFailedRef.current = true;
+    if (detailsAppliedRef.current !== false || unmountedRef.current || listFactionsTimerRef.current !== null ||
+        factionRetryTimerRef.current !== undefined || factionRetryCountRef.current >= 4) return;
+    const delay = 750 * 2 ** factionRetryCountRef.current++;
+    factionRetryTimerRef.current = setTimeout(() => {
+      factionRetryTimerRef.current = undefined;
+      // 新しい要求は開始時にこの予約を解除する。失効済み要求の完了は待たない。
+      if (detailsAppliedRef.current === false && !unmountedRef.current) refreshFactionsNowLocalRef.current();
+    }, delay);
+  }, [unmountedRef]);
 
   const executeRefreshMetadata = useCallback(
     async (forceMe = false) => {
@@ -1161,6 +1198,8 @@ export function useMetadataSync({
       const seasonAtStart = stateRef.current.season;
       const shouldFetchMe = forceMe || !userInitializedRef.current || stateRef.current.user !== null;
       const uGen = shouldFetchMe ? ++userGenRef.current : userGenRef.current;
+      clearFactionRetry();
+      detailsAppliedRef.current ??= false;
       const fGen = ++listFactionsGenRef.current;
       const dGen = ++diplomacyGenRef.current;
       const seqAtStart = notifSeqRef.current;
@@ -1190,6 +1229,7 @@ export function useMetadataSync({
       };
       try {
       const onlineGen = onlineCountWsGenRef?.current;
+      display.refreshForMetadata();
       const seasonRequest = api.getSeasonStatus();
       const remaining = Promise.allSettled([
         api.listFactions().then((list) => {
@@ -1199,7 +1239,7 @@ export function useMetadataSync({
           }
         }, error => {
           if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
-            listFactionsFailedRef.current = true;
+            retryFactionDetails();
           }
           throw error;
         }).finally(releaseListFactionsTracking),
@@ -1352,6 +1392,9 @@ export function useMetadataSync({
       seasonInitializedRef,
       setDiplomacy,
       applyPendingFactions,
+      clearFactionRetry,
+      display,
+      retryFactionDetails,
       setOnlineUserCount,
       setSeason,
       setUser,
@@ -1467,6 +1510,7 @@ export function useMetadataSync({
   }, [refreshMetadata]);
 
   const refreshFactionsNow = useCallback(() => {
+    clearFactionRetry();
     if (listFactionsTimerRef.current !== null) {
       window.clearTimeout(listFactionsTimerRef.current);
       listFactionsTimerRef.current = null;
@@ -1482,16 +1526,18 @@ export function useMetadataSync({
         }
       })
       .catch(() => {
-        if (gen === listFactionsGenRef.current) listFactionsFailedRef.current = true;
+        if (gen !== listFactionsGenRef.current) return;
+        retryFactionDetails();
       })
       .finally(() => {
         inFlightListFactionsCountRef.current = Math.max(0, inFlightListFactionsCountRef.current - 1);
       });
-  }, [applyPendingFactions]);
+  }, [applyPendingFactions, clearFactionRetry, retryFactionDetails]);
   refreshFactionsNowLocalRef.current = refreshFactionsNow;
 
   const scheduleListFactions = useCallback(
     (fast = false) => {
+      clearFactionRetry();
       if (fast) {
         if (listFactionsTimerRef.current !== null) {
           window.clearTimeout(listFactionsTimerRef.current);
@@ -1510,7 +1556,7 @@ export function useMetadataSync({
         refreshFactionsNow();
       }, delay);
     },
-    [refreshFactionsNow]
+    [clearFactionRetry, refreshFactionsNow]
   );
 
   // 短時間に連続したイベント（権限変更＋faction_updated 等）による /api/auth/me の二重発行を抑止する
@@ -1587,11 +1633,13 @@ export function useMetadataSync({
   }, [shouldPollDiplomacy, refreshDiplomacyNow]);
 
   const cleanupMetadataRetryTimer = useCallback(() => {
+    display.cancel();
+    clearFactionRetry();
     if (metadataRetryTimerRef.current !== null) {
       window.clearTimeout(metadataRetryTimerRef.current);
       metadataRetryTimerRef.current = null;
     }
-  }, []);
+  }, [clearFactionRetry, display]);
 
   return {
     confirmedSettings,
@@ -1631,6 +1679,8 @@ export function useMetadataSync({
     joinCheckGenRef,
     listFactionsGenRef,
     noteFactionBoard,
+    displayFactions,
+    changeFactionDisplay: display.change,
     pendingFactionsRef,
     listFactionsFailedRef,
     inFlightListFactionsCountRef,

@@ -737,6 +737,39 @@ fn board_list_response(bytes: Bytes, season: i64, map: u64) -> Response {
     with_board_generation(response, season, map)
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct FactionDisplay {
+    id: i64,
+    name: String,
+    color_id: i64,
+}
+
+/// ラベル用の単一 SELECT。盤面切替だけを排他し、通常の塗りや決算を待たない。
+pub async fn list_faction_display(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let season = state.current_season_id();
+    let map = state.map_generation.load(Ordering::Acquire);
+    let rows = sqlx::query_as::<_, FactionDisplay>(
+        "SELECT id, name, color_id FROM factions WHERE season_id = ? ORDER BY id",
+    )
+    .bind(season)
+    .fetch_all(&state.pool)
+    .await;
+    drop(_lifecycle);
+    match rows {
+        Ok(rows) => with_board_generation(Json(rows).into_response(), season, map),
+        Err(e) => api_internal_err("勢力表示一覧取得失敗", e),
+    }
+}
+
 pub async fn list_factions(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,

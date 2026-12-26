@@ -169,7 +169,6 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     abandonSelectedSpansRef,
     abandonRectDragRef,
     resetCessionStateRef,
-    factionMapRef,
     highlightedLogArea,
     highlightedLogAreaRef,
     factionSpawnPickActiveRef,
@@ -594,8 +593,11 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   timelapseAllianceHistoryRef.current = timelapseAllianceHistory;
   const timelapseDiplomacySnapshotsRef = useRef(timelapseDiplomacySnapshots);
   timelapseDiplomacySnapshotsRef.current = timelapseDiplomacySnapshots;
-  const liveFactionsRef = useRef(factions);
-  liveFactionsRef.current = factions;
+  const liveFactions = params.displayFactions ?? factions;
+  const liveFactionsRef = useRef(liveFactions);
+  liveFactionsRef.current = liveFactions;
+  const liveMapRef = useRef(params.displayMap);
+  liveMapRef.current = params.displayMap;
 
   const effectiveFactionsForRender = useMemo(
     () =>
@@ -604,8 +606,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
             timelapseFactions,
             timelapseDisplayedFrameId ?? lastTimelapseFrameIdRef.current
           )
-        : factions,
-    [timelapseMode, timelapseFactions, timelapseDisplayedFrameId, factions, lastTimelapseFrameIdRef]
+        : liveFactions,
+    [timelapseMode, timelapseFactions, timelapseDisplayedFrameId, liveFactions, lastTimelapseFrameIdRef]
   );
 
   const effectiveAlliancesForRender = useMemo(
@@ -650,8 +652,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         timelapseDisplayedFrameId ?? lastTimelapseFrameIdRef.current
       );
     }
-    return buildFactionNamesMap(factions);
-  }, [timelapseMode, timelapseFactions, timelapseDisplayedFrameId, lastTimelapseFrameIdRef, factions]);
+    return buildFactionNamesMap(liveFactions);
+  }, [timelapseMode, timelapseFactions, timelapseDisplayedFrameId, lastTimelapseFrameIdRef, liveFactions]);
   const timelapseFrameFactionsRef = useRef<ReadonlyArray<{ id: number; color_id: number }>>([]);
   timelapseFrameFactionsRef.current = timelapseMode ? effectiveFactionsForRender : [];
 
@@ -854,7 +856,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       reducedMotionRef,
       showFactionNamesRef,
       factionLabelsRef,
-      factionMapRef,
+      factionMapRef: liveMapRef,
       timelapseFactionMapRef,
       timelapseFrameFactionsRef,
       showTimelapseWarLinesRef,

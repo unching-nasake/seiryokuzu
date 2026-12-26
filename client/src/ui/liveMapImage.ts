@@ -2,7 +2,7 @@ import type { MapDevelopment } from '../renderer/mapDevelopment';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { downloadBlob } from '../shared/logExport';
-import type { FactionClusterAnchor, FactionSummary, ProtectorateRelation } from '../shared/protocol';
+import type { FactionClusterAnchor, FactionDisplay, ProtectorateRelation } from '../shared/protocol';
 import { renderProtectorateLines2d } from '../shared/timelapseWarLines';
 
 // 全量受信（同寸法の世代交代を含む）と領有差分で boardLabelVersion が単調増加する。
@@ -16,7 +16,7 @@ export function mapAnchorsReady(
 export async function saveLiveMapImage(
   renderer: BoardGLRenderer,
   anchors: readonly FactionClusterAnchor[],
-  factions: ReadonlyMap<number, FactionSummary>,
+  factions: ReadonlyMap<number, FactionDisplay>,
   protectorates: readonly ProtectorateRelation[],
   showFactionNames: boolean,
   isCurrent: () => boolean,
