@@ -1,6 +1,39 @@
 use super::*;
 
 #[tokio::test]
+async fn list_factions_retries_unavailable_clock_without_caching_zero() {
+    let state = Arc::new(AppState::new(
+        test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(50, 50, &[1; 2500]), MapGenParams::default_with_seed(1), 1,
+    ));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    let read = || list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new());
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at,protection_remaining_ticks)
+        VALUES (1,1,'A',1,1,'now',20)").execute(&state.pool).await.unwrap();
+    for (clock, left) in [(0,20), (100,20), (101,19)] {
+        state.invalidate_factions_only_cache();
+        if clock == 101 {
+            sqlx::query("ALTER TABLE membership_clock RENAME TO unavailable").execute(&state.pool).await.unwrap();
+            assert_eq!(read().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(state.factions_cache.read().is_none());
+            sqlx::query("ALTER TABLE unavailable RENAME TO membership_clock").execute(&state.pool).await.unwrap();
+            sqlx::query("DELETE FROM membership_clock").execute(&state.pool).await.unwrap();
+            assert_eq!(read().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(state.factions_cache.read().is_none());
+        }
+        sqlx::query("INSERT OR REPLACE INTO membership_clock(id,ticks) VALUES(1,?)")
+            .bind(clock).execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE factions SET protection_remaining_ticks=?").bind(left).execute(&state.pool).await.unwrap();
+        let response = read().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let rows: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rows[0]["clock_ticks"], clock);
+        assert_eq!(rows[0]["protection_remaining_ticks"], left);
+    }
+}
+
+#[tokio::test]
 async fn alliance_rankings_read_one_snapshot_without_economy_scans() {
     let state = Arc::new(AppState::new(
         test_config(), init_memory_db().await.unwrap(),

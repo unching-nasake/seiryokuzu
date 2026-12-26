@@ -126,7 +126,7 @@ describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => 
       faction_create_cooldown_ticks: 1,
       season_id: 1,
       map_generation: 2,
-      clock_ticks: 10,
+      clock_ticks: 100,
     };
     let factions: Array<Record<string, unknown>> = [
       {
@@ -139,17 +139,17 @@ describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => 
         territory_count: 5,
         core_count: 1,
         member_count: 1,
-        protection_remaining_ticks: 1,
+        protection_remaining_ticks: 20,
         season_id: 1,
         map_generation: 2,
-        clock_ticks: 10,
+        clock_ticks: 100,
       },
     ];
     const stateRef = {
       current: {
         user,
         factions,
-        diplomacy: { wars: [], ceasefire_proposals: [], truces: [], season_id: 1, map_generation: 2, clock_ticks: 10 },
+        diplomacy: { wars: [], ceasefire_proposals: [], truces: [], season_id: 1, map_generation: 2, clock_ticks: 100 },
         season: { season_id: 1, game_rules: { point_settlement_interval_ticks: 10 } },
       },
     };
@@ -177,7 +177,7 @@ describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => 
       refreshEncirclementTicks: vi.fn(),
     } as unknown as ServerEventDeps;
 
-    // 1) 残2 -> DBで1 -> GETが先着(clock_ticks=10) -> 同TickのWS(clock_ticks=10)後着: 1を維持し二重減算しない
+    // 1) 設立保護の残り20 -> GETが先着(clock_ticks=100) -> 同TickのWS(clock_ticks=100)後着: 残数を維持し二重減算しない
     handleSeasonRulesServerEvent(
       {
         type: 'hourly_tick',
@@ -185,11 +185,11 @@ describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => 
         promoted_cores: 0,
         season_id: 1,
         map_generation: 2,
-        clock_ticks: 10,
+        clock_ticks: 100,
       },
       deps
     );
-    expect(factions[0].protection_remaining_ticks).toBe(1);
+    expect(factions[0].protection_remaining_ticks).toBe(20);
     expect(user.faction_create_cooldown_ticks).toBe(1);
     expect(listFactionsGenRef.current).toBe(5);
 
@@ -201,14 +201,14 @@ describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => 
         promoted_cores: 0,
         season_id: 1,
         map_generation: 3,
-        clock_ticks: 11,
+        clock_ticks: 101,
       },
       deps
     );
-    expect(factions[0].protection_remaining_ticks).toBe(1);
+    expect(factions[0].protection_remaining_ticks).toBe(20);
     expect(user.faction_create_cooldown_ticks).toBe(1);
 
-    // 3) 同一盤面世代の次のTick(clock_ticks=11)では正当に1減算して0になり、旧GET巻き戻し防止の世代が進む
+    // 3) 同一盤面世代の次のTick(clock_ticks=101)では正当に1減算し、旧GET巻き戻し防止の世代が進む
     handleSeasonRulesServerEvent(
       {
         type: 'hourly_tick',
@@ -216,11 +216,11 @@ describe('handleSeasonRulesServerEvent: hourly_tick clock deduplication', () => 
         promoted_cores: 0,
         season_id: 1,
         map_generation: 2,
-        clock_ticks: 11,
+        clock_ticks: 101,
       },
       deps
     );
-    expect(factions[0].protection_remaining_ticks).toBe(0);
+    expect(factions[0].protection_remaining_ticks).toBe(19);
     expect(user.faction_create_cooldown_ticks).toBe(0);
     expect(listFactionsGenRef.current).toBe(6);
   });

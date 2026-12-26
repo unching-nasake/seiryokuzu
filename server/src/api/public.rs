@@ -926,6 +926,11 @@ where
             );
         }
 
+        // 一覧の残Tickと減算基準の時計を同じスナップショットから読む。
+        let mut tx = match state.pool.begin().await {
+            Ok(tx) => tx,
+            Err(e) => return api_internal_err("勢力一覧の読取開始失敗", e),
+        };
         let rows = match sqlx::query(
             r#"
             SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
@@ -946,19 +951,29 @@ where
             "#,
         )
         .bind(season_id)
-        .fetch_all(&state.pool)
+        .fetch_all(&mut *tx)
         .await
         {
             Ok(r) => r,
             Err(e) => return api_internal_err("勢力一覧取得失敗", e),
         };
 
-        let clock_ticks: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id = 1")
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+        let clock_ticks: i64 = match sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id = 1")
+            .fetch_one(&mut *tx).await
+        {
+            Ok(ticks) => ticks,
+            Err(e) => {
+                tracing::warn!("勢力一覧の時計取得失敗: {e}");
+                return api_err(StatusCode::SERVICE_UNAVAILABLE, "時計を取得できません。勢力一覧を再取得してください");
+            }
+        };
+        let (wars, protectorates) = match load_economy_diplomacy_in_tx(&mut tx, season_id).await {
+            Ok(v) => v,
+            Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
+        };
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("勢力一覧の読取終了失敗", e);
+        }
 
         after_sql_read(attempt).await;
         if !version.unchanged(&state) {
@@ -966,14 +981,6 @@ where
             continue;
         }
 
-        let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
-            Ok(v) => v,
-            Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
-        };
-        if !version.unchanged(&state) {
-            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
-            continue;
-        }
         let rules_cfg = state.current_game_rules();
         let cost_cfg = state.current_cost_config();
         let read_state = Arc::clone(&state);
