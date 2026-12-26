@@ -2,7 +2,7 @@ import type { MapDevelopment } from '../renderer/mapDevelopment';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { downloadBlob } from '../shared/logExport';
-import type { FactionClusterAnchor, FactionSummary, ProtectorateRelation } from '../shared/protocol';
+import type { DiplomacyState, FactionClusterAnchor, FactionSummary, ProtectorateRelation } from '../shared/protocol';
 import { renderProtectorateLines2d } from '../shared/timelapseWarLines';
 
 // 全量受信（同寸法の世代交代を含む）と領有差分で boardLabelVersion が単調増加する。
@@ -11,6 +11,19 @@ export function mapAnchorsReady(
   boardLabelVersion: number, acceptedVersion: number | null,
 ): boolean {
   return (!showNames && !(mode === 6 && relationCount > 0)) || acceptedVersion === boardLabelVersion;
+}
+
+export function mapDiplomacyReady(
+  mode: number, diplomacy: DiplomacyState, board: string | null | undefined,
+  accepted: number, requested: number, factions: readonly FactionSummary[],
+  renderer: Pick<BoardGLRenderer, 'hasAppliedDiplomacy'>,
+): boolean {
+  if (mode !== 4 && mode !== 6) return true;
+  const relations = mode === 4 ? diplomacy.alliances : diplomacy.protectorates;
+  return accepted === requested && accepted >= 0 && Array.isArray(relations) &&
+    diplomacy.season_id != null && diplomacy.map_generation != null &&
+    board === `${diplomacy.season_id}:${diplomacy.map_generation}` &&
+    renderer.hasAppliedDiplomacy(mode, factions, relations);
 }
 
 export async function saveLiveMapImage(

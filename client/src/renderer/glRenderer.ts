@@ -1361,6 +1361,14 @@ export class BoardGLRenderer {
     this._lastCommittedSabSeq = null;
   }
 
+  private appliedDiplomacy?: { factions: object; alliances: object; protectorates: object };
+
+  public hasAppliedDiplomacy(mode: number, factions: object, relations: object): boolean {
+    const applied = this.appliedDiplomacy;
+    return !this.contextLost && !this.disposed && applied?.factions === factions &&
+      (mode === 4 ? applied.alliances : applied.protectorates) === relations;
+  }
+
   public updateFactionMetadata(
     factions: Pick<FactionSummary, 'id' | 'color_id'>[],
     myFactionId: number,
@@ -1371,6 +1379,8 @@ export class BoardGLRenderer {
     factionNamesById?: ReadonlyMap<number, string>
   ): void {
     if (this.disposed) return;
+    const applied = { factions, alliances, protectorates };
+    this.appliedDiplomacy = undefined;
     // タイムラプスではフレーム切替と表示同期の両方から同じ配色が届く。
     if (
       myFactionId === 0 &&
@@ -1381,7 +1391,10 @@ export class BoardGLRenderer {
     ) {
       const prev = this.plainFactionColors;
       if (prev && prev.size === factions.length &&
-          factions.every(f => prev.get(f.id) === f.color_id)) return;
+          factions.every(f => prev.get(f.id) === f.color_id)) {
+        this.appliedDiplomacy = applied;
+        return;
+      }
       this.plainFactionColors = new Map(factions.map(f => [f.id, f.color_id]));
     } else {
       this.plainFactionColors = null;
@@ -1479,7 +1492,10 @@ export class BoardGLRenderer {
       for (const id of previousIds) {
         if (words[id] !== uploaded[id]) changed.push(id);
       }
-      if (!changed.length) return;
+      if (!changed.length) {
+        this.appliedDiplomacy = applied;
+        return;
+      }
     }
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE1);
@@ -1505,6 +1521,7 @@ export class BoardGLRenderer {
         last.set(bytes, start * 4);
       }
     }
+    this.appliedDiplomacy = applied;
     this.requestRender();
   }
 
