@@ -568,6 +568,12 @@ async fn process_cell_action_exec(
         }
         paint::discount::preview_encirclement(state, uid, msg).await
     };
+    #[cfg(test)]
+    if let Ok(gate) = PREVIEW_GATE.try_with(std::sync::Arc::clone) {
+        assert!(preview.is_some());
+        gate.wait().await;
+        gate.wait().await;
+    }
     let mut action_guard = state.action_mutex.lock().await;
     // 競合時は一度だけロック外で再計算。再競合時は従来の確定判定に戻す。
     if preview.as_ref().is_some_and(|p| !p.is_current(state)) {
@@ -848,3 +854,8 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
         }
     }
 }
+
+#[cfg(test)]
+tokio::task_local! { pub(crate) static PREVIEW_GATE: std::sync::Arc<tokio::sync::Barrier>; }
+#[cfg(test)]
+tokio::task_local! { pub(crate) static PREVIEW_SCANS: std::cell::Cell<usize>; }

@@ -336,6 +336,31 @@ async fn batch_discount_fixture_with_pool(pool: sqlx::SqlitePool) -> Arc<AppStat
 }
 
 #[tokio::test]
+async fn discount_preview_survives_simple_reinforce() {
+    use crate::ws::action::{PREVIEW_GATE, PREVIEW_SCANS};
+    let state = batch_discount_fixture().await;
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let msg = ClientActionMsg { x: 10, y: 15, mode: ActionMode::Paint, color_id: 1,
+        confirm_war: None, expected_faction_id: None, condition: None };
+    let attack = PREVIEW_GATE.scope(gate.clone(), PREVIEW_SCANS.scope(std::cell::Cell::new(0), async {
+        let mut batch = None;
+        let (reply,_) = process_cell_action_batch_with_discount(
+            &state,"127.0.0.1",1,msg,false,1,&mut batch,None).await;
+        assert_eq!(reply[1],STATUS_OK);
+        assert_eq!(u16::from_le_bytes([reply[8],reply[9]]),1);
+        assert_eq!(PREVIEW_SCANS.with(std::cell::Cell::get),1);
+    }));
+    let reinforce = async {
+        gate.wait().await;
+        let reply = crate::ws::process_cell_action_for_user(
+            &state,"127.0.0.2",3,ClientActionMsg{x:5,y:5,..msg}).await;
+        assert_eq!(reply[1],STATUS_OK);
+        gate.wait().await;
+    };
+    tokio::join!(attack,reinforce);
+}
+
+#[tokio::test]
 async fn discount_preview_is_rechecked_after_enemy_border_changes() {
     for changed in [false, true] {
         let state = batch_discount_fixture().await;

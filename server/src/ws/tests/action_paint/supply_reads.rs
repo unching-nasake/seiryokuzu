@@ -140,7 +140,10 @@ async fn disabled_attack_support_keeps_joint_ports_until_diplomacy_changes() {
     .execute(&state.pool)
     .await
     .unwrap();
+    let before = state.snapshot_version.load(Ordering::Acquire);
     assert_eq!(reinforce().await[1], STATUS_OK);
+    assert_eq!(state.snapshot_version.load(Ordering::Acquire),before+1);
+    assert!(state.preview_unchanged(before, [1].into_iter()));
     sqlx::query("DELETE FROM diplomacy_wars WHERE faction_b=3")
         .execute(&state.pool)
         .await

@@ -654,6 +654,8 @@ async fn evaluate_realtime_encirclement_discount(
     let target_y = msg.y as usize;
     let capture_ticks = rules_cfg.encirclement_capture_ticks;
 
+    #[cfg(test)]
+    let _ = super::super::PREVIEW_SCANS.try_with(|n| n.set(n.get()+1));
     let (diag, built_entries) = tokio::task::spawn_blocking(move || {
         // 呼び出し側がキャンセルされても計算終了まで枠を保持する。
         let _permit = preview_permit;

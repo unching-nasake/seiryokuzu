@@ -1066,7 +1066,17 @@ pub(super) async fn commit_standard_action(
         } else {
             total_diff_len.div_ceil(4000).max(1) as u64
         };
-        let start_ver = ctx.state.bump_paint_version(chunk_count, ctx.prev_cell.faction_id, res.0.faction_id);
+        // 単純な層・色の変更は敵境界も港資格も変えない。通常の配信版だけ進める。
+        let simple = ctx.eval.kind == crate::board::ActionKind::Reinforce
+            && total_diff_len == 1 && !encirclement_removed && supply_tick_sync_plan.is_none()
+            && dev_update.is_none() && res.0.faction_id == ctx.prev_cell.faction_id
+            && res.0.terrain == ctx.prev_cell.terrain && res.0.flags == ctx.prev_cell.flags
+            && res.0.old_core_faction == ctx.prev_cell.old_core_faction;
+        let start_ver = if simple {
+            ctx.state.bump_recolor_version()
+        } else {
+            ctx.state.bump_paint_version(chunk_count, ctx.prev_cell.faction_id, res.0.faction_id)
+        };
         (res, start_ver, dev_ver, encirclement_removed)
     };
     let active_only_encirclement_topology_changed =
