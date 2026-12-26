@@ -2,6 +2,64 @@ use super::*;
 use crate::board::OLD_CORE_TTL_TICKS;
 use std::sync::Arc;
 
+#[tokio::test]
+async fn natural_capture_breaks_third_party_siege_before_recapture() {
+    use crate::db;
+    let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+    let (s, a, p, b) = (1, 2, 3, 4);
+    let wars = HashSet::from([(s,b), (a,b), (p,b)]);
+    let colors = HashMap::from([(s,1), (a,2), (p,3), (b,4)]);
+    let mut support = SeaSupplySupport::new();
+    support.insert((s,b), Arc::from([a,p]));
+    support.insert((a,b), Arc::from([s]));
+    support.insert((p,b), Arc::from([s]));
+    // 中央のAをBが囲み、その外周をPとSが囲む。遠方にも別のAの包囲を残す。
+    for cx in [10usize, 30] {
+        for y in 8usize..=12 {
+            for x in cx-2..=cx+2 {
+                let idx = board.idx(x,y);
+                let owner = match x.abs_diff(cx).max(y.abs_diff(10)) {
+                    0 => a,
+                    1 => b,
+                    _ if cx == 30 => continue,
+                    _ if x == 8 => s,
+                    _ => p,
+                };
+                board.cells[idx].faction_id = owner;
+                board.cells[idx].layers = 1;
+                board.cells[idx].set_core(owner == p || owner == s || (cx == 30 && owner == b));
+                if owner == a || (owner == b && cx == 10) {
+                    board.cell_encirclement.insert(idx, CellEncirclement {
+                        owner_faction_id: owner, ticks: if owner == a { 5 } else { 9 },
+                    });
+                }
+            }
+        }
+    }
+    let center = board.idx(10,10);
+    let remote = board.idx(30,10);
+    let pool = db::init_memory_db().await.unwrap();
+    let prev = (*board.cell_encirclement).clone();
+    let mut tx = db::begin_immediate(&pool).await.unwrap();
+    db::replace_encirclement_in_tx(&mut tx, 1, &prev).await.unwrap();
+    let tick = |board: &mut Board| run_board_tick_step1(board, 100, 10, 10, 10, 0, &wars, &colors, Some(&support));
+    let report = tick(&mut board);
+    assert_eq!(report.encircled_captures, 8);
+    assert_eq!(board.cells[center+1].faction_id, p);
+    assert!(!board.cell_encirclement.contains_key(&center));
+    assert_eq!(board.cell_encirclement[&remote].ticks, 6);
+    db::sync_encirclement_diff_in_tx(&mut tx, 1, &db::prepare_encirclement_diff(&prev, &board.cell_encirclement)).await.unwrap();
+    tx.commit().await.unwrap();
+    let rows: Vec<i64> = sqlx::query_scalar("SELECT cell_idx FROM cell_encirclement")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(rows, vec![remote as i64]);
+    for (idx, record) in prev {
+        if record.owner_faction_id == b { board.cells[idx].faction_id = b; }
+    }
+    tick(&mut board);
+    assert_eq!(board.cell_encirclement[&center].ticks, 1);
+}
+
 #[test]
 fn old_core_expiry_preserves_order_and_dirty_chunks_across_threads() {
     let run = |threads| {

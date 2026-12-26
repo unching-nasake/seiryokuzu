@@ -575,7 +575,7 @@ fn run_board_tick_internal(
         encirclement_changed = *board.cell_encirclement != next_encirclement;
         board.cell_encirclement = next_encirclement.into();
         if !supply_diffs.is_empty() {
-            // 同時判定をすべて反映してから、港の変化が届く勢力の経過だけを再照合する。
+            // 同時判定をすべて反映してから、港または陸上の境界が変化した勢力の経過を再照合する。
             if !board.cell_encirclement.is_empty() {
                 let mut affected: HashSet<_> = abandon_by_owner.keys().copied().collect();
                 for &(old, new) in capture_by_pair.keys() {
@@ -588,6 +588,17 @@ fn run_board_tick_internal(
                     .map(|(&(owner, _), _)| owner)
                     .collect();
                 affected.extend(beneficiaries);
+                // 非交戦の第三勢力への陥落でも、隣接する成分の包囲が解ける。
+                for &(x, y, _) in &supply_diffs {
+                    let (x, y) = (x as usize, y as usize);
+                    for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                        for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                            if let Some(record) = board.cell_encirclement.get(&board.idx(nx, ny)) {
+                                affected.insert(record.owner_faction_id);
+                            }
+                        }
+                    }
+                }
                 let sync = crate::board::plan_supply_after_diplomacy(
                     board, Some(&affected), wars, support, track_supply_cut,
                 );
