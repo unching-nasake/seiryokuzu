@@ -67,7 +67,7 @@ export function AdminDiplomacySettings({
             ['protectorate_rejoin_cooldown_ticks', '保護国解除後の再締結待機期間（Tick / 標準 50）', 1000, '0で待機なし。解除を行った勢力に適用されます。'],
             ['ceasefire_proposal_ticks', '停戦提案の有効期限（Tick / 標準 20）', 1000, '期限までに承認されなければ自動失効します。', 1],
             ['ceasefire_grace_ticks', '停戦発効猶予（Tick / 標準 10）', 1000, '受付期限から発効までの期間です。早く承認しても発効は早まりません。', 0],
-            ['ceasefire_expiry_cooldown_ticks', '自動失効後の再提案制限（Tick / 標準 0）', 1000, '提案元だけに適用されます。0で制限なし。', 0],
+            ['ceasefire_expiry_cooldown_ticks', '自動失効後の再提案制限（Tick / 標準 0）', 1000, '個別・一括とも失効時の設定を提案元だけに適用します。0で以後の失効分は制限なし。すでに始まった制限の期限は変わりません。', 0],
           ] as const).map(([key, label, max, hint, min = 0]) => <div class="form-field" key={key}>
             <label htmlFor={key}>{label}</label>
             <input {...fieldError(key)} id={key} type="number" class="input" min={min} max={max} value={numVal(gameRules[key] ?? DEFAULT_GAME_RULES[key] ?? 0)}

@@ -61,6 +61,27 @@ async fn expired_cession_approval_preserves_proposal_and_war() {
 }
 
 #[tokio::test]
+async fn individual_ceasefire_expiry_keeps_deadline_set_at_expiration() {
+    let (state, addr) = two_leaders().await;
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+        Json(CeasefireProposePayload {
+            expected_war: Some((None, "2026".into())), target_faction_id: 2,
+            terms: Vec::new(), counter_proposal_id: None,
+        }));
+    assert_eq!(propose().await.status(), StatusCode::OK);
+    state.game_rules.write().ceasefire_expiry_cooldown_ticks = 2;
+    advance_ceasefires(&state, 20).await;
+    for limit in [1, 0, 5] {
+        state.game_rules.write().ceasefire_expiry_cooldown_ticks = limit;
+        assert_eq!(propose().await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    advance_ceasefires(&state, 2).await;
+    assert_eq!(propose().await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     let (state, addr) = two_leaders().await;
     sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
