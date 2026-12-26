@@ -1865,15 +1865,21 @@ export class BoardGLRenderer {
     const height = boardHeight * zoom;
     const cam = { cx: boardWidth / 2, cy: boardHeight / 2, zoom };
     const overlayMode = this.overlayMode === 5 ? 1 : this.overlayMode;
+    this.drainGlErrors();
     const frame = gl.createFramebuffer();
     const color = gl.createRenderbuffer();
     try {
-      if (!frame || !color) throw new Error('画像用バッファを確保できません');
+      if (!frame || !color) {
+        this.assertNoGlError('画像用バッファを確保できません');
+        throw new Error('画像用バッファを確保できません');
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
       gl.bindRenderbuffer(gl.RENDERBUFFER, color);
       gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      this.assertNoGlError('画像用バッファを初期化できません');
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
         throw new Error('画像用バッファを初期化できません');
       }
       gl.viewport(0, 0, width, height);

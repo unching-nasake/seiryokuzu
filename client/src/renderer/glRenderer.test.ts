@@ -392,6 +392,26 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it.each([1, 2])('PNG確保のOOMが%d回続いても次の保存にエラーを残さない', failures => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const { gl, getError } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 4);
+    for (let i = 0; i < failures; i++) {
+      vi.mocked(gl.renderbufferStorage).mockImplementationOnce(() => {
+        getError.mockReturnValueOnce(gl.OUT_OF_MEMORY);
+      });
+      vi.mocked(gl.checkFramebufferStatus).mockReturnValueOnce(0);
+      expect(() => renderer.captureNeutralMap()).toThrow('0x505');
+      expect(gl.getError()).toBe(gl.NO_ERROR);
+      expect(gl.readPixels).not.toHaveBeenCalled();
+      expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(i + 1);
+      expect(gl.deleteRenderbuffer).toHaveBeenCalledTimes(i + 1);
+    }
+    renderer.captureNeutralMap();
+    expect(gl.readPixels).toHaveBeenCalledOnce();
+    renderer.dispose();
+  });
+
   it('保存先の確保に失敗しても画面の描画先を復元する', () => {
     const { gl } = createMockGl();
     const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 1024, 512);
