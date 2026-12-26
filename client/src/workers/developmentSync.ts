@@ -234,6 +234,9 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     }
     if (lastDevUrl && lastDevDiffVersion !== null && devVersion > lastDevDiffVersion + 1) {
       const ctx = deps.getContext();
+      ready = false;
+      deps.postMessage({ type: 'devSnapshotUnsynced', bufferGen: ctx.bufferGen,
+        wsConnSeq: ctx.wsConnSeq, reason: 'development version gap' });
       fetchSnapshot(lastDevUrl, ctx.bufferGen, ctx.wsConnSeq, false, true, true);
       pendingDevDiffsDuringSnapshot.push({ devVersion, bytes: new Uint8Array(bytes) });
       return;

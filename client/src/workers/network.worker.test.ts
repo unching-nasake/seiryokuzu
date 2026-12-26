@@ -1066,6 +1066,55 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(socket.send).toHaveBeenCalledOnce();
   });
 
+  it('開発度10→12でGET待機中のPNG判定と見積もりを失効し正式同期で戻す', async () => {
+    vi.useFakeTimers();
+    const { receive, clamp, socket, posted, fetchMock, setVersion } = await setupClamp();
+    const { makeDeps } = await import('../ui/hooks/gameWorkers/netWorkerHandler.testHelpers');
+    const { beginMapDevelopment, mapDevelopmentReady } = await import('../renderer/mapDevelopment');
+    const { createNetWorkerMessageHandler } = await import('../ui/hooks/gameWorkers/netWorkerHandler');
+    const { deps, buffers, logicPostMessage } = makeDeps({
+      wsGenRef: { current: 1 }, requestOverlayRedrawRef: { current: vi.fn() },
+    });
+    Object.assign(buffers, { boardWidth: 16, boardHeight: 16 });
+    const cells = new Uint8Array(256);
+    buffers.devCells = cells;
+    deps.renderer.uploadDevFull = vi.fn();
+    const handle = createNetWorkerMessageHandler(deps, vi.fn());
+    setVersion(10);
+    receive({ ...clamp, dev_version: 10 });
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = posted.find(m => (m as { type: string }).type === 'devSnapshotReady') as {
+      wsGen: number; bufferGen: number; snapshotGen: number; wsConnSeq: number;
+    };
+    beginMapDevelopment(cells, initial);
+    const ready = () => mapDevelopmentReady({ cells, bufferGen: 1, wsGen: 1, conn: initial.wsConnSeq });
+    handle({ data: initial } as MessageEvent);
+    expect(ready()).toBe(true);
+    posted.length = 0;
+    let release!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }));
+    const frame = new Uint8Array(DEV_DIFF_HEADER_BYTES + 5);
+    const dv = new DataView(frame.buffer);
+    frame[0] = OP_SERVER_DEV_DIFF;
+    dv.setBigUint64(1, 12n, true);
+    dv.setUint32(9, 1, true);
+    frame[17] = 44;
+    socket.onmessage!({ data: frame.buffer } as MessageEvent);
+    for (const data of posted) handle({ data } as MessageEvent);
+    expect(ready()).toBe(false);
+    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: false });
+    posted.length = 0;
+    release(new Response(new Uint8Array(256).fill(44), { headers: {
+      'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '12',
+      'x-board-generation': '1:0', 'x-board-persistent-generation': '0',
+    } }));
+    await vi.advanceTimersByTimeAsync(0);
+    for (const data of posted) handle({ data } as MessageEvent);
+    expect(ready()).toBe(true);
+    expect(cells[0]).toBe(44);
+    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: true });
+  });
+
   it('失効版より古い応答では開発だけ拒否し、完全版の再取得後に再開する', async () => {
     vi.useFakeTimers();
     const { send, receive, clamp, socket, posted, snapshot, fetchMock, setVersion } = await setupClamp();
