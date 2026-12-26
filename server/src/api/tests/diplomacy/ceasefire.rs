@@ -2386,6 +2386,36 @@ async fn ceasefire_detail_retries_reconquest_between_db_and_board() {
 }
 
 #[tokio::test]
+async fn recovered_extinct_party_cannot_schedule_peace_before_cleanup() {
+    let (state, addr) = two_leaders().await;
+    for sql in [
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'W1')",
+        "INSERT INTO ceasefire_proposals(season_id,from_faction_id,to_faction_id,proposed_by,created_at,expires_tick,effective_tick) VALUES(1,2,1,2,'2026',10,20)",
+        "UPDATE factions SET is_extinct=1 WHERE id=1",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    for (token, target, counter) in [("tok_x", 2, None), ("tok_y", 1, None), ("tok_x", 2, Some(1))] {
+        let r = propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers(token),
+            Json(CeasefireProposePayload {
+                target_faction_id: target, expected_war: Some((None, "W1".into())),
+                terms: vec![], counter_proposal_id: counter,
+            })).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+    }
+    let respond = |accept| respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+        Path(1), Json(CeasefireRespondPayload {
+            accept, expected_proposal_id: None, expected_terms_version: None, terms_display_version: None,
+        }));
+    assert_eq!(respond(true).await.status(), StatusCode::CONFLICT);
+    let counts: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM ceasefire_proposals),
+        (SELECT count(*) FROM ceasefire_schedules), (SELECT count(*) FROM user_notifications)")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(counts, (1, 0, 0));
+    assert_eq!(respond(false).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn draft_is_bound_to_original_war() {
     let (state, addr) = two_leaders().await;
     let send = |expected_war| propose_ceasefire(

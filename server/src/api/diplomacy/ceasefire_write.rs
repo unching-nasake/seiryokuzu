@@ -27,6 +27,19 @@ pub(in crate::api) async fn proposal_window(
     }
 }
 
+async fn check_living_parties(
+    db: &mut sqlx::SqliteConnection, season: i64, a: i64, b: i64,
+) -> Result<(), Response> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM factions WHERE season_id=? AND id IN (?,?) AND is_extinct=0",
+    ).bind(season).bind(a).bind(b).fetch_one(db).await
+        .map_err(|e| api_internal_err("停戦当事国の確認失敗", e))?;
+    if count != 2 {
+        return Err(api_err(StatusCode::CONFLICT, "停戦当事国がすでに滅亡しています"));
+    }
+    Ok(())
+}
+
 pub async fn propose_ceasefire(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -241,6 +254,9 @@ pub async fn propose_ceasefire(
         Err(r) => return r,
     };
     let (fa, fb) = war_pair(my_fid, target_fid);
+    if let Err(r) = check_living_parties(&mut tx, season_id, fa, fb).await {
+        return r;
+    }
     let current_war = match sqlx::query_as::<_, (Option<i64>, String)>(
         "SELECT war_id, started_at FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?",
     )
@@ -848,6 +864,11 @@ pub async fn respond_ceasefire(
     let to_fid: i64 = prop.get("to_faction_id");
     if to_fid != op_fid {
         return api_err(StatusCode::FORBIDDEN, "自勢力宛ての停戦提案ではありません");
+    }
+    if payload.accept {
+        if let Err(r) = check_living_parties(&mut tx, season_id, from_fid, to_fid).await {
+            return r;
+        }
     }
     let terms_json: String = prop.get("terms_json");
     let parsed_terms = match crate::db::ceasefire_terms::parse_terms_json_strict(&terms_json) {
