@@ -70,7 +70,10 @@ async fn change(
         ref expected_waiting,
     } = action
     {
-        if expected_immediate.is_some() || expected_waiting.is_some() {
+        if expected_immediate.is_none() || expected_waiting.is_none() {
+            return Err(api_err(StatusCode::CONFLICT, "画面を更新し、即時参戦・待機の相手を再確認してください"));
+        }
+        {
             let eligible = crate::db::wars::has_invitation(&mut *tx, season, fid, Some(war), None)
                 .await
                 .map_err(db)?;

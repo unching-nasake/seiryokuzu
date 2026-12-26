@@ -836,8 +836,8 @@ async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war
                     h,
                     Path(1),
                     Json(crate::api::WarAction::Join {
-                        expected_immediate: None,
-                        expected_waiting: None,
+                        expected_immediate: Some(vec![1]),
+                        expected_waiting: Some(vec![]),
                     }),
                 )
                 .await;

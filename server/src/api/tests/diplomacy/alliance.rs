@@ -108,7 +108,17 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
         ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
     );
     use WarAction::*;
-    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    for (expected_immediate, expected_waiting) in [
+        (None, None), (Some(vec![2]), None), (None, Some(vec![])), (Some(vec![]), Some(vec![2])),
+    ] {
+        let response = change_campaign(
+            ConnectInfo("192.0.2.33:3210".parse().unwrap()), State(state.clone()),
+            auth_headers("tok_z"), Path(war), Json(Join { expected_immediate, expected_waiting }),
+        ).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(), 1);
+    }
+    assert_eq!(run("tok_z", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_z", Propose).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
     assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
