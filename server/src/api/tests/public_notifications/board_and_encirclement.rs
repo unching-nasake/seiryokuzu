@@ -16,15 +16,17 @@ async fn dev_snapshot_replays_single_change_during_compression() {
             let mut b = state.board.write();
             b.set_development_in_place(2,3,2);
             state.record_dev_cell(2,3,2);
+            b.set_development_in_place(3,3,3);
+            state.record_dev_cell(3,3,3);
         }
         gate.wait().await;
     };
     let (r,()) = tokio::join!(req,change);
     assert_eq!(r.status(),StatusCode::OK);
     assert_eq!(r.headers()["x-snapshot-version"],"0");
-    assert_eq!(r.headers()["x-dev-patches"],"[1,[[2,3,2]]]");
+    assert_eq!(r.headers()["x-dev-patches"],"[2,[[2,3,2],[3,3,3]]]");
     let full = board_development_snapshot(ConnectInfo(ip), State(state.clone()), HeaderMap::new()).await;
-    assert_eq!(full.headers()["x-snapshot-version"],"1");
+    assert_eq!(full.headers()["x-snapshot-version"],"2");
     assert!(!full.headers().contains_key("x-dev-patches"));
     state.clear_dev_snapshot_cache();
     assert!(state.dev_recent.lock().is_empty());

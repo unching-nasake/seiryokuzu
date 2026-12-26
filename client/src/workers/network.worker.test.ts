@@ -1015,6 +1015,22 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(counts).toEqual({ scoped: [0, 30], full: [30, 30] });
   }, 30000);
 
+  it('クランプ後の連続版を開発度GETだけで復元し開発操作を再開する', async () => {
+    vi.useFakeTimers();
+    const { send, receive, clamp, socket, posted, fetchMock } = await setupClamp();
+    fetchMock.mockResolvedValueOnce(new Response(new Uint8Array(256), { headers: {
+      'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '6',
+      'x-board-generation': '1:0', 'x-board-persistent-generation': '0',
+      'x-dev-patches': '[8,[[1,1,2],[1,1,3]]]',
+    } }));
+    receive(clamp);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/dev']);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotReady', snapshotVersion: 8 }));
+    send({ type: 'sendAction', actionId: 1, wsGen: 1, x: 1, y: 1, mode: 3, colorId: 1, expectedFactionId: 1 });
+    expect(socket.send).toHaveBeenCalledOnce();
+  });
+
   it('失効版より古い応答では開発だけ拒否し、完全版の再取得後に再開する', async () => {
     vi.useFakeTimers();
     const { send, receive, clamp, socket, posted, snapshot, fetchMock, setVersion } = await setupClamp();
@@ -1033,7 +1049,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     setVersion(6);
     await vi.advanceTimersByTimeAsync(500);
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
-      ['/dev', undefined], ['/dev', undefined],
+      ['/dev', { 'x-dev-replay': '1' }], ['/dev', undefined],
     ]);
     expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotReady', snapshotVersion: 6 }));
     action(3);

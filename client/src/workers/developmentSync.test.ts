@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { onTestFinished, describe, expect, it, vi } from 'vitest';
 import {
   DEV_DIFF_HEADER_BYTES,
   FALLBACK_DEV_PATCH_STRIDE,
@@ -69,6 +69,34 @@ describe('developmentSync deferred reconciliation', () => {
     old.resolve(makeSnapshotResponse(new Uint8Array(16),13));
     await Promise.resolve();
     expect([...devCells]).toEqual(Array(16).fill(4));
+    sync.reset();
+  });
+
+  it.each([9, 10])('クランプ通知版10と撮影版%sを照合して連続差分だけ復元する', async capture => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+    const gate = deferred<Response>();
+    const get = vi.fn().mockReturnValueOnce(gate.promise).mockReturnValue(new Promise(() => {}));
+    vi.stubGlobal('fetch', get);
+    const devCells = new Uint8Array(16);
+    const sync = createDevelopmentSync({
+      getContext: () => ({ boardWidth: 4, boardHeight: 4, bufferGen: 2, wsConnSeq: 5,
+        boardGeneration: '1:2', sabEnabled: true, devCells }),
+      postMessage: vi.fn(),
+    });
+    sync.invalidate('/dev', 10);
+    expect(get.mock.calls[0][1].headers).toEqual({ 'x-dev-replay': '1' });
+    sync.handleDiff(makeDevDiff(13n, [[2,1,4]]));
+    const response = makeSnapshotResponse(new Uint8Array(16), capture);
+    response.headers.set('x-board-generation', '1:2');
+    response.headers.set('x-dev-patches', JSON.stringify([capture + 2, [[1,1,2],[1,1,3]]]));
+    gate.resolve(response);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sync.isReady()).toBe(capture === 10);
+    if (capture === 10) {
+      expect([...devCells.slice(5,7)]).toEqual([3,4]);
+      expect(get).toHaveBeenCalledTimes(1);
+    } else expect(get.mock.calls[1][1].headers).toBeUndefined();
     sync.reset();
   });
 
