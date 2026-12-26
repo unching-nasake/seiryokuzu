@@ -64,6 +64,7 @@ export interface TimelapseBarProps extends Partial<TimelapseSeasonControls> {
   // ローカル再生用HTMLダウンロード
   onDownload?: () => void;
   downloading?: boolean;
+  downloadError?: string | null;
   downloadProgress?: number | null;
   onCancelDownload?: () => void;
   // リーダーボード表示トグル（アプリ内・スタンドアロン共通）
@@ -114,6 +115,7 @@ export function TimelapseBar(props: TimelapseBarProps) {
     onSelectSpeed,
     onDownload,
     downloading = false,
+    downloadError,
     downloadProgress = null,
     onCancelDownload,
     standaloneMode = false,
@@ -544,6 +546,11 @@ export function TimelapseBar(props: TimelapseBarProps) {
         </div>
       </div>
 
+      {downloadError && (
+        <div role="alert" style={{ width: '100%', color: '#fca5a5', fontSize: '12px', padding: '6px' }}>
+          HTML保存　{downloadError}
+        </div>
+      )}
       {!collapsed && (
         <>
       <div class="timelapse-slider-wrap">

@@ -50,10 +50,8 @@ const notifyTransfers = () => transferListeners.forEach(listener => listener());
 
 const MAX_PENDING_SEND_OPS_PER_SCOPE = 10;
 const sending = new Set<string>();
-const pendingRequestOpsByScope = new Map<string, PendingRequestOp[]>();
-
-function getStoredPendingSendOps(scopeKey: string): PendingSendOp[] {
-  return pendingOperations<PendingSendOp>('send', scopeKey)
+function storedTransfers(kind: 'send' | 'request', scope: string) {
+  return pendingOperations<PendingSendOp>(kind, scope)
     .map(op => ({ ...op, inFlight: sending.has(op.opId) }));
 }
 
@@ -63,35 +61,16 @@ function removeStoredPendingSendOp(scopeKey: string, opId: string): void {
   notifyTransfers();
 }
 
-function getStoredPendingRequestOps(scopeKey: string): PendingRequestOp[] {
-  return pendingRequestOpsByScope.get(scopeKey) ?? [];
-}
-
-function addStoredPendingRequestOp(op: PendingRequestOp): void {
-  const existing = pendingRequestOpsByScope.get(op.scopeKey) ?? [];
-  const next = [...existing.filter((item) => item.opId !== op.opId), op].slice(
-    -MAX_PENDING_SEND_OPS_PER_SCOPE
-  );
-  pendingRequestOpsByScope.set(op.scopeKey, next);
-  notifyTransfers();
-}
-
 function removeStoredPendingRequestOp(scopeKey: string, opId: string): void {
-  const existing = pendingRequestOpsByScope.get(scopeKey);
-  if (!existing) return;
-  const next = existing.filter((item) => item.opId !== opId);
-  if (next.length === 0) {
-    pendingRequestOpsByScope.delete(scopeKey);
-  } else {
-    pendingRequestOpsByScope.set(scopeKey, next);
-  }
+  sending.delete(opId);
+  forgetOperation('request', scopeKey, opId);
   notifyTransfers();
 }
 
 /** テスト用: モジュール保持中の未確定直接送金・支払要求IDを初期化する */
 export function clearStoredPendingSendOpsForTests(): void {
   sending.clear();
-  pendingRequestOpsByScope.clear();
+
 }
 
 export interface FactionPointsPanelProps {
@@ -154,8 +133,9 @@ export function FactionPointsPanel({
   const [transferAmountInput, setTransferAmountInput] = useState('');
   const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
   const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
-  const distScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
-  // 外交データの世代はサーバー再起動や同一シーズン内の再生成でも切り替わる。
+  const oldScope = `${actor.id}:${myFactionId}:${seasonId ?? 0}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
+  const distScopeKey = diplomacy.points_generation == null ? oldScope
+    : `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`;
   const sendScopeKey = distScopeKey;
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
@@ -172,8 +152,8 @@ export function FactionPointsPanel({
     pendingDistOpRef.current && pendingDistOpRef.current.scopeKey === distScopeKey
       ? pendingDistOpRef.current
       : null);
-  const activePendingSends = getStoredPendingSendOps(sendScopeKey);
-  const activePendingRequests = getStoredPendingRequestOps(sendScopeKey);
+  const activePendingSends = storedTransfers('send', sendScopeKey);
+  const activePendingRequests = storedTransfers('request', sendScopeKey);
 
   const nextOpId = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -273,7 +253,7 @@ export function FactionPointsPanel({
     points >= distCost;
   const canCheckPendingDist = Boolean(canManage && !busy && activePendingDist);
   const canRetryPendingDist = Boolean(
-    canManage && !isPhaseLocked && !busy && activePendingDist
+    canManage && !isPhaseLocked && !busy && activePendingDist?.scopeKey === distScopeKey
   );
 
   const parsedTransferAmount = Number(transferAmountInput.trim());
@@ -503,7 +483,7 @@ export function FactionPointsPanel({
   };
 
   const handleSend = () => {
-    if (!canSend || !canStartTransfer(getStoredPendingSendOps(sendScopeKey))) return;
+    if (!canSend || !canStartTransfer(storedTransfers('send', sendScopeKey))) return;
     const targetId = selectedTargetId;
     const amount = parsedTransferAmount;
     const targetName =
@@ -580,7 +560,7 @@ export function FactionPointsPanel({
   };
 
   const handleRequest = () => {
-    if (!canRequest || !canStartTransfer(getStoredPendingRequestOps(sendScopeKey))) return;
+    if (!canRequest || !canStartTransfer(storedTransfers('request', sendScopeKey))) return;
     const targetId = selectedTargetId;
     const amount = parsedTransferAmount;
     const targetName =
@@ -593,8 +573,10 @@ export function FactionPointsPanel({
       amount,
     };
     void runAction(
-      () => {
-        addStoredPendingRequestOp({ ...op, inFlight: true });
+      async () => {
+        await reserveOperation('request', op, canStartTransfer);
+        sending.add(op.opId);
+        notifyTransfers();
         return api.requestFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
       },
       `「${targetName}」へ ${formatPayment(amount)}${pointUnit} の支払いを要求しました`,
@@ -607,7 +589,8 @@ export function FactionPointsPanel({
           }
         },
         onUnknownError: () => {
-          addStoredPendingRequestOp(op);
+          sending.delete(op.opId);
+          notifyTransfers();
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: () => {

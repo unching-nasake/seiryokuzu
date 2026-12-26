@@ -385,13 +385,21 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     });
     let receiving = true;
     let accepted = false;
+    let retryAfter = 0;
     try {
       const res = await Promise.race([
         fetch('/api/board/encirclement', { cache: 'no-store', signal: request.signal }), aborted,
       ]);
       if (deps.unmountedRef.current || myGen !== gen) return;
       if (!res.ok) {
-        if (res.status === 503) followUp = true;
+        if ([408, 429, 500, 502, 503, 504].includes(res.status)) {
+          followUp = true;
+          const raw = res.headers?.get('Retry-After')?.trim();
+          if (raw) {
+            const delay = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
+            if (delay > 0) retryAfter = Math.min(delay, 2_147_480_000);
+          }
+        }
         return;
       }
       const data = (await Promise.race([res.json(), aborted])) as {
@@ -564,7 +572,16 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         }
         if (isTransition && prevSupplyCutMap && !supplyCutEqual &&
             Array.isArray(data?.supply_cut_cells) && supplyCutCells.length === rawSupplyCutCells.length &&
-            !thresholdChanged) deps.onSupplyRestored?.(prevSupplyCutMap, nextSupplyCutMap);
+            !thresholdChanged && deps.onSupplyRestored) {
+          // 包囲への移行では無補給が続く。実際に復旧した候補だけを演出に渡す。
+          const restored: EncirclementTicksMap = new Map();
+          for (const [idx, entry] of prevSupplyCutMap) {
+            if (!nextSupplyCutMap.has(idx) && !nextMap.has(idx) && !nextActiveMap.has(idx)) {
+              restored.set(idx, entry);
+            }
+          }
+          if (restored.size) deps.onSupplyRestored(restored, nextSupplyCutMap);
+        }
         deps.onEncirclementUpdated?.(
           prevMap,
           deps.encirclementTicksMapRef.current,
@@ -584,7 +601,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         hasInFlight = false;
         if (followUp && !deps.unmountedRef.current) {
           followUp = false;
-          scheduleJitteredEncirclementTicksRefresh();
+          scheduleJitteredEncirclementTicksRefresh(false, retryAfter);
           // 初回は通常のジッターだけで追従し、連続棄却・通信失敗時は次回から間隔を広げる。
           if (!accepted) retryDelay = Math.min(30_000, retryDelay * 2 || 1000);
         }
@@ -595,14 +612,14 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   };
 
   // 定期 Tick 時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
-  const scheduleJitteredEncirclementTicksRefresh = (reset = false) => {
+  const scheduleJitteredEncirclementTicksRefresh = (reset = false, minimumDelay = 0) => {
     if (reset) invalidateRequest(true);
     if (hasInFlight) {
       followUp = true;
       return;
     }
     if (timerId !== null) return;
-    const delay = retryDelay + Math.floor(Math.random() * 2000);
+    const delay = Math.max(minimumDelay, retryDelay) + Math.floor(Math.random() * 2000);
     timerId = setTimeout(() => {
       timerId = null;
       if (deps.unmountedRef.current) return;

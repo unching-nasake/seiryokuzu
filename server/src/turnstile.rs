@@ -106,7 +106,9 @@ pub async fn verify_turnstile_token_with_hostname(
         ))
     })?;
 
-    if !parsed.success && parsed.error_codes.iter().any(|code| code == "internal-error") {
+    if !parsed.success && parsed.error_codes.iter().any(|code| matches!(code.as_str(),
+        "internal-error" | "invalid-input-secret" | "missing-input-secret"
+    )) {
         return Err(TurnstileVerifyError::Unavailable("Siteverify 内部障害".into()));
     }
     if !parsed.success {

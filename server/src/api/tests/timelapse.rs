@@ -529,8 +529,26 @@ async fn full_timelapse_frame_rejects_invalid_gzip_length_and_stale_content() {
         assert_eq!(get(None).await.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reads(), before);
         drop(held);
+        if stored.is_some() {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            let start = || Box::pin(crate::api::timelapse_api::FULL_GATE.scope(
+                (entered.clone(), resume.clone()), get(None)));
+            let mut first = start();
+            tokio::select! { _ = entered.notified() => {}, _ = &mut first => panic!("early response") }
+            let mut second = start();
+            tokio::select! { _ = entered.notified() => {}, _ = &mut second => panic!("not shared") }
+            drop(first);
+            assert_eq!(state.timelapse_full_frame_sem.available_permits(), 7);
+            resume.notify_one();
+            let response = second.await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().as_ref(), valid.as_slice());
+            assert_eq!(state.timelapse_full_frame_sem.available_permits(), 8);
+            assert!(state.timelapse_full_verify_inflight.lock().is_empty());
+        }
         assert_eq!(get(None).await.status(), StatusCode::OK);
-        assert_eq!(reads(), before + 1);
+        assert_eq!(reads(), before + if stored.is_some() { 3 } else { 1 });
     }
     for (data, expected) in [
         (valid.clone(), StatusCode::OK),

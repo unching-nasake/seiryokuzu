@@ -194,12 +194,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    generation = "gen-1"
+
     def do_GET(self):
         record({"event": "http", "method": "GET", "path": self.path, "boot": boot_count})
         if self.path == "/healthz":
             self._send(200, {"ok": True, "status": "ok"})
         elif self.path == "/api/admin/debug/accounts":
-            self._send(200, {"season_id": 1, "entity_generation": "gen-1"})
+            self._send(200, {"season_id": 1, "entity_generation": Handler.generation})
         elif self.path == "/api/season/status":
             self._send(200, {"tick_number": tick_number, "max_ticks": 100})
         else:
@@ -208,8 +210,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         global tick_number
         length = int(self.headers.get("Content-Length", "0"))
-        if length:
-            self.rfile.read(length)
+        payload = json.loads(self.rfile.read(length)) if length else {}
+        if self.path in ("/api/admin/map/regenerate", "/api/admin/phase"):
+            if payload.get("entity_generation") != Handler.generation:
+                self._send(409, {"code": "entity_generation_mismatch"})
+                return
+            if self.path == "/api/admin/map/regenerate":
+                Handler.generation = "gen-2"
         record({"event": "http", "method": "POST", "path": self.path, "boot": boot_count})
         if self.path == "/api/admin/login":
             self._send(200, {"ok": True}, cookie="seiryokuzu_admin_session=tok123; Path=/")

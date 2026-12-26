@@ -126,7 +126,7 @@ async fn admin_responses_return_the_committed_phase_and_rules_after_a_second_upd
     let mut events = state.broadcast_tx.subscribe();
     let prep = admin_set_phase(
         ConnectInfo(addr), State(state.clone()), headers.clone(),
-        Json(DevPhasePayload { entity_generation: None, phase: "preparation".into() }),
+        Json(DevPhasePayload { entity_generation: Some(state.current_entity_generation().await.unwrap()), phase: "preparation".into() }),
     );
     tokio::pin!(prep);
     tokio::select! {
@@ -137,7 +137,7 @@ async fn admin_responses_return_the_committed_phase_and_rules_after_a_second_upd
     let due = state.current_prep_auto_start_at().unwrap();
     let frozen = admin_set_phase(
         ConnectInfo(addr), State(state.clone()), headers.clone(),
-        Json(DevPhasePayload { entity_generation: None, phase: "frozen".into() }),
+        Json(DevPhasePayload { entity_generation: Some(state.current_entity_generation().await.unwrap()), phase: "frozen".into() }),
     ).await;
     assert_eq!(frozen.status(), StatusCode::OK);
     assert_eq!(state.current_phase_override(), Some(SeasonPhase::Frozen));
@@ -389,6 +389,14 @@ async fn admin_me_returns_user_count_and_regenerate_map_enforces_require_empty_u
     // 確認画面を開いた後に他の管理者が再生成済みなら、同じシーズンIDでも新盤面を変更しない。
     let mut events = state.broadcast_tx.subscribe();
     let before_phase = state.current_phase_override();
+    for phase in ["active", "frozen"] {
+        let missing = admin_set_phase(
+            ConnectInfo(addr), State(state.clone()), headers.clone(),
+            Json(DevPhasePayload { phase: phase.into(), entity_generation: None }),
+        ).await;
+        assert_eq!(missing.status(), StatusCode::CONFLICT);
+        assert_eq!(state.current_phase_override(), before_phase);
+    }
     let (phase_status, phase_body) = parse(admin_set_phase(
         ConnectInfo(addr), State(state.clone()), headers.clone(),
         Json(DevPhasePayload { phase: "frozen".into(), entity_generation: Some(first_generation) }),
@@ -1522,4 +1530,25 @@ async fn admin_update_all_config_protects_timelapse_retention_against_stale_full
         .await
         .unwrap();
     assert_eq!(archive_count, 4);
+}
+
+#[tokio::test]
+async fn queued_admin_phase_cannot_change_the_next_board() {
+    for phase in ["active", "frozen"] {
+        let (state, headers, addr) = setup_phase_admin().await;
+        let before = state.current_phase_override();
+        let lock = state.action_mutex.lock().await;
+        let request = admin_set_phase(ConnectInfo(addr), State(state.clone()), headers,
+            Json(DevPhasePayload { phase: phase.into(),
+                entity_generation: Some(state.current_entity_generation().await.unwrap()) }));
+        tokio::pin!(request);
+        tokio::select! {
+            _ = state.wait_for_admin_lock_waits(1) => {},
+            _ = &mut request => panic!("排他取得前に応答"),
+        }
+        state.map_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        drop(lock);
+        assert_eq!(request.await.status(), StatusCode::CONFLICT);
+        assert_eq!(state.current_phase_override(), before);
+    }
 }

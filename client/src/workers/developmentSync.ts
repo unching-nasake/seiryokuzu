@@ -238,6 +238,9 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     }
     if (lastDevUrl && lastDevDiffVersion !== null && devVersion > lastDevDiffVersion + 1) {
       const ctx = deps.getContext();
+      ready = false;
+      deps.postMessage({ type: 'devSnapshotUnsynced', bufferGen: ctx.bufferGen,
+        wsConnSeq: ctx.wsConnSeq, reason: 'development version gap' });
       fetchSnapshot(lastDevUrl, ctx.bufferGen, ctx.wsConnSeq, false, true, true);
       pendingDevDiffsDuringSnapshot.push({ devVersion, bytes: new Uint8Array(bytes) });
       return;
@@ -251,7 +254,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     requiredVersion = Math.max(requiredVersion ?? 0, version, lastDevDiffVersion ?? 0);
     ready = false;
     deps.postMessage({ type: 'devSnapshotUnsynced', bufferGen, reason: 'development invalidated' });
-    fetchSnapshot(url, bufferGen, wsConnSeq, false, true, true);
+    // 通知版以上の撮影と同一盤面を確認できる接続だけ差分を要求する。
+    fetchSnapshot(url, bufferGen, wsConnSeq, false, true, !deps.getContext().boardGeneration);
   }
 
   function fetchSnapshot(
@@ -345,7 +349,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     };
 
     // 差分付き応答は同一接続で保留・再生できる時だけ許可。再試行は常に完全版。
-    const replay = authoritative && requiredVersion === null && !requireFull && !isRetry && !devSyncUnsynced && myConnSeq === deps.getContext().wsConnSeq;
+    const replay = authoritative && !requireFull && !isRetry && !devSyncUnsynced && myConnSeq === deps.getContext().wsConnSeq;
     void fetch(devUrl, { cache: 'no-store', signal: controller.signal,
       ...(replay ? { headers: { 'x-dev-replay': '1' } } : {}) })
       .then(async (devRes) => {
@@ -398,7 +402,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         if (patches !== null) {
           // 全量バッファへ連続版を復元してから公開する。同版の WS は通常の重複排除に任せる。
           const [latest, entries] = JSON.parse(patches);
-          if (!replay || !Number.isSafeInteger(snapVer) || snapVer === null ||
+          if (!replay || (requiredVersion !== null && !generation) || !Number.isSafeInteger(snapVer) || snapVer === null ||
               !Number.isSafeInteger(latest) || !Array.isArray(entries) || entries.length > 128 ||
               latest !== snapVer + entries.length || pendingDevDiffOverflow ||
               entries.some(p => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isInteger) ||

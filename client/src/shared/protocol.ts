@@ -894,6 +894,7 @@ export interface PlayerRankingEntry {
 
 export interface SecessionPreview {
   defenders?: { id: number; name: string; immediate: boolean }[];
+  board_generation?: string;
   confirmation_token: string;
   is_leader: boolean;
   largest_cluster: number;
@@ -921,6 +922,7 @@ export interface SecessionPreview {
 }
 
 export interface SecessionResult {
+  board_generation?: string;
   id: number;
   name: string;
   color_id: number;
@@ -1288,6 +1290,7 @@ export interface DiplomacyState {
   alliance_max_members?: number;
   alliance_rejoin_cooldown_ticks?: number;
   alliance_rejoin_remaining_ticks?: number;
+  points_generation?: string | null;
   alliance_generation?: string | null;
   alliance_requests?: { id: number; alliance_id: number; faction_id: number }[];
   alliance_invites?: { id: number; alliance_id: number; faction_id: number }[];

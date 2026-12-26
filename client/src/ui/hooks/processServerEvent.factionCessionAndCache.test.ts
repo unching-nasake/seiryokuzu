@@ -678,6 +678,9 @@ describe('processServerEvent (faction, cession & cache)', () => {
     deps.invalidateCessionProposal = vi.fn();
     deps.stateRef.current.user = createMockUser({ id: 10, faction_id: 1 });
 
+    deps.stateRef.current.diplomacy.point_proposals = [4, 2].map(id => ({
+      id, from_faction_id: 1, to_faction_id: id, from_faction_name: 'B', to_faction_name: String(id), amount: 100, created_at: 'now',
+    }));
     // 無関係な併合(C=3, D=4)では proposalId と消滅勢力 ID を渡して対象を絞り、全件失効(0のみ)を呼ばない
     deps.stateRef.current.diplomacy.cession_proposals = [
       { ...previewStub(501), from_faction_id: 1, to_faction_id: 2, cell_count: 1, core_count: 0 },
@@ -702,6 +705,10 @@ describe('processServerEvent (faction, cession & cache)', () => {
       },
       deps
     );
+    expect(deps.markActionNotificationsRead).toHaveBeenCalledWith('point_request', 4);
+    expect(deps.markActionNotificationsRead).not.toHaveBeenCalledWith('point_request', 2);
+    expect(deps.markActionNotificationsRead).not.toHaveBeenCalledWith('point_request');
+    expect(deps.stateRef.current.diplomacy.point_proposals?.map(p => p.id)).toEqual([2]);
     expect(deps.invalidateCessionProposal).toHaveBeenCalledWith(999);
     expect(deps.invalidateCessionProposal).toHaveBeenCalledWith(0, 4);
     expect(deps.invalidateCessionProposal).toHaveBeenCalledWith(502);

@@ -1,26 +1,37 @@
 type Pending = { scopeKey: string; opId: string };
-type Kind = 'send' | 'ap';
+type Kind = 'send' | 'ap' | 'request';
 const prefix = (kind: Kind, scope: string) => `points:v1:${kind}:${scope}:`;
 
 export class PendingStorageError extends Error {}
 
 // 操作ごとに別キーを使い、遅れた照会の完了で次の操作を削除しない。
-function read<T extends Pending>(key: string): T[] {
+function read<T extends Pending>(kind: Kind, scope: string): T[] {
+  const key = prefix(kind, scope);
+  // 旧 s…-b…-m…-e… の e は DB から復元する永続世代。本人・勢力・シーズンも必ず照合する。
+  const board = /^(\d+):(\d+):(\d+):board:(\d+)$/.exec(scope);
+  const legacyPrefix = board && kind !== 'request' ? prefix(kind, board.slice(1, 4).join(':')) : null;
   const result: T[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const name = localStorage.key(i);
-    if (!name?.startsWith(key)) continue;
+    if (!name) continue;
+    let matched = scope;
+    if (!name.startsWith(key)) {
+      if (!board || !legacyPrefix || !name.startsWith(legacyPrefix)) continue;
+      const old = /^(\d+):s(\d+)-b[0-9a-f]{16}-m(\d+)-e(\d+):/.exec(name.slice(legacyPrefix.length));
+      if (!old || old[1] !== old[3] || old[2] !== board[3] || old[4] !== board[4]) continue;
+      matched = board.slice(1, 4).join(':') + ':' + old[0].slice(0, -1);
+    }
     const raw = localStorage.getItem(name);
     if (raw === null) continue;
     const op = JSON.parse(raw) as T;
-    if (!op.opId || key + op.opId !== name) throw new Error();
+    if (op.scopeKey !== matched || !op.opId || prefix(kind, matched) + op.opId !== name) throw new Error();
     result.push(op);
   }
   return result;
 }
 
 export function pendingOperations<T extends Pending>(kind: Kind, scope: string): T[] {
-  try { return read<T>(prefix(kind, scope)); }
+  try { return read<T>(kind, scope); }
   catch { return []; } // 登録時には再読込を必須にし、失敗時は送信しない。
 }
 
@@ -30,7 +41,7 @@ export async function reserveOperation<T extends Pending>(
   const key = prefix(kind, op.scopeKey);
   try {
     await navigator.locks.request(key, () => {
-      if (!allowed(read<T>(key))) {
+      if (!allowed(read<T>(kind, op.scopeKey))) {
         throw new PendingStorageError('未確定の操作があります。先に結果を照会してください');
       }
       const raw = JSON.stringify(op);

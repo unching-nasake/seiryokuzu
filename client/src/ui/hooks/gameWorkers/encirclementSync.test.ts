@@ -16,6 +16,29 @@ describe('createEncirclementSyncController', () => {
     vi.unstubAllGlobals();
   });
 
+  it('補給復旧は部分・最終の空配列だけを扱い包囲移行と旧形式を除く', async () => {
+    const restored = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: { current: new Map() },
+      supplyCutAbandonTicksRef: { current: 10 }, onSupplyRestored: restored,
+      logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    });
+    const receive = async (ids?: number[], cells: number[][] = [], threshold = 10) => {
+      vi.stubGlobal('fetch', async () => makeJsonResponse({ cells, supply_cut_abandon_ticks: threshold,
+        supply_cut_cells: ids?.map(i => [i, 1, 2]) }));
+      await ctrl.refreshEncirclementTicks();
+    };
+    await receive([1,2,3]);
+    await receive([3], [[2,1,3]]);
+    await receive([]);
+    await receive([4]);
+    await receive();
+    await receive([5]);
+    await receive([], [], 0);
+    expect(restored.mock.calls.map(([map]) => [...map.keys()])).toEqual([[1], [3]]);
+  });
+
   function timedController() {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
@@ -155,12 +178,12 @@ describe('createEncirclementSyncController', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('集計中の503では再取得後にだけ反映する', async () => {
+  it.each([429, 502, 503, 504])('一時障害%sではRetry-After経過後にだけ反映する', async status => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal('window', globalThis);
       vi.stubGlobal('fetch', vi.fn()
-        .mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockResolvedValueOnce({ ok: false, status, headers: new Headers({ 'Retry-After': '5' }) })
         .mockResolvedValueOnce(makeJsonResponse({ board_version: 8, cells: [[5, 2, 4]] })));
       const postMessage = vi.fn();
       const ctrl = createEncirclementSyncController({
@@ -171,6 +194,8 @@ describe('createEncirclementSyncController', () => {
         unmountedRef: { current: false },
       });
       await ctrl.refreshEncirclementTicks();
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(fetch).toHaveBeenCalledTimes(1);
       expect(postMessage).not.toHaveBeenCalled();
       await vi.runAllTimersAsync();
       expect(postMessage).toHaveBeenCalledTimes(1);

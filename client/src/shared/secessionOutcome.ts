@@ -1,6 +1,7 @@
 import type { FactionSummary, UserProfile } from './protocol';
 
 export interface SecessionConfirmedEvent {
+  generation?: string;
   factionId: number;
   leaderUserId: number;
   originFactionId: number;
@@ -12,6 +13,7 @@ export interface SecessionConfirmedEvent {
 }
 
 export interface PendingSecessionAttempt {
+  generation?: string;
   userId?: number;
   originFactionId: number;
   name: string;
@@ -26,12 +28,14 @@ let activeAttempt: PendingSecessionAttempt | null = null;
 
 /** 分離独立 POST の送信前に、照合用の進行中エントリを登録する */
 export function beginPendingSecession(params: {
+  generation?: string;
   userId?: number;
   originFactionId: number;
   name: string;
   colorId: number;
 }): PendingSecessionAttempt {
   const attempt: PendingSecessionAttempt = {
+    generation: params.generation,
     userId: params.userId,
     originFactionId: params.originFactionId,
     name: params.name,
@@ -54,7 +58,7 @@ export function confirmPendingSecessionByEvent(
   ev: SecessionConfirmedEvent
 ): PendingSecessionAttempt | null {
   const cur = activeAttempt;
-  if (!cur) return null;
+  if (!cur || (cur.generation && cur.generation !== ev.generation)) return null;
   if (cur.userId !== undefined && cur.userId !== ev.leaderUserId) return null;
   if (cur.originFactionId !== ev.originFactionId) return null;
   if (cur.name !== ev.name || cur.colorId !== ev.colorId) return null;
@@ -73,8 +77,10 @@ export function tryMarkSecessionAnnounced(attempt: PendingSecessionAttempt): boo
 export function findMatchingSecededFaction(
   attempt: PendingSecessionAttempt,
   me: UserProfile | null | undefined,
-  factions: readonly FactionSummary[]
+  factions: readonly FactionSummary[] & { boardGeneration?: string }
 ): FactionSummary | null {
+  if (attempt.generation && (attempt.generation !== factions.boardGeneration ||
+      attempt.generation !== `${me?.season_id}:${me?.map_generation}`)) return null;
   if (!me || me.faction_id <= 0 || me.faction_id === attempt.originFactionId) {
     return null;
   }

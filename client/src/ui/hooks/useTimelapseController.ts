@@ -356,6 +356,7 @@ export function useTimelapseController({
     startedAt: number;
   } | null>(null);
   const [timelapseDownloading, setTimelapseDownloading] = useState<boolean>(false);
+  const [timelapseDownloadError, setDownloadError] = useState<string | null>(null);
   const [timelapseDownloadProgress, setTimelapseDownloadProgress] = useState<number | null>(null);
   const [timelapseLeaderboard, setTimelapseLeaderboard] =
     useState<TimelapseLeaderboardState | null>(null);
@@ -742,6 +743,7 @@ export function useTimelapseController({
     timelapseSwitchAbortRef.current?.abort();
     timelapseAbortRef.current?.abort();
     timelapseDownloadAbortRef.current?.abort();
+    setDownloadError(null);
     const controller = new AbortController();
     timelapseSwitchAbortRef.current = controller;
     const openGen = ++timelapseSwitchGenRef.current;
@@ -1090,6 +1092,12 @@ export function useTimelapseController({
     }) => {
       if (timelapseDownloadingRef.current || !selected || switching || switchingRef.current || !timelapseModeRef.current) return;
       timelapseDownloadingRef.current = true;
+      setDownloadError(null);
+      let receivingBundle = false;
+      const reportFailure = (message: string) => {
+        setDownloadError(message);
+        addToast(message, 'error');
+      };
       setTimelapseDownloading(true);
       setTimelapseDownloadProgress(null);
 
@@ -1104,10 +1112,7 @@ export function useTimelapseController({
         });
         controller.signal.throwIfAborted();
         if (!viewerRes.ok) {
-          addToast(
-            `ローカル再生ビューアの取得に失敗しました (HTTP ${viewerRes.status})`,
-            'error'
-          );
+          reportFailure(`ローカル再生ビューアの取得に失敗しました (HTTP ${viewerRes.status})。再試行してください。`);
           return;
         }
 
@@ -1120,12 +1125,13 @@ export function useTimelapseController({
           viewerScript.trimStart().startsWith('<') ||
           (!split && !viewerScript.includes(STANDALONE_TIMELAPSE_LEGACY_FRAMES_ID))
         ) {
-          addToast('ローカル再生ビューアのスクリプト形式が不正です', 'error');
+          reportFailure('ローカル再生ビューアのスクリプト形式が不正です');
           return;
         }
         // 更新混在やキャッシュ不整合で旧ビューアが返った場合は互換形式へ切り替え、開けないHTMLを保存しない
         const htmlFormat = split ? 'split' : 'legacy';
 
+        receivingBundle = true;
         const bundleRes = await fetch(`/api/timelapse/bundle?season_id=${selected.season_id}`, {
           cache: 'no-store',
           signal: controller.signal,
@@ -1141,7 +1147,11 @@ export function useTimelapseController({
             // JSON 以外はデフォルト文言を維持
           }
           controller.signal.throwIfAborted();
-          addToast(errMsg, 'error');
+          reportFailure(bundleRes.status === 413
+            ? '容量上限を超えたため、このシーズンはHTML保存できません。'
+            : [429, 503].includes(bundleRes.status)
+              ? `現在は保存できません (HTTP ${bundleRes.status})。時間をおいて再試行してください。`
+              : errMsg);
           return;
         }
 
@@ -1205,14 +1215,18 @@ export function useTimelapseController({
         );
       } catch (err) {
         if (timelapseDownloadAbortRef.current !== controller) return;
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        if (controller.signal.aborted) {
           addToast('タイムラプスの保存をキャンセルしました', 'info');
           return;
         }
-        addToast(
-          err instanceof Error ? err.message : 'タイムラプスの保存に失敗しました',
-          'error'
-        );
+        const reason = err instanceof Error ? err.message : 'タイムラプスの保存に失敗しました';
+        if (!receivingBundle) {
+          reportFailure('ビューアを取得できませんでした。再試行してください。');
+        } else if (err instanceof TypeError || err instanceof DOMException || /切断|途切れ|中断/.test(reason)) {
+          reportFailure('受信が中断されました。容量内でも配信が300秒を超えると中断されます。再試行してください。');
+        } else {
+          reportFailure(reason);
+        }
       } finally {
         if (timelapseDownloadAbortRef.current === controller) {
           timelapseDownloadAbortRef.current = null;
@@ -1249,6 +1263,7 @@ export function useTimelapseController({
     timelapseOpenError,
     clearTimelapseOpenError,
     timelapseDownloading,
+    timelapseDownloadError,
     timelapseDownloadProgress,
     timelapseLeaderboard,
     timelapseModeRef,

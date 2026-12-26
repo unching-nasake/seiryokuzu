@@ -573,6 +573,26 @@ describe('タイムラプスフレーム取得', () => {
     }
   });
 
+  it.each([413, 429, 503, 'viewer', 'cut'])('トーストなしでも保存失敗を表示しシーズン切替で解消 %s', async failure => {
+    const host = setupPlayback();
+    host.params.addToast.mockImplementation(() => {});
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('/frames/')) return frameResponse();
+      if (url.includes('viewer')) return failure === 'viewer' ? new Response(null, { status: 502 })
+        : new Response('document.getElementById("seiryokuzu-timelapse-frames")');
+      if (failure === 'cut') return new Response(new ReadableStream({ start(c) { c.error(new TypeError('cut')); } }));
+      return new Response(null, { status: Number(failure) });
+    });
+    try {
+      await act(() => host.read().openTimelapse(1));
+      await act(() => host.read().downloadTimelapseHtml({ overlayMode: 0, showFactionNames: false }));
+      expect(host.read().timelapseDownloadError).toContain(failure === 'viewer' ? 'ビューア'
+        : failure === 'cut' ? '300秒' : failure === 413 ? '容量上限' : '再試行');
+      await act(() => host.read().openTimelapse(2));
+      expect(host.read().timelapseDownloadError).toBeNull();
+    } finally { host.unmount(); }
+  });
+
   it('空のビューアと別シーズンの応答では保存せず、旧ビューアでも正しいシーズンなら保存する', async () => {
     vi.useFakeTimers();
     const doc = new FakeDocument();
@@ -602,6 +622,8 @@ describe('タイムラプスフレーム取得', () => {
       .mockResolvedValueOnce(new Response(new Uint8Array(8)))
       .mockResolvedValueOnce(new Response(' '))
       .mockResolvedValueOnce(viewer()).mockResolvedValueOnce(bundle(2))
+      .mockResolvedValueOnce(viewer()).mockResolvedValueOnce(new Response(null, { status: 413 }))
+      .mockResolvedValueOnce(viewer()).mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(viewer()).mockResolvedValueOnce(bundle(1));
     vi.stubGlobal('fetch', fetch);
     const { read, params, unmount } = mountTimelapseController(doc);
@@ -615,7 +637,21 @@ describe('タイムラプスフレーム取得', () => {
       expect(params.addToast).toHaveBeenLastCalledWith(expect.stringContaining('シーズン'), 'error');
       expect(save).not.toHaveBeenCalled();
       await act(download);
+      expect(read().timelapseDownloadError).toContain('容量上限');
+      await act(download);
+      expect(read().timelapseDownloadError).toContain('再試行');
+      await act(download);
+      expect(read().timelapseDownloadError).toBeNull();
       expect(click).toHaveBeenCalledOnce();
+      fetch.mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }));
+      await act(async () => {
+        const pending = download();
+        read().cancelTimelapseDownload();
+        await pending;
+      });
+      expect(read().timelapseDownloadError).toBeNull();
       expect(read().timelapseDownloading).toBe(false);
       expect(await (save.mock.calls[0][0] as Blob).text()).toContain('id="seiryokuzu-timelapse-frames"');
       vi.advanceTimersByTime(10_000);

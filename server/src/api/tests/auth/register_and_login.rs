@@ -314,7 +314,9 @@ async fn register_turnstile_consumes_limiter_before_outbound_call_and_refunds_on
                 let attempt = calls.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                 let tok = body.get("response").and_then(|v| v.as_str()).unwrap_or("");
-                if tok == "internal" {
+                if matches!(tok, "invalid-input-secret" | "missing-input-secret") {
+                    Json(serde_json::json!({"success": false, "error-codes": [tok]})).into_response()
+                } else if tok == "internal" {
                     Json(serde_json::json!({"success": false, "error-codes": ["internal-error"]})).into_response()
                 } else if tok == "recovered" {
                     Json(serde_json::json!({"success": true})).into_response()
@@ -371,7 +373,7 @@ async fn register_turnstile_consumes_limiter_before_outbound_call_and_refunds_on
 
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users").fetch_one(&state.pool).await.unwrap(), 0);
 
-    for token in ["internal", "internal", "internal", "recovered"] {
+    for token in ["internal", "invalid-input-secret", "missing-input-secret", "invalid-input-secret", "recovered"] {
         let response = register(
             axum::http::Uri::default(), ConnectInfo(addr_refund), State(Arc::clone(&state)),
             HeaderMap::new(),

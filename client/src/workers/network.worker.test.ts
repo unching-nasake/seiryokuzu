@@ -19,7 +19,7 @@ import type { WsSessionIdentityState } from '../ui/hooks/gameWorkers/types';
 
 function buildCellDiffFrame(
   boardVersion: bigint,
-  cells: Array<{ x: number; y: number; colorId: number; factionId: number; flags?: number }>
+  cells: Array<{ x: number; y: number; colorId: number; factionId: number; flags?: number; layers?: number }>
 ): ArrayBuffer {
   const buf = new ArrayBuffer(CELL_DIFF_HEADER_BYTES + cells.length * 12);
   const view = new DataView(buf);
@@ -33,7 +33,7 @@ function buildCellDiffFrame(
     view.setUint16(offset + 2, c.y, true);
     bytes[offset + 4] = 1; // land
     bytes[offset + 5] = c.colorId;
-    bytes[offset + 6] = 1;
+    bytes[offset + 6] = c.layers ?? 1;
     bytes[offset + 7] = c.flags ?? 0;
     bytes[offset + 8] = c.factionId & 0xff;
     bytes[offset + 9] = (c.factionId >> 8) & 0xff;
@@ -704,6 +704,20 @@ describe('network.worker snapshot & cell diff sync', () => {
     expect(new Uint8Array(nine.patchBytes)[7]).toBe(9 << 4);
     expect(ttlDiff(6n, 1, true).gpuDirtyRects).toEqual([{ minX: 7, minY: 5, maxX: 7, maxY: 5 }]);
     expect(ttlDiff(7n, 0).gpuDirtyRects).toHaveLength(1);
+    const layersDiff = (v: bigint, layers: number) => {
+      getSocket()!.onmessage!({ data: buildCellDiffFrame(v, [{ x: 5, y: 5, colorId: 2, factionId: 1, layers }]) } as MessageEvent);
+      return posted.at(-1) as { gpuDirtyRects: unknown[]; patchBytes: ArrayBuffer };
+    };
+    const setLimit = (maxLayers: number) => mockSelf.onmessage!({
+      data: { type: 'setAssimilationReq', assimilationRequiredTicks: 10, maxLayers },
+    } as MessageEvent);
+    setLimit(15);
+    expect(new Uint8Array(layersDiff(8n, 3).patchBytes)[13] & 15).toBe(3);
+    setLimit(32);
+    const changed = layersDiff(9n, 4);
+    expect(changed.gpuDirtyRects).toHaveLength(1);
+    expect(new Uint8Array(changed.patchBytes)[13] & 15).toBe(3);
+    expect(layersDiff(10n, 5).gpuDirtyRects).toEqual([]);
   });
 });
 
@@ -984,6 +998,41 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
       setVersion: (v: number) => { version = v; } };
   }
 
+  it('非SABの上限15→32後に同じ色の4層差分を描画転送する', async () => {
+    vi.useFakeTimers();
+    const { send, socket, posted } = await setupClamp();
+    const { makeDeps } = await import('../ui/hooks/gameWorkers/netWorkerHandler.testHelpers');
+    const { packAllCellsToRgba8ui } = await import('../shared/protocol');
+    const { deps, buffers, uploadDirtyRect } = makeDeps({ wsGenRef: { current: 1 } });
+    Object.assign(buffers, { boardWidth: 16, boardHeight: 16, rawCells: new Uint8Array(256 * CELL_BYTES),
+      gpuTex: new Uint8Array(256 * 4) });
+    const { BoardGLRenderer } = await import('../renderer/glRenderer');
+    Object.assign(deps.renderer, { getCssSize: () => ({ width: 240, height: 240 }),
+      camera: { cx: 8, cy: 8, zoom: 10 }, acceptGpuBatch: BoardGLRenderer.prototype.acceptGpuBatch });
+    const handle = createNetWorkerMessageHandler(deps, vi.fn());
+    const cap = (maxLayers: number) => {
+      Object.assign(deps.params.stateRef.current.season.game_rules!, { max_layers: maxLayers });
+      send({ type: 'setAssimilationReq', assimilationRequiredTicks: 10, maxLayers });
+      packAllCellsToRgba8ui(buffers.rawCells, buffers.gpuTex, 16, 10, maxLayers, 16);
+    };
+    const patch = (v: bigint, layers: number) => {
+      posted.length = 0;
+      socket.onmessage!({ data: buildCellDiffFrame(v, [{ x: 1, y: 1, colorId: 2, factionId: 1, layers }]) } as MessageEvent);
+      for (const data of posted) handle({ data } as MessageEvent);
+    };
+    cap(15);
+    patch(6n, 3);
+    expect(buffers.gpuTex[69] & 15).toBe(3);
+    cap(32);
+    expect(buffers.gpuTex[69] & 15).toBe(2);
+    uploadDirtyRect.mockClear();
+    patch(7n, 4);
+    expect(buffers.gpuTex[69] & 15).toBe(3);
+    expect(uploadDirtyRect).toHaveBeenCalledOnce();
+    patch(8n, 5);
+    expect(uploadDirtyRect).toHaveBeenCalledOnce();
+  });
+
   it('50万マス30接続で開発度の全量失効と通常の全同期を比較する', async () => {
     vi.useFakeTimers();
     const counts = { scoped: [0, 0], full: [0, 0] };
@@ -1000,6 +1049,71 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     }
     expect(counts).toEqual({ scoped: [0, 30], full: [30, 30] });
   }, 30000);
+
+  it('クランプ後の連続版を開発度GETだけで復元し開発操作を再開する', async () => {
+    vi.useFakeTimers();
+    const { send, receive, clamp, socket, posted, fetchMock } = await setupClamp();
+    fetchMock.mockResolvedValueOnce(new Response(new Uint8Array(256), { headers: {
+      'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '6',
+      'x-board-generation': '1:0', 'x-board-persistent-generation': '0',
+      'x-dev-patches': '[8,[[1,1,2],[1,1,3]]]',
+    } }));
+    receive(clamp);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/dev']);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotReady', snapshotVersion: 8 }));
+    send({ type: 'sendAction', actionId: 1, wsGen: 1, x: 1, y: 1, mode: 3, colorId: 1, expectedFactionId: 1 });
+    expect(socket.send).toHaveBeenCalledOnce();
+  });
+
+  it('開発度10→12でGET待機中のPNG判定と見積もりを失効し正式同期で戻す', async () => {
+    vi.useFakeTimers();
+    const { receive, clamp, socket, posted, fetchMock, setVersion } = await setupClamp();
+    const { makeDeps } = await import('../ui/hooks/gameWorkers/netWorkerHandler.testHelpers');
+    const { beginMapDevelopment, mapDevelopmentReady } = await import('../renderer/mapDevelopment');
+    const { createNetWorkerMessageHandler } = await import('../ui/hooks/gameWorkers/netWorkerHandler');
+    const { deps, buffers, logicPostMessage } = makeDeps({
+      wsGenRef: { current: 1 }, requestOverlayRedrawRef: { current: vi.fn() },
+    });
+    Object.assign(buffers, { boardWidth: 16, boardHeight: 16 });
+    const cells = new Uint8Array(256);
+    buffers.devCells = cells;
+    deps.renderer.uploadDevFull = vi.fn();
+    const handle = createNetWorkerMessageHandler(deps, vi.fn());
+    setVersion(10);
+    receive({ ...clamp, dev_version: 10 });
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = posted.find(m => (m as { type: string }).type === 'devSnapshotReady') as {
+      wsGen: number; bufferGen: number; snapshotGen: number; wsConnSeq: number;
+    };
+    beginMapDevelopment(cells, initial);
+    const ready = () => mapDevelopmentReady({ cells, bufferGen: 1, wsGen: 1, conn: initial.wsConnSeq });
+    handle({ data: initial } as MessageEvent);
+    expect(ready()).toBe(true);
+    posted.length = 0;
+    let release!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }));
+    const frame = new Uint8Array(DEV_DIFF_HEADER_BYTES + 5);
+    const dv = new DataView(frame.buffer);
+    frame[0] = OP_SERVER_DEV_DIFF;
+    dv.setBigUint64(1, 12n, true);
+    dv.setUint32(9, 1, true);
+    frame[17] = 44;
+    socket.onmessage!({ data: frame.buffer } as MessageEvent);
+    for (const data of posted) handle({ data } as MessageEvent);
+    expect(ready()).toBe(false);
+    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: false });
+    posted.length = 0;
+    release(new Response(new Uint8Array(256).fill(44), { headers: {
+      'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '12',
+      'x-board-generation': '1:0', 'x-board-persistent-generation': '0',
+    } }));
+    await vi.advanceTimersByTimeAsync(0);
+    for (const data of posted) handle({ data } as MessageEvent);
+    expect(ready()).toBe(true);
+    expect(cells[0]).toBe(44);
+    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: true });
+  });
 
   it('失効版より古い応答では開発だけ拒否し、完全版の再取得後に再開する', async () => {
     vi.useFakeTimers();
@@ -1019,7 +1133,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     setVersion(6);
     await vi.advanceTimersByTimeAsync(500);
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
-      ['/dev', undefined], ['/dev', undefined],
+      ['/dev', { 'x-dev-replay': '1' }], ['/dev', undefined],
     ]);
     expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotReady', snapshotVersion: 6 }));
     action(3);

@@ -5,6 +5,15 @@ import { processServerEvent } from './processServerEvent';
 import { createMockDeps, createMockSeason, createMockUser } from './processServerEvent.testHelpers';
 
 describe('processServerEvent (war & diplomacy)', () => {
+  it.each([true, false])('同盟招待のキュー受理=%sを宛先限定で通知する', queued => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = createMockUser({ faction_id: 3 });
+    const invite = { type: 'alliance_invited', message: '招待', invited: 3, push_queued: queued };
+    processServerEvent({ ...invite, invited: 4 }, deps);
+    expect(deps.pushNotification).not.toHaveBeenCalled();
+    processServerEvent(invite, deps);
+    expect(deps.pushNotification).toHaveBeenCalledWith('faction', '同盟招待', '招待', 'info', { pushTarget: queued });
+  });
   it('独立後の /me で反映済みの AP 版を保持し、遅れた塗り通知を無視する', () => {
     const syncUserAp = vi.fn();
     const deps = createMockDeps({

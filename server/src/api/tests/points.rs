@@ -26,6 +26,13 @@ fn confirmed_actor_headers(token: &str, uid: i64, fid: i64) -> HeaderMap {
     h
 }
 
+fn restart_points(state: Arc<AppState>) -> Arc<AppState> {
+    let next = Arc::new(AppState::new(test_config(), state.pool.clone(),
+        Board::from_terrain(50, 50, &vec![1u8; 2500]), MapGenParams::default_with_seed(1), 1));
+    *next.phase_override.write() = Some(SeasonPhase::Active);
+    next
+}
+
 async fn setup_points_api_state() -> (Arc<AppState>, i64, i64, i64, i64) {
     let board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
     let state = Arc::new(AppState::new(
@@ -393,6 +400,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     }
     assert!(saw_pts_ev);
 
+    let state = restart_points(state);
     // 価格・人数・CD状態が変わった後に同一操作IDで再送しても再抽選・二重課金せず保存済み結果を返す
     state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
     state.game_rules.write().point_ap_distribution_cost = 50_000;
@@ -1366,6 +1374,7 @@ async fn send_is_idempotent_per_operation_id() {
     assert!(take_history_notice(&mut rx));
     assert!(!take_history_notice(&mut unrelated));
 
+    let state = restart_points(state);
     let mut check = h_send1.clone();
     check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
     let (ss2, sb2) = response_json(
@@ -1381,6 +1390,7 @@ async fn send_is_idempotent_per_operation_id() {
         .await,
     )
     .await;
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM point_mutation_ops").fetch_one(&state.pool).await.unwrap(), 1);
     assert_eq!(ss2, StatusCode::OK);
     assert_eq!(sb2, sb1);
     let b_pts_after_replay: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
@@ -1820,20 +1830,21 @@ async fn request_faction_points_replays_after_target_responds_and_does_not_colli
     .unwrap();
     assert!(notifs_after_create > 0);
 
-    // 2) 相手勢力が要求を拒否（point_transfer_proposals から削除される）
+    // 2) 相手勢力が要求を承認（point_transfer_proposals から削除される）
     let (sr, br) = response_json(
         respond_point_proposal(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
             logout_headers("tok_lb"),
             Path(prop_id),
-            Json(PointProposalRespondPayload { accept: false }),
+            Json(PointProposalRespondPayload { accept: true }),
         )
         .await,
     )
     .await;
     assert_eq!(sr, StatusCode::OK, "resp={br}");
 
+    let state = restart_points(state);
     // 3) 応答喪失後の元操作照会（check_only）と再送は、既存提案が消えていても新要求・通知を増やさない
     let mut h_check = h_req1.clone();
     h_check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
@@ -1901,7 +1912,7 @@ async fn request_faction_points_replays_after_target_responds_and_does_not_colli
     )
     .await;
     assert_eq!(ss, StatusCode::OK, "resp={bs}");
-    assert_eq!(bs["remaining_points"], 490);
+    assert_eq!(bs["remaining_points"], 500);
 }
 
 #[tokio::test]

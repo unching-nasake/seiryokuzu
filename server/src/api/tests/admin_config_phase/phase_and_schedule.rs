@@ -364,7 +364,7 @@ async fn admin_preparation_phase_schedules_auto_start_and_updates_with_schedule_
         State(state.clone()),
         adm_headers.clone(),
         Json(DevPhasePayload {
-            entity_generation: None,
+            entity_generation: Some(state.current_entity_generation().await.unwrap()),
             phase: "preparation".into(),
         }),
     )
@@ -436,7 +436,7 @@ async fn admin_preparation_phase_schedules_auto_start_and_updates_with_schedule_
             State(state.clone()),
             adm_headers.clone(),
             Json(DevPhasePayload {
-                entity_generation: None,
+                entity_generation: Some(state.current_entity_generation().await.unwrap()),
                 phase: "preparation".into(),
             }),
         )
@@ -448,7 +448,7 @@ async fn admin_preparation_phase_schedules_auto_start_and_updates_with_schedule_
             State(state.clone()),
             adm_headers.clone(),
             Json(DevPhasePayload {
-                entity_generation: None,
+                entity_generation: Some(state.current_entity_generation().await.unwrap()),
                 phase: target_phase.into(),
             }),
         )
