@@ -1560,7 +1560,8 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
         Json(AutoPaintConfigPayload {
             expected_faction_id: Some(1),
             enabled: Some(true),
-            pct: Some(100),
+            reserve_ap: Some(0),
+            target_layers: Some(1),
             mode: Some(crate::board::AutoPaintMode::All),
             base_version: Some(joined_ver),
             ..Default::default()
@@ -1661,6 +1662,8 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
             .await
             .unwrap();
     assert_eq!(db_enabled, 0);
+    assert_eq!(ap_before, 20);
+    let before = state.board.read().cells.clone();
 
     let changed = state.run_auto_paint_tick(1).await.unwrap();
     assert!(changed.is_empty());
@@ -1670,6 +1673,24 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
         .await
         .unwrap();
     assert_eq!(ap_after, ap_before);
+    assert_eq!(state.board.read().cells, before);
+
+    // 同一盤面・APで個人設定だけをONに戻すと隣接する空き地を塗れる。
+    let on = update_auto_paint(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_rejoin_off_member"),
+        Json(AutoPaintConfigPayload {
+            expected_faction_id: Some(1), enabled: Some(true),
+            base_version: off_body["auto_paint_version"].as_u64(),
+            ..Default::default()
+        }),
+    ).await;
+    assert_eq!(on.status(), StatusCode::OK);
+    assert!(!state.run_auto_paint_tick(1).await.unwrap().is_empty());
+    assert!(state.board.read().cells.iter().zip(&before)
+        .any(|(new, old)| old.faction_id == 0 && new.faction_id == 1));
+    let ap_on: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
+        .bind(member_id).fetch_one(&state.pool).await.unwrap();
+    assert!(ap_on < ap_before);
 }
 
 #[tokio::test]
