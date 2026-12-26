@@ -126,7 +126,8 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   };
   const memberSeatOf = (a: Alliance, memberFid: number): number | undefined => {
     const idx = a.members.indexOf(memberFid);
-    return idx >= 0 ? a.member_seats?.[idx] : undefined;
+    const seat = idx >= 0 && a.member_seats?.length === a.members.length ? a.member_seats[idx] : undefined;
+    return seat && Number.isSafeInteger(seat) && seat > 0 ? seat : undefined;
   };
   const [target, setTarget] = useState(0);
   const [destination, setDestination] = useState(0);
@@ -238,18 +239,22 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       <AllianceForm key={JSON.stringify([mine.id, fid, logoutId])}
         mine={mine} alliances={alliances} maxNameLen={maxNameLen} disabled={disabled} act={act} />
     </details>}
+    {manage && mine.members.some(id => !memberSeatOf(mine, id)) && <p>
+      加盟席を確認できません。<button class="btn" disabled={disabled}
+        onClick={() => onRefresh().catch(() => onToast('同盟情報の再取得に失敗しました', 'error'))}>最新の加盟席を取得</button>
+    </p>}
     {mine.members.map((id, index) => {
-      const targetSeatId = mine.member_seats?.[index];
+      const targetSeatId = memberSeatOf(mine, id);
       const seatFields = {
         ...(mySeatId != null && { expected_member_id: mySeatId }),
         ...(targetSeatId != null && { expected_target_member_id: targetSeatId }),
       };
       return <div key={id} class="notif-card">
         <FactionLabel factionId={id} factionMap={map} /> {index === 0 && <b>盟主</b>}
-        {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
+        {leader && id !== fid && <button class="btn btn-sm" disabled={disabled || !mySeatId || !targetSeatId}
           onClick={() => act({action:'transfer', alliance_id, faction_id:id, ...seatFields},
             factionName(id) + 'に盟主を委譲しますか？この同盟が交渉中の一括停戦提案は取り消されます。')}>盟主を委譲</button>}
-        {leader && id !== fid && <button class="btn btn-sm" disabled={disabled}
+        {leader && id !== fid && <button class="btn btn-sm" disabled={disabled || !mySeatId || !targetSeatId}
           onClick={() => act({action:'remove', alliance_id, faction_id:id, ...seatFields}, factionName(id) + 'を除名しますか？' + warning)}>除名</button>}
       </div>;
     })}
@@ -287,7 +292,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     {outgoing.map(i => <p key={i.id}>{factionName(i.faction_id)} に招待中{' '}
       {leader && <button class="btn btn-sm" disabled={disabled} onClick={() => act({action:'cancel', invite_id:i.id})}>取消</button>}</p>)}
     <div style={{marginTop:'16px'}}>
-      {manage && <button class="btn" disabled={disabled} onClick={() => act({action:'leave', alliance_id, ...(mySeatId != null && { expected_member_id: mySeatId })}, '同盟から脱退しますか？' + warning + leaveWarning)}>同盟を脱退</button>}{' '}
+      {manage && <button class="btn" disabled={disabled || !mySeatId} onClick={() => act({action:'leave', alliance_id, ...(mySeatId != null && { expected_member_id: mySeatId })}, '同盟から脱退しますか？' + warning + leaveWarning)}>同盟を脱退</button>}{' '}
       {leader && <button class="btn btn-danger" disabled={disabled || !mySeatId} onClick={() => mySeatId && act({action:'disband', alliance_id, expected_member_id:mySeatId}, '同盟を解散しますか？' + warning + leaveWarning)}>同盟を解散</button>}
     </div>
   </>;
