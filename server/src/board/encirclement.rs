@@ -449,7 +449,13 @@ fn has_sea_supply_with_allies(
     let Some(sup) = support.filter(|s| !s.is_empty()) else { return false; };
     // 陥落帰属用の境界セルは保持し、港資格だけを敵・参加勢力ごとに集約する。
     let enemies = enemy_border_cells.iter().map(|&i| cells[i].faction_id).collect();
-    collect_sea_supply_factions(owner, &enemies, Some(sup)).into_iter().skip(1).any(|fid| {
+    allied_ports_reach(owner, touched_seas, port_seas, &collect_sea_supply_factions(owner, &enemies, Some(sup)))
+}
+
+pub(crate) fn allied_ports_reach(
+    owner: u16, touched_seas: &HashSet<u32>, port_seas: &HashSet<(u16,u32)>, factions: &[u16],
+) -> bool {
+    factions.iter().copied().filter(|&fid| fid != owner).any(|fid| {
         touched_seas.iter().any(|&sid| {
             #[cfg(test)]
             {
@@ -464,6 +470,8 @@ fn has_sea_supply_with_allies(
     })
 }
 
+#[cfg(test)]
+pub(crate) static REQUEST_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
 pub(crate) static REQUEST_PORT_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -850,6 +858,7 @@ pub enum CellEncirclementPreliminary {
         encircled_diag: CellEncirclementDiagnosis,
         /// クラスタに隣接する交戦中敵勢力ID集合
         adjacent_enemy_fids: HashSet<u16>,
+        touched_seas: HashSet<u32>,
     },
 }
 
@@ -898,6 +907,8 @@ fn scan_cell_encirclement_cluster(
     let mut queue: VecDeque<usize> = VecDeque::new();
     let mut enemy_border_cells: HashSet<usize> = HashSet::new();
     let mut sea_adjacent_cells: Vec<usize> = Vec::new();
+    #[cfg(test)]
+    if expected_owner == 60003 { REQUEST_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 
     visit(start_idx);
     queue.push_back(start_idx);
@@ -1064,6 +1075,7 @@ where
         return CellEncirclementPreliminary::NeedsAllySeaSupply {
             encircled_diag,
             adjacent_enemy_fids,
+            touched_seas: scan.touched_seas,
         };
     }
 
@@ -1079,6 +1091,7 @@ where
         return CellEncirclementPreliminary::NeedsAllySeaSupply {
             encircled_diag,
             adjacent_enemy_fids,
+            touched_seas: scan.touched_seas,
         };
     }
 

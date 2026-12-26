@@ -414,6 +414,7 @@ async fn diagnostic_api_and_ws_port_work_is_independent_of_border_length() {
             let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
             *state.phase_override.write() = Some(SeasonPhase::Active);
             state.game_rules.write().encirclement_capture_ticks = 5;
+            crate::board::REQUEST_SCANS.store(0, Ordering::Relaxed);
             REQUEST_PORT_CHECKS.store(0, Ordering::Relaxed);
             let resp = crate::api::get_board_cell(
                 ConnectInfo("127.0.0.1:41111".parse().unwrap()), State(state.clone()),
@@ -423,6 +424,7 @@ async fn diagnostic_api_and_ws_port_work_is_independent_of_border_length() {
                 &axum::body::to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
             assert_eq!(json["encirclement"]["has_sea_supply"], port, "{json}");
             if !port { assert_eq!(json["encirclement"]["capturing_faction_id"], 1); }
+            assert_eq!(crate::board::REQUEST_SCANS.load(Ordering::Relaxed),1);
             let api = REQUEST_PORT_CHECKS.swap(0, Ordering::Relaxed);
             let response = process_cell_action_for_user(&state, "127.0.0.1", 1, paint(0, 1)).await;
             let ws = REQUEST_PORT_CHECKS.swap(0, Ordering::Relaxed);

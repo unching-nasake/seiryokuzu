@@ -1298,7 +1298,7 @@ pub async fn get_board_cell(
                 crate::board::CellEncirclementPreliminary::Resolved(diag) => diag,
                 crate::board::CellEncirclementPreliminary::NeedsAllySeaSupply {
                     encircled_diag,
-                    adjacent_enemy_fids,
+                    adjacent_enemy_fids, touched_seas,
                 } => {
                     // 沿岸クラスタかつ自勢力発進港なし、または複数隣接敵の同一敵同盟判定時のみ必要範囲の支援情報を照会する
                     let support =
@@ -1325,7 +1325,7 @@ pub async fn get_board_cell(
                             allies.iter().any(|&a| a != 0 && a != faction_id)
                         })
                     });
-                    if !has_relevant_ally {
+                    if !has_relevant_ally || touched_seas.is_empty() {
                         if same_enemy_side {
                             encircled_diag
                         } else {
@@ -1336,7 +1336,7 @@ pub async fn get_board_cell(
                     } else {
                         let port_factions = crate::board::collect_sea_supply_factions(
                             faction_id,
-                            &enemy_fids,
+                            &adjacent_enemy_fids,
                             Some(&support),
                         );
                         let state_bg = Arc::clone(&state);
@@ -1360,6 +1360,22 @@ pub async fn get_board_cell(
                                 return crate::board::CellEncirclementDiagnosis::not_encircled(
                                     encirclement_required,
                                 );
+                            }
+                            // 同じ確定版なら境界敵・海域は予備診断で確定済み。競合時は従来の再診断に戻す。
+                            if state_bg.snapshot_version.load(Ordering::Acquire) == detail_version.0
+                                && state_bg.diplomacy_cache_epoch.load(Ordering::Acquire) == detail_version.2 {
+                                let topo = board.get_or_build_terrain_topology();
+                                let ports = state_bg.get_or_build_factions_port_seas(
+                                    &board, cur_season, cur_map_gen, &topo, &port_factions);
+                                if crate::board::allied_ports_reach(faction_id,&touched_seas,&ports,&port_factions) {
+                                    return crate::board::CellEncirclementDiagnosis {
+                                        has_sea_supply: true, cluster_size: encircled_diag.cluster_size,
+                                        ..crate::board::CellEncirclementDiagnosis::not_encircled(encirclement_required)
+                                    };
+                                }
+                                return if same_enemy_side { encircled_diag } else {
+                                    crate::board::CellEncirclementDiagnosis::not_encircled(encirclement_required)
+                                };
                             }
                             crate::board::inspect_cell_encirclement_with_port_seas(
                                 &board,

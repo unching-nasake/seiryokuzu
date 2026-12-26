@@ -1171,8 +1171,9 @@ fn inspect_cell_encirclement_preliminary_resolves_without_allies_unless_coastal_
     match res_needs_ally {
         CellEncirclementPreliminary::NeedsAllySeaSupply {
             encircled_diag,
-            adjacent_enemy_fids,
+            adjacent_enemy_fids, touched_seas,
         } => {
+            assert!(!touched_seas.is_empty());
             assert!(encircled_diag.is_encircled);
             assert!(!encircled_diag.has_sea_supply);
             assert_eq!(encircled_diag.capturing_faction_id, Some(1));
