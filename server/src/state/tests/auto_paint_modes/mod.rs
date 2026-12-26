@@ -9,7 +9,7 @@ mod recolor_and_defense;
 async fn check_member_paint_order(mode: &str, strategy: &str) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
-    // 周囲を海にし、(15, 15) だけ自勢力陸地にする
+    // (15, 15) の自領に他勢力を隣接させ、両メンバーが重ね塗りできるようにする
     let mut board = Board::from_terrain(100, 100, &vec![0u8; 100 * 100]);
     let idx = board.idx(15, 15);
     board.cells[idx].terrain = 1;
@@ -17,6 +17,12 @@ async fn check_member_paint_order(mode: &str, strategy: &str) {
     board.cells[idx].color_id = 4;
     board.cells[idx].layers = 1;
     board.cells[idx].set_core(true);
+
+    let neighbor = board.idx(16, 15);
+    board.cells[neighbor].terrain = 1;
+    board.cells[neighbor].faction_id = 2;
+    board.cells[neighbor].layers = 1;
+    board.cells[neighbor].set_core(true);
 
     let state = AppState::new(test_config(), pool, board, params, 1);
     {

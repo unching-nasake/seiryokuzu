@@ -1016,7 +1016,7 @@ async fn auto_paint_reinforces_up_to_max_layers_limit_in_default_and_defend_mode
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let limit = crate::board::MAX_LAYERS_LIMIT;
-    // 周囲を海(0)にし、2勢力それぞれ1マス陸地を配置して拡大先なしの重ね塗り上限到達を検証
+    // 周囲を海(0)にし、隣接する2勢力の陸地を1マスずつ配置して拡大先なしの重ね塗り上限到達を検証
     let mut board = Board::from_terrain(100, 100, &vec![0u8; 100 * 100]);
     let idx1 = board.idx(20, 20);
     board.cells[idx1].terrain = 1;
@@ -1025,7 +1025,7 @@ async fn auto_paint_reinforces_up_to_max_layers_limit_in_default_and_defend_mode
     board.cells[idx1].layers = limit - 2;
     board.cells[idx1].set_core(true);
 
-    let idx2 = board.idx(40, 40);
+    let idx2 = board.idx(21, 20);
     board.cells[idx2].terrain = 1;
     board.cells[idx2].faction_id = 2;
     board.cells[idx2].color_id = 6;
@@ -1084,7 +1084,7 @@ async fn auto_paint_reinforces_up_to_max_layers_limit_in_default_and_defend_mode
     {
         let b = state.board.read();
         assert_eq!(b.cells[b.idx(20, 20)].layers, limit);
-        assert_eq!(b.cells[b.idx(40, 40)].layers, limit);
+        assert_eq!(b.cells[b.idx(21, 20)].layers, limit);
     }
     let ap1: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
         .fetch_one(&state.pool)
@@ -1104,13 +1104,13 @@ async fn auto_paint_reinforces_up_to_max_layers_limit_in_default_and_defend_mode
 
 #[tokio::test]
 async fn auto_paint_default_prioritizes_expansion_until_touching_another_faction() {
-    // ケースA: 未交戦の他勢力に斜めで接していれば、拡張5マス・外周優先重ね塗り5回に配分する
+    // ケースA: 未交戦の他勢力に斜めで接していれば、国境の1マスだけを上限まで強化し、残りは拡張する
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
-        // 他勢力の上下左右は海で固定し、どこへ拡張しても直交接触できないようにする。
+        // 他勢力の周囲は (20,20) 以外を海にし、拡張しても国境が増えないようにする。
         let mut terrain = vec![1u8; 50 * 50];
-        for (x, y) in [(18, 19), (20, 19), (19, 18), (19, 20)] {
+        for (x, y) in [(18, 19), (20, 19), (19, 18), (19, 20), (18, 18), (18, 20), (20, 18)] {
             terrain[y * 50 + x] = 0;
         }
         let mut board = Board::from_terrain(50, 50, &terrain);
@@ -1162,12 +1162,9 @@ async fn auto_paint_default_prioritizes_expansion_until_touching_another_faction
             assert_eq!(b.cells[b.idx(20, 20)].faction_id, 1);
             let owned: Vec<_> = b.cells.iter().filter(|c| c.faction_id == 1).collect();
             let total_layers: u32 = owned.iter().map(|c| c.layers as u32).sum();
-            assert_eq!(owned.len(), 9 + 5, "10APのうち5APが拡張(5マス)に使われるべき");
-            assert_eq!(total_layers, (9 + 5) + 5, "残り5APが重ね塗り(5回)に使われるべき");
-            assert_eq!(
-                b.cells[b.idx(21, 21)].layers, 1,
-                "外周が1層残っている間は内陸(21,21)は重ね塗りされないべき"
-            );
+            assert_eq!(b.cells[b.idx(20, 20)].layers, 3);
+            assert_eq!(owned.len(), 9 + 8, "国境が上限に達したら残りは拡張する");
+            assert_eq!(total_layers, 9 + 8 + 2, "空き地側や内陸は1層のまま");
         }
         let rem_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
             .fetch_one(&state.pool)

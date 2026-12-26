@@ -85,16 +85,16 @@ pub(super) fn run_all_mode_for_user(
         initial_budget
     };
     let mut seed_tried = false;
-    // 基本枠で拡張後、周囲が空き地だけなら防衛を残りの拡張後まで保留する。
+    // 基本枠で拡張後、他勢力と接していなければ防衛を残りの拡張後まで保留する。
     let mut defense_pending = balanced_default;
     // 初手の前に境界を共有キャッシュへ登録し、前半・後半を通じて初接触だけを監視する。
     let mut watching_contact = false;
     if balanced_default && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
         let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
-        if caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()).is_none() {
-            return;
-        }
-        watching_contact = !caches.borders.has_contact(user.fid);
+        let Some(no_contact) = caches.borders.no_contact(
+            &world.board, user.fid, owned, || cfg.is_tick_budget_exceeded(),
+        ) else { return };
+        watching_contact = no_contact;
     }
     let total_passes = if balanced_default { 3 } else { 1 };
     for pass in 0..total_passes {
@@ -596,23 +596,18 @@ pub(super) fn run_all_mode_for_user(
                 break;
             }
             let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
-            match caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()) {
+            match caches.borders.no_contact(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()) {
                 None => return,
                 Some(true) if pass == 0 => continue,
                 Some(true) => break,
                 Some(false) => defense_pending = false,
             }
-            let border_target = if cfg.has_live_war(user.fid, &world.extinct_set) {
-                DefenseBorderTarget::AllWarOpponents
-            } else {
-                DefenseBorderTarget::AllOuter
-            };
             world.run_defense_reinforce_for_user(
                 cfg,
                 caches,
                 user,
                 user_reinforce_limit,
-                border_target,
+                DefenseBorderTarget::DefaultBorders,
                 turn,
                 rng,
             );

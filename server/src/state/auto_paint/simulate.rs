@@ -1317,12 +1317,12 @@ pub(super) mod connectivity_scheduling_tests {
 
     #[test]
     fn auto_paint_default_splits_remaining_ap_at_first_contact() {
-        for (enemy, claims, layers) in [(565, 7, 3), (568, 9, 1), (561, 5, 5)] {
+        for (enemy, claims, layers) in [(565, 7, 3), (568, 9, 1), (561, 7, 3)] {
             check_contact(enemy, claims, layers);
         }
     }
 
-    // 一本道で4歩目・7歩目・開始時から斜めに接する。
+    // 一本道で4歩目・7歩目・開始時から斜めに接する。国境は最大3マスで、各1回だけ強化できる。
     fn check_contact(enemy: usize, claims: usize, layers: i32) {
         let mut terrain = vec![0; 50 * 50];
         terrain[510..=524].fill(1);

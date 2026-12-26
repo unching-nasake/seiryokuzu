@@ -1,15 +1,9 @@
 use super::*;
 
-/// 自領から隣接する陸地への有向辺を数える。空き地か他勢力かは交戦状態に依存しない。
-#[derive(Default, Debug, PartialEq)]
-struct Edges {
-    neutral: usize,
-    foreign: usize,
-}
-
+/// 自領から他勢力の陸地への有向辺を数える。交戦状態には依存しない。
 #[derive(Default)]
 pub(super) struct Borders {
-    by_faction: HashMap<u16, Edges>,
+    by_faction: HashMap<u16, usize>,
     #[cfg(test)]
     visits: usize,
 }
@@ -25,22 +19,28 @@ fn neighbors(board: &Board, x: usize, y: usize, mut visit: impl FnMut(u16)) {
     }
 }
 
+pub(super) fn touches_foreign_land(board: &Board, x: usize, y: usize, fid: u16) -> bool {
+    let mut contact = false;
+    neighbors(board, x, y, |other| contact |= other != 0 && other != fid);
+    contact
+}
+
 impl Borders {
     pub(super) fn has_contact(&self, fid: u16) -> bool {
-        self.by_faction.get(&fid).is_some_and(|edges| edges.foreign > 0)
+        self.by_faction.get(&fid).is_some_and(|&count| count > 0)
     }
 
-    pub(super) fn only_neutral(
+    pub(super) fn no_contact(
         &mut self,
         board: &Board,
         fid: u16,
         owned: &[(usize, usize)],
         mut expired: impl FnMut() -> bool,
     ) -> Option<bool> {
-        let edges = match self.by_faction.entry(fid) {
+        let count = match self.by_faction.entry(fid) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let mut edges = Edges::default();
+                let mut count = 0;
                 // 同Tickの再取得で所有一覧に同じ座標が複数残る場合がある。
                 let mut seen = HashSet::new();
                 for (i, &(x, y)) in owned.iter().enumerate() {
@@ -56,17 +56,15 @@ impl Borders {
                         continue;
                     }
                     neighbors(board, x, y, |other| {
-                        if other == 0 {
-                            edges.neutral += 1;
-                        } else if other != fid {
-                            edges.foreign += 1;
+                        if other != 0 && other != fid {
+                            count += 1;
                         }
                     });
                 }
-                entry.insert(edges)
+                entry.insert(count)
             }
         };
-        Some(edges.neutral > 0 && edges.foreign == 0)
+        Some(*count == 0)
     }
 
     // 変更セルから出る辺と、隣接勢力から変更セルへ入る辺を同時に差し替える。
@@ -81,15 +79,10 @@ impl Borders {
                 (new, other, true),
                 (other, new, true),
             ] {
-                if from == 0 || from == to {
+                if from == 0 || to == 0 || from == to {
                     continue;
                 }
-                if let Some(edges) = self.by_faction.get_mut(&from) {
-                    let count = if to == 0 {
-                        &mut edges.neutral
-                    } else {
-                        &mut edges.foreign
-                    };
+                if let Some(count) = self.by_faction.get_mut(&from) {
                     if add {
                         *count += 1;
                     } else {
@@ -138,11 +131,11 @@ fn auto_paint_default_shared_borders() {
     for _ in 0..8 {
         let mut separate = Borders::default();
         assert_eq!(
-            separate.only_neutral(&board, 1, &owned, || false),
+            separate.no_contact(&board, 1, &owned, || false),
             Some(true)
         );
         separate_visits += separate.visits;
-        assert_eq!(cache.only_neutral(&board, 1, &owned, || false), Some(true));
+        assert_eq!(cache.no_contact(&board, 1, &owned, || false), Some(true));
     }
     assert_eq!((separate_visits, cache.visits), (800_000, 100_000));
     let corner = board.idx(500, 200);
@@ -150,7 +143,7 @@ fn auto_paint_default_shared_borders() {
         board.cells[corner].faction_id = new;
         cache.transfer(&board, 500, 200, old, new);
         assert_eq!(
-            cache.only_neutral(&board, 1, &owned, || false),
+            cache.no_contact(&board, 1, &owned, || false),
             Some(new == 0)
         );
     }
@@ -166,23 +159,17 @@ fn auto_paint_default_last_neutral_and_extinction() {
     board.cells[2].faction_id = 2;
     let mut cache = Borders::default();
     let owned = [(0, 0), (1, 0), (0, 0)];
-    assert_eq!(cache.only_neutral(&board, 1, &owned, || true), None);
-    assert_eq!(cache.only_neutral(&board, 1, &owned, || false), Some(true));
+    assert_eq!(cache.no_contact(&board, 1, &owned, || true), None);
+    assert_eq!(cache.no_contact(&board, 1, &owned, || false), Some(true));
     board.cells[1].faction_id = 1;
     cache.transfer(&board, 1, 0, 0, 1);
-    assert_eq!(
-        cache.by_faction[&1],
-        Edges {
-            neutral: 0,
-            foreign: 1
-        }
-    );
+    assert_eq!(cache.by_faction[&1], 1);
     // 2が中央を奪取した後、3が右端の中核を奪って2が滅亡する。
     board.cells[1].faction_id = 2;
     cache.transfer(&board, 1, 0, 1, 2);
-    assert_eq!(cache.only_neutral(&board, 1, &owned, || false), Some(false));
+    assert_eq!(cache.no_contact(&board, 1, &owned, || false), Some(false));
     board.cells[1].faction_id = 0;
     board.cells[2].faction_id = 3;
     cache.invalidate_extinction(&board, 2, (2, 0), &[(1, 0)]);
-    assert_eq!(cache.only_neutral(&board, 1, &owned, || false), Some(true));
+    assert_eq!(cache.no_contact(&board, 1, &owned, || false), Some(true));
 }
