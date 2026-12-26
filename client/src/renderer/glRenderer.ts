@@ -1,3 +1,4 @@
+import { developmentSequence, canReadDevelopmentRects } from '../shared/developmentSequence';
 import { mapDevelopmentReady, type MapDevelopment } from './mapDevelopment';
 import { planUploads, type UploadRect } from '../shared/uploadRects';
 import {
@@ -1794,7 +1795,7 @@ export class BoardGLRenderer {
       const gen = this.lastDevBufferGen ?? undefined;
       if (this.pendingDevFull || this.pendingDevRects.length) uploadOnly = false;
       if (this.pendingDevFull) {
-        if (!this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, gen)) return;
+        if (!this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, gen) || this.pendingDevFull) return;
       } else if (this.pendingDevRects.length) {
         const rects = planUploads(this.pendingDevRects, this.lastDevWidth, this.lastDevHeight, 1);
         this.pendingDevRects = [];
@@ -2008,7 +2009,14 @@ export class BoardGLRenderer {
       devCells.byteLength === width * height ? devCells : devCells.subarray(0, width * height);
     // 共有配列(SAB)の全量転送でも GPU と committedDevCells が必ず同じ不変データになるよう先に退避する
     const snapshot = new Uint8Array(width * height);
-    snapshot.set(view);
+    const sequence = developmentSequence(devCells);
+    const before = sequence ? Atomics.load(sequence, 0) : 0;
+    if (!(before & 1)) snapshot.set(view);
+    if (sequence && (before & 1 || Atomics.load(sequence, 0) !== before)) {
+      // 書込完了通知で再描画する。復旧処理自体は継続できる。
+      this.pendingDevFull = true;
+      return true;
+    }
     const checkRestoreDev = this.restorePhase !== 'idle';
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this.devTex);
@@ -2110,8 +2118,14 @@ export class BoardGLRenderer {
     if (checkRestoreDev) {
       this.drainGlErrors();
     }
-    let scratch: Uint8Array | null = null;
-    let updatedAny = false;
+    const sequence = developmentSequence(devCells);
+    const before = sequence ? Atomics.load(sequence, 0) : 0;
+    if (sequence && ((before & 1) || !canReadDevelopmentRects(devCells, before))) {
+      this.pendingDevRects = rects;
+      return false;
+    }
+    // 全矩形を同じ確定版から退避してから GL へ渡す。
+    const patches = [];
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i];
       const x0 = Math.max(0, r.minX);
@@ -2122,14 +2136,18 @@ export class BoardGLRenderer {
       const rw = x1 - x0 + 1;
       const rh = y1 - y0 + 1;
       const need = rw * rh;
-      if (!scratch || scratch.length < need) {
-        scratch = new Uint8Array(need);
-      }
-      const sub = scratch.length === need ? scratch : scratch.subarray(0, need);
+      const sub = new Uint8Array(need);
       for (let row = 0; row < rh; row++) {
         const srcStart = (y0 + row) * width + x0;
         sub.set(devCells.subarray(srcStart, srcStart + rw), row * rw);
       }
+      patches.push({ x0, y0, rw, rh, sub });
+    }
+    if (sequence && Atomics.load(sequence, 0) !== before) {
+      this.pendingDevRects = rects;
+      return false;
+    }
+    for (const { x0, y0, rw, rh, sub } of patches) {
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
@@ -2147,9 +2165,8 @@ export class BoardGLRenderer {
           this.committedDevCells.set(sub.subarray(row * rw, (row + 1) * rw), dstStart);
         }
       }
-      updatedAny = true;
     }
-    if (!updatedAny) return true;
+    if (!patches.length) return true;
     if (checkRestoreDev) {
       try {
         this.assertNoGlError('開発度テクスチャの復旧部分転送に失敗しました');

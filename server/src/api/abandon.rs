@@ -821,9 +821,7 @@ pub async fn confirm_abandon_territory(
         }
         if let Some(dv) = dev_ver {
             if dev_diffs.len() <= crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD {
-                for chunk in dev_diffs.chunks(4000) {
-                    state.broadcast_diff_frame(encode_dev_diff_batch(dv, chunk));
-                }
+                state.broadcast_diff_frame(encode_dev_diff_batch(dv, &dev_diffs));
             }
         }
 

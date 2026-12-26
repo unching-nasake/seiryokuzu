@@ -857,7 +857,7 @@ async fn admin_update_rules_config_disabling_encirclement_clears_state_and_cache
 #[tokio::test]
 async fn dev_clamp_resync_boundary() {
     use std::sync::atomic::Ordering::Acquire;
-    for count in [12_000, 12_001] {
+    for count in [4_001, 12_000, 12_001] {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(17);
         let mut board = Board::from_terrain(1000, 500, &vec![1u8; 500_000]);
@@ -878,7 +878,8 @@ async fn dev_clamp_resync_boundary() {
         let mut frames = 0;
         while let Ok(frame) = diffs.try_recv() {
             assert_eq!(frame[0], crate::protocol::OP_SERVER_DEV_DIFF);
-            assert_eq!(u32::from_le_bytes(frame[9..13].try_into().unwrap()), 4000);
+            assert_eq!(u32::from_le_bytes(frame[9..13].try_into().unwrap()), count as u32);
+            assert_eq!(frame.len(), 13 + count * 5);
             frames += 1;
         }
         let mut resets = 0;
@@ -893,7 +894,7 @@ async fn dev_clamp_resync_boundary() {
             assert_eq!(event["dev_version"], state.dev_snapshot_version.load(Acquire));
             resets += 1;
         }
-        assert_eq!((frames, resets), if count == 12_000 { (3, 0) } else { (0, 1) });
+        assert_eq!((frames, resets), if count <= 12_000 { (1, 0) } else { (0, 1) });
     }
 }
 

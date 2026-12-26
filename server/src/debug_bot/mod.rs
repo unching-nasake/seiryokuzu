@@ -427,9 +427,7 @@ async fn run_step_checked_inner(
         if let Some(dv) = dev_ver {
             state.clear_dev_snapshot_cache();
             state.invalidate_factions_only_cache();
-            for chunk in tactical_plan.dev_diffs.chunks(4000) {
-                state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
-            }
+            state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, &tactical_plan.dev_diffs));
             for &fid in &tactical_plan.updated_dev_factions {
                 let mut affected = vec![i64::from(fid)];
                 if rules_cfg.protectorate_point_tribute_pct > 0 {

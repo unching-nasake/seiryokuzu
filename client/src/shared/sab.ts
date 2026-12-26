@@ -186,7 +186,7 @@ export function createBoardBuffers(
     try {
       rawCellsBuffer = new SharedArrayBuffer(rawSize);
       gpuTexBuffer = new SharedArrayBuffer(gpuSize);
-      devCellsBuffer = new SharedArrayBuffer(total);
+      devCellsBuffer = new SharedArrayBuffer(Math.ceil(total / 4) * 4 + 4);
       ctrlBuffer = new SharedArrayBuffer(16);
       sabEnabled = true;
     } catch {
@@ -205,7 +205,7 @@ export function createBoardBuffers(
 
   const rawCells = new Uint8Array(rawCellsBuffer);
   const gpuTex = new Uint8Array(gpuTexBuffer);
-  const devCells = new Uint8Array(devCellsBuffer);
+  const devCells = new Uint8Array(devCellsBuffer, 0, total);
   // 方式3Aでは全ゼロが空き陸地となるため、スナップショット受信前の未ロード領域を海センチネルで初期化する
   fillGpuTexWithSea(gpuTex);
 

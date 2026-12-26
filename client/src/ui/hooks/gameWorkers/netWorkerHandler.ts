@@ -1,3 +1,4 @@
+import { noteDevelopmentSequence } from '../../../shared/developmentSequence';
 import { beginMapDevelopment, noteMapDevelopment } from '../../../renderer/mapDevelopment';
 import { inspectContexts } from './inspectSync';
 import { isAtWarInDiplomacy } from '../serverEvent/helpers';
@@ -1890,6 +1891,7 @@ export function createNetWorkerMessageHandler(
             ? msg.dirtyRects
             : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
         if (curBuf.devCells) {
+          if (msg.devSequence !== undefined) noteDevelopmentSequence(curBuf.devCells, msg.devSequence);
           const gen = msg.bufferGen ?? params.bufferGenRef.current;
           if (msg.dirtyRects && msg.dirtyRects.length > 1) {
             renderer.uploadDevSubRects(curBuf.devCells, bw, bh, msg.dirtyRects, gen);

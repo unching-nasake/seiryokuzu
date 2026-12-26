@@ -1570,7 +1570,7 @@ if (typeof self !== 'undefined') {
         rawCells = new Uint8Array(msg.rawCellsBuffer);
         devCells =
           msg.devCellsBuffer && msg.devCellsBuffer.byteLength >= expectedCellsLen
-            ? new Uint8Array(msg.devCellsBuffer)
+            ? new Uint8Array(msg.devCellsBuffer, 0, expectedCellsLen)
             : devCells && devCells.length === expectedCellsLen
               ? devCells
               : new Uint8Array(expectedCellsLen);

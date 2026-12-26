@@ -478,10 +478,8 @@ pub(super) async fn commit_extinction_action(
                     .broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
             }
         } else {
-            for chunk in dev_diffs.chunks(4000) {
-                ctx.state
-                    .broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
-            }
+            ctx.state
+                .broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, &dev_diffs));
         }
     }
 

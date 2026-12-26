@@ -218,6 +218,63 @@ describe('BoardGLRenderer', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([true, false])('4001セルの最終要素が届くまで旧版のみを保存できる SAB=%s', sabEnabled => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 100, 50);
+    const cells = sabEnabled ? new Uint8Array(new SharedArrayBuffer(5004), 0, 5000) : new Uint8Array(5000);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    const ctx = { ...source, cells, conn: 1 };
+    beginMapDevelopment(cells, source);
+    noteMapDevelopment(cells, source, true);
+    renderer.overlayMode = 7;
+    renderer.uploadDevFull(cells, 100, 50, 1);
+    const sync = createDevelopmentSync({
+      getContext: () => ({ ...source, boardWidth: 100, boardHeight: 50, sabEnabled, devCells: cells }),
+      postMessage: () => renderer.uploadDevFull(cells, 100, 50, 1),
+    });
+    const bytes = new Uint8Array(13 + 4001 * 5);
+    const view = new DataView(bytes.buffer);
+    view.setBigUint64(1, 1n, true);
+    view.setUint32(9, 4001, true);
+    for (let i = 0; i <= 4000; i++) {
+      view.setUint16(13 + i * 5, i % 100, true);
+      view.setUint16(15 + i * 5, Math.floor(i / 100), true);
+      bytes[17 + i * 5] = 3;
+    }
+    sync.handleDiff(bytes.subarray(0, -5));
+    renderer.captureNeutralMap(ctx);
+    expect(renderer.getCommittedDevCells()?.every(v => !v)).toBe(true);
+    sync.handleDiff(bytes);
+    renderer.captureNeutralMap(ctx);
+    expect(renderer.getCommittedDevCells()?.every((v, i) => v === (i <= 4000 ? 3 : 0))).toBe(true);
+    renderer.dispose();
+  });
+
+  it('SABの2セル書込途中にモード7へ移っても中間値を公開しない', () => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 2, 1);
+    const cells = new Uint8Array(new SharedArrayBuffer(8), 0, 2);
+    const gate = new Int32Array(cells.buffer, 4);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    const ctx = { ...source, cells, conn: 1 };
+    beginMapDevelopment(cells, source);
+    noteMapDevelopment(cells, source, true);
+    renderer.uploadDevFull(cells, 2, 1, 1);
+    Atomics.add(gate, 0, 1);
+    cells[0] = 3;
+    renderer.overlayMode = 7;
+    flushFrames();
+    expect(renderer.getCommittedDevCells()).toBeNull();
+    expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+    cells[1] = 3;
+    Atomics.add(gate, 0, 1);
+    renderer.uploadDevSubRect(cells, 2, 1, 0, 0, 1, 0, 1);
+    flushFrames();
+    expect(renderer.getCommittedDevCells()).toEqual(new Uint8Array([3, 3]));
+    renderer.captureNeutralMap(ctx);
+    renderer.dispose();
+  });
+
   it('開発度HTTPだけを保留し同寸法再接続でも正本とGPU反映を待つ', async () => {
     vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
     const { gl } = createMockGl();

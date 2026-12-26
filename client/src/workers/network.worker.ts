@@ -1580,7 +1580,7 @@ function bindBuffers(
     rawCells = new Uint8Array(rawBuf);
     gpuTex = new Uint8Array(gpuBuf);
     devCells =
-      devBuf && devBuf.byteLength >= total ? new Uint8Array(devBuf) : new Uint8Array(total);
+      devBuf && devBuf.byteLength >= total ? new Uint8Array(devBuf, 0, total) : new Uint8Array(total);
     ctrl = ctrlBuf ? new Int32Array(ctrlBuf) : undefined;
   } else {
     rawCells = new Uint8Array(expectedRawBytes);
