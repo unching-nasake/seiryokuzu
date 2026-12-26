@@ -1183,6 +1183,27 @@ impl Board {
         own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
         sea_supply_support: Option<&super::SeaSupplySupport>,
     ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_with_supply_proof(x, y, faction_id, mode, requested_color_id,
+            cfg, rules, ids, condition, own_port_seas, sea_supply_support, None)
+    }
+
+    /// action_mutex を保持した同一操作の自国隣接確認のみを引き継ぐ。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_with_supply_proof(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+        ids: &[u16],
+        condition: Option<crate::protocol::PaintCondition>,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+        sea_supply_support: Option<&super::SeaSupplySupport>,
+        supplied_actor: Option<(usize, usize, u16)>,
+    ) -> Result<EvaluatedAction, ActionError> {
         if x>=self.width || y>=self.height {return Err(ActionError::OutOfBounds);}
         let cell = self.cells[self.idx(x, y)];
         if !cell.is_land() {
@@ -1306,6 +1327,9 @@ impl Board {
                     let priority = |id: &u16| (*id != faction_id, *id);
                     let adjacent = supply_priority(ids, faction_id)
                         .find(|&id| {
+                            if id == faction_id && supplied_actor == Some((x, y, id)) {
+                                return true;
+                            }
                             let ps = if id == faction_id { own_port_seas } else { None };
                             self.has_supplied_adjacent_faction_with_support(
                                 x,

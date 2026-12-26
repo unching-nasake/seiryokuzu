@@ -1032,3 +1032,31 @@ async fn coastal_reinforce_reuses_ports_until_inland_cut() {
         assert!(!std::sync::Arc::ptr_eq(&first, &cached()));
     }
 }
+
+#[tokio::test]
+async fn manual_enemy_evaluation_reuses_actor_supply() {
+    for remote in [false, true] {
+        let state = setup_alliance_paint().await;
+        if remote {
+            let mut b = state.board.write();
+            for x in 2..=10 {
+                let i = b.idx(x,10);
+                b.cells[i].faction_id = 1;
+                b.cells[i].layers = 1;
+                b.cells[i].set_core(x == 2);
+                b.mark_chunk_dirty(x,10);
+            }
+        }
+        crate::board::SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+        let reply = process_cell_action_for_user(&state, "127.0.0.1", 1, ClientActionMsg {
+            x: 11, y: 10, mode: ActionMode::Paint, color_id: 1,
+            confirm_war: None, expected_faction_id: Some(1), condition: None,
+        }).await;
+        assert_eq!(reply[1], STATUS_WAR_CONFIRM);
+        crate::board::SUPPLY_SEARCHES.with(|v| assert_eq!(
+            v.borrow().iter().filter(|&&fid| fid == 1).count(), usize::from(remote)));
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ap, 100);
+    }
+}

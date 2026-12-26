@@ -214,6 +214,7 @@ async fn prepare_paint_plan(
     let mut sea_supply_support = crate::board::SeaSupplySupport::new();
     let mut supply_owners = Vec::new();
     let mut overseas = false;
+    let mut supplied_actor = None;
     // action_mutex 内で同じ盤面・港版を事前評価と本評価に使用する。
     let needs_reinforce_ports = target == Some(fid) && fid != 0
         && matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored) && {
@@ -243,6 +244,7 @@ async fn prepare_paint_plan(
                     x, y, id, None, Some(&sea_supply_support),
                 ) {
                     overseas = false;
+                    if id == fid { supplied_actor = Some((x, y, id)); }
                     // これより優先度の高い未確定候補だけ共同参戦港を照合する。
                     break;
                 } else if paint && actor.allied {
@@ -255,7 +257,7 @@ async fn prepare_paint_plan(
         } else if paint && actor.allied && !cell.is_core() {
             // 自力で補給できれば評価結果を再利用。飛び地は支援で通常取得に変わるため再評価する。
             match evaluate_board_for_paint(
-                &board, &actor, msg, cost_cfg, rules_cfg, support, own_port_seas.as_deref(), Some(&sea_supply_support),
+                &board, &actor, msg, cost_cfg, rules_cfg, support, own_port_seas.as_deref(), Some(&sea_supply_support), None,
             ) {
                 Ok(eval) if !eval.is_enclave => domestic_eval = Some(eval),
                 _ => supply_owners.push(fid),
@@ -291,6 +293,7 @@ async fn prepare_paint_plan(
                 support,
                 None,
                 Some(&sea_supply_support),
+                None,
             );
             (actor, result)
         }).await.map_err(|e| {
@@ -309,6 +312,7 @@ async fn prepare_paint_plan(
             support,
             own_port_seas.as_deref(),
             Some(&sea_supply_support),
+            supplied_actor,
         )?
     };
     // AP・権限・開戦確認は操作者、旧中核復活と領土更新は経由国に帰属する。
@@ -580,9 +584,10 @@ fn evaluate_board_for_paint(
     ids: &[u16],
     own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
     sea_supply_support: Option<&crate::board::SeaSupplySupport>,
+    supplied_actor: Option<(usize, usize, u16)>,
 ) -> Result<EvaluatedAction, Vec<u8>> {
     board
-        .evaluate_supported_with_condition_and_ports_and_support(
+        .evaluate_with_supply_proof(
             msg.x as usize,
             msg.y as usize,
             actor.my_faction_id,
@@ -594,6 +599,7 @@ fn evaluate_board_for_paint(
             msg.condition,
             own_port_seas,
             sea_supply_support,
+            supplied_actor,
         )
         .map_err(|err| {
             encode_action_result(
