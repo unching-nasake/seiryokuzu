@@ -1489,6 +1489,7 @@ pub async fn get_board_cell(
                         &enemy_fids,
                         enc_req,
                         sc_req,
+                        cost_bg.encirclement_attack_discount_pct > 0,
                         |topo_ref| {
                             // 非中核・非接続・沿岸マスで実際に海上補給確認が必要なときだけ港海域を取得する
                             let port_factions = crate::board::collect_sea_supply_factions(

@@ -459,7 +459,9 @@ async fn get_board_cell_reports_encirclement_sea_supply_and_disabled_states() {
     assert_eq!(json2["encirclement"]["is_encircled"], false);
     assert_eq!(json2["encirclement"]["has_sea_supply"], true);
 
-    // 包囲陥落のみ無効・包囲攻撃ボーナス有効時: required_ticks=0, ticks=0 で包囲判定を返す
+    state.game_rules.write().supply_cut_abandon_ticks = 0;
+    state.cost_config.write().encirclement_attack_discount_pct = 30;
+    // 両期限無効・包囲攻撃ボーナス有効時: required_ticks=0, ticks=0 で包囲判定を返す
     state.game_rules.write().encirclement_capture_ticks = 0;
     state.invalidate_factions_cache();
     let resp3 = get_board_cell(

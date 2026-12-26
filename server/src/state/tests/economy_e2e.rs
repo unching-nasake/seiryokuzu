@@ -991,6 +991,7 @@ fn bench_cell_detail_snapshot_vs_dummy_board() {
                 &enemy_fids,
                 10,
                 10,
+                false,
                 |topo_ref| {
                     port_calls_after.fetch_add(1, Ordering::Relaxed);
                     Arc::new(crate::board::collect_faction_port_seas_for_faction(
