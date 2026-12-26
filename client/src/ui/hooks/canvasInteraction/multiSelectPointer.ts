@@ -258,7 +258,7 @@ export function handleMultiSelectPointerDown(
         cur.actionMode,
         effPaintColor
       );
-      deps.multiSelectCellStrokeRef.current = {
+      const stroke: MultiSelectCellStrokeState = {
         active: true,
         pointerId: e.pointerId,
         mode: strokeMode,
@@ -272,30 +272,30 @@ export function handleMultiSelectPointerDown(
         limitNotified: false,
         selectionGen: deps.multiSelectSelectionGenRef?.current,
       };
+      deps.multiSelectCellStrokeRef.current = stroke;
+      let changed = false;
       if (strokeMode === 'add') {
         const maxCells = resolveMultiSelectMaxCells(
           deps.stateRef.current.season,
           deps.stateRef.current.user
         );
         if (!existingCell && deps.multiSelectCellsRef.current.size >= maxCells) {
-          deps.multiSelectCellStrokeRef.current.limitNotified = true;
+          stroke.limitNotified = true;
           deps.addToast(`複数選択は最大 ${maxCells} マスまでです`, 'info');
         } else {
-          const added = deps.addMultiSelectCells(
+          changed = deps.addMultiSelectCells(
             [{ x: rawPos.x, y: rawPos.y, colorId: effPaintColor }],
             false
-          );
-          if (added > 0) {
-            deps.multiSelectCellStrokeRef.current.lastSoundAt = performance.now();
-            playSelectSound();
-          }
+          ) > 0;
         }
       } else {
-        const removed = deps.removeMultiSelectCells([{ x: rawPos.x, y: rawPos.y }]);
-        if (removed > 0) {
-          deps.multiSelectCellStrokeRef.current.lastSoundAt = performance.now();
-          playSelectSound();
-        }
+        changed = deps.removeMultiSelectCells([{ x: rawPos.x, y: rawPos.y }]) > 0;
+      }
+      if (changed) {
+        // 自分の追加・解除で進んだ世代を次の移動とピンチ判定の基準にする。
+        stroke.selectionGen = deps.multiSelectSelectionGenRef?.current;
+        stroke.lastSoundAt = performance.now();
+        playSelectSound();
       }
       return true;
     }
@@ -393,6 +393,7 @@ export function handleMultiSelectPointerMove(
           changed = deps.removeMultiSelectCells(batchCells) > 0;
         }
         if (changed) {
+          multiStroke.selectionGen = deps.multiSelectSelectionGenRef?.current;
           const nowMs = performance.now();
           if (nowMs - multiStroke.lastSoundAt >= 80) {
             multiStroke.lastSoundAt = nowMs;
@@ -498,6 +499,11 @@ export function handleMultiSelectPointerUp(deps: MultiSelectPointerDeps, e: Poin
 
   const multiStroke = deps.multiSelectCellStrokeRef.current;
   if (multiStroke && multiStroke.active && multiStroke.pointerId === e.pointerId) {
+    // 最後の移動イベントから指を離すまでの区間も補間する。
+    const renderer = deps.rendererRef.current;
+    if (e.pointerType === 'touch' && renderer) {
+      handleMultiSelectPointerMove(deps, e, renderer);
+    }
     deps.multiSelectCellStrokeRef.current = null;
     return true;
   }

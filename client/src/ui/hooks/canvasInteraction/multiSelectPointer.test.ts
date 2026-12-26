@@ -4,6 +4,8 @@ import { CELL_BYTES } from '../../../shared/protocol';
 import { createBoardBuffers } from '../../../shared/sab';
 import {
   handleMultiSelectClusterClick,
+  handleMultiSelectPointerDown,
+  handleMultiSelectPointerMove,
   handleMultiSelectPointerUp,
   interruptMultiSelectForPinch,
   type MultiSelectPointerDeps,
@@ -35,6 +37,62 @@ function setup(max = 10) {
     addToast: vi.fn(),
   } as unknown as MultiSelectPointerDeps;
 }
+
+describe('複数選択のマスを指でなぞる', () => {
+  const touch = (x: number) =>
+    ({ pointerId: 1, pointerType: 'touch', clientX: x, clientY: 0 }) as PointerEvent;
+
+  function setupStroke() {
+    const deps = setup();
+    const gen = { current: 0 };
+    const cells = deps.multiSelectCellsRef.current;
+    const renderer = {
+      screenToBoard: (x: number, y: number) => ({ x, y }),
+    } as NonNullable<MultiSelectPointerDeps['rendererRef']['current']>;
+    deps.rendererRef = { current: renderer };
+    deps.timelapseModeRef = { current: false };
+    deps.autoPaintEditActiveRef = { current: false };
+    deps.multiSelectToolRef.current = 'cell';
+    deps.multiSelectSelectionGenRef = gen;
+    deps.multiSelectCellStrokeRef = { current: null };
+    deps.multiSelectRectDragRef = { current: null };
+    // コントローラーと同様、選択を変更するたびに世代を進める。
+    deps.addMultiSelectCells = batch => {
+      for (const cell of batch) cells.set(cell.x, cell);
+      gen.current++;
+      return batch.length;
+    };
+    deps.removeMultiSelectCells = batch => {
+      for (const cell of batch) cells.delete(cell.x);
+      gen.current++;
+      return batch.length;
+    };
+    return { deps, gen, cells, renderer };
+  }
+
+  it('飛び越したマスと指を離した位置まで追加し、逆になぞると解除できる', () => {
+    const { deps, cells, renderer } = setupStroke();
+    handleMultiSelectPointerDown(deps, touch(0), false);
+    handleMultiSelectPointerMove(deps, touch(2), renderer);
+    expect([...cells.keys()]).toEqual([0, 1, 2]);
+    handleMultiSelectPointerMove(deps, touch(3), renderer);
+    handleMultiSelectPointerUp(deps, touch(4));
+    expect([...cells.keys()]).toEqual([0, 1, 2, 3, 4]);
+    handleMultiSelectPointerDown(deps, touch(4), false);
+    handleMultiSelectPointerMove(deps, touch(2), renderer);
+    handleMultiSelectPointerUp(deps, touch(0));
+    expect(cells.size).toBe(0);
+  });
+
+  it('別操作で世代が変わったら以降のマスを選択しない', () => {
+    const { deps, gen, cells, renderer } = setupStroke();
+    handleMultiSelectPointerDown(deps, touch(0), false);
+    gen.current++;
+    handleMultiSelectPointerMove(deps, touch(2), renderer);
+    handleMultiSelectPointerUp(deps, touch(4));
+    expect([...cells.keys()]).toEqual([0]);
+  });
+});
 
 describe('複数選択の塊選択', () => {
   const start = { x: 0, y: 0 };
