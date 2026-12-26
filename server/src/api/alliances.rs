@@ -1,6 +1,40 @@
 use super::*;
 use serde_json::{json, Value};
 
+// action_mutex 保持下で旧資格と変更後の資格を比較し、経過のある成分だけ再照合する。
+pub(super) async fn support_before_exit(
+    state: &AppState, tx: &mut sqlx::SqliteConnection, season: i64,
+) -> Result<Option<crate::db::support::Support>, sqlx::Error> {
+    if state.board.read().cell_encirclement.is_empty() {
+        return Ok(None);
+    }
+    crate::db::support::load_in_tx(tx, season, &Default::default()).await.map(Some)
+}
+
+pub(super) async fn sync_after_exit(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
+    before: Option<crate::db::support::Support>, supply_cut_enabled: bool,
+) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {
+    let Some(before) = before else { return Ok(None) };
+    let support = crate::db::support::load_in_tx(tx, season, &Default::default()).await?;
+    let mut owners = std::collections::HashSet::new();
+    for (&pair, allies) in &before {
+        if support.get(&pair) != Some(allies) {
+            owners.extend([pair.0, pair.1]);
+        }
+    }
+    if owners.is_empty() { return Ok(None) }
+    let wars = sqlx::query_as::<_, (u16, u16)>(
+        "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?",
+    ).bind(season).fetch_all(&mut **tx).await?.into_iter().collect();
+    let plan = crate::board::plan_supply_after_diplomacy(
+        &state.board.read(), Some(&owners), &wars, &support, supply_cut_enabled,
+    );
+    crate::db::delete_encirclement_cells_in_tx(tx, season, &plan.removed).await?;
+    crate::db::upsert_encirclement_cells_in_tx(tx, season, &plan.upserts).await?;
+    Ok(Some(plan))
+}
+
 pub(super) async fn list<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     season: i64,
@@ -390,6 +424,9 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut invitation_alliance = own;
     let mut recipient = None;
     let mut join = None;
+    let before = if matches!(action, AllianceAction::Leave { .. } | AllianceAction::Remove { .. } | AllianceAction::Disband { .. }) {
+        support_before_exit(state, &mut tx, season).await.map_err(db_err)?
+    } else { None };
     let private = matches!(
         action,
         AllianceAction::Invite { .. }
@@ -975,7 +1012,12 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
             .fetch_all(&mut *tx).await.map_err(db_err)?)
     } else { None };
+    let sync = sync_after_exit(state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0)
+        .await.map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
+    if let Some(plan) = sync {
+        state.board.write().apply_supply_tick_sync_in_place(&plan);
+    }
     if !private { state.invalidate_diplomacy_cache(); }
     for (mut users, title, body) in notices {
         users.retain(|&id| id != uid);

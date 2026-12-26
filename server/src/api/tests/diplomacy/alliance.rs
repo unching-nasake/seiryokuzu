@@ -301,6 +301,61 @@ async fn alliance_invitation_checks_enemies_and_transfers_leadership() {
 }
 
 #[tokio::test]
+async fn losing_joint_encirclement_clears_only_untracked_isolation_before_next_tick() {
+    use AllianceAction::*;
+    for (token, action, enabled) in [
+        ("tok_z", Leave { alliance_id: 1, expected_member_id: Some(2) }, false),
+        ("tok_x", Remove { alliance_id: 1, faction_id: 3, expected_member_id: Some(1), expected_target_member_id: Some(2) }, false),
+        ("tok_x", Disband { alliance_id: 1, expected_member_id: Some(1) }, false),
+        ("tok_z", Leave { alliance_id: 1, expected_member_id: Some(2) }, true),
+    ] {
+        let (state, addr, generation) = alliance_fixture().await;
+        state.game_rules.write().encirclement_capture_ticks = 10;
+        state.game_rules.write().supply_cut_abandon_ticks = if enabled { 10 } else { 0 };
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&state.pool).await.unwrap();
+        crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,2,1,"2026").await.unwrap();
+        {
+            let mut board = state.board.write();
+            for i in [505,506,507,605,606,607,705,706,707] {
+                board.cells[i].faction_id = if i == 606 { 2 } else if i == 607 { 3 } else { 1 };
+                board.cells[i].layers = 1;
+                board.cells[i].color_id = board.cells[i].faction_id as u8;
+            }
+            let chunks: Vec<_> = (0..board.total_chunks).collect();
+            board.mark_index_dirty_ids(&chunks);
+            board.cell_encirclement.insert(606, crate::board::CellEncirclement { owner_faction_id: 2, ticks: 9 });
+        }
+        sqlx::query("UPDATE factions SET territory_count=CASE WHEN id=1 THEN 8 ELSE 2 END, initial_core_used=100")
+            .execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,606,2,9)")
+            .execute(&state.pool).await.unwrap();
+        assert_eq!(alliance_op(&state, addr, &generation, token, action).await.status(), StatusCode::OK);
+        let ticks = sqlx::query_scalar::<_, u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=606")
+            .fetch_optional(&state.pool).await.unwrap();
+        assert_eq!(ticks, enabled.then_some(9));
+        assert_eq!(state.board.read().cell_encirclement.get(&606).map(|e| e.ticks), ticks);
+        if enabled { continue; }
+        let offer = propose_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_z"),
+            Json(CessionProposePayload {
+                target_faction_id: 1, mode: "partial".into(), spans: vec![[6,7,7]], expected_core_count: None,
+            })).await;
+        assert_eq!(offer.status(), StatusCode::OK);
+        let accepted = respond_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+            Path(1), Json(CessionRespondPayload {
+                accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None,
+            })).await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(state.board.read().cells[607].faction_id, 1);
+        state.execute_hourly_tick(true).await.unwrap();
+        assert_eq!(state.board.read().cells[606].faction_id, 2);
+        assert_eq!(state.board.read().cell_encirclement.get(&606).map(|e| e.ticks), Some(1));
+        assert_eq!(sqlx::query_scalar::<_,u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=606")
+            .fetch_one(&state.pool).await.unwrap(), 1);
+    }
+}
+
+#[tokio::test]
 async fn disband_requires_the_confirmed_leader_seat_after_rejoining() {
     use AllianceAction::*;
     let (state, addr, generation) = alliance_fixture().await;

@@ -531,6 +531,7 @@ async fn change(
         ));
     }
 
+    let mut release_sync = None;
     let rules = state.current_game_rules();
     let ev_tick = i64::from(state.current_tick_number());
     let ev_now = crate::db::now_rfc3339();
@@ -933,6 +934,9 @@ async fn change(
                     .map_err(db_err)?
                     .unwrap_or_default();
 
+            let before = if fid == suzerain {
+                super::alliances::support_before_exit(state, &mut tx, season).await.map_err(db_err)?
+            } else { None };
             sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
                 .bind(rel_id)
                 .bind(season)
@@ -942,6 +946,9 @@ async fn change(
 
             if fid == suzerain {
                 // 宗主国側からの平和的保護解除
+                release_sync = super::alliances::sync_after_exit(
+                    state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0,
+                ).await.map_err(db_err)?;
                 if rules.protectorate_rejoin_cooldown_ticks > 0 {
                     sqlx::query(
                         "INSERT OR REPLACE INTO protectorate_cooldowns (season_id, faction_id, remaining_ticks)
@@ -1197,6 +1204,9 @@ async fn change(
     };
 
     tx.commit().await.map_err(db_err)?;
+    if let Some(plan) = release_sync {
+        state.board.write().apply_supply_tick_sync_in_place(&plan);
+    }
 
     if !private {
         state.invalidate_diplomacy_cache();
