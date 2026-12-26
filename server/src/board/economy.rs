@@ -199,6 +199,7 @@ fn compute_weighted_chebyshev_distances(
 
 #[cfg(test)]
 thread_local! {
+    static HEAP_POPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SEA_ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PARTNER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -337,6 +338,14 @@ pub fn compute_board_economy(
             .map(Vec::as_slice)
             .unwrap_or(&[]);
 
+        // 距離を表示せず加算もない場合は、成分と正規港の海域だけで金額が確定する。
+        let flat = cost_cfg.core_distance_rate == 0.0 && matches!(details, UpkeepDetails::None);
+        let mut upkeep_u64 = 0u64;
+        let flat_cost = |idx: usize, no_port| {
+            let c = cells[idx];
+            occupied_cell_upkeep(0, rules.occupied_base_upkeep, cost_cfg, no_port,
+                c.has_old_core_history() && wars.contains(&war_pair_u16(fid, c.old_core_faction)))
+        };
         // 中核連結成分の沿岸セルを (sea_region_id -> 港座標一覧) として集める
         let mut own_ports_by_sea: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
         let mut land_occupied: Vec<(usize, usize, usize)> = Vec::new();
@@ -349,11 +358,16 @@ pub fn compute_board_economy(
                     let x = idx % width;
                     let y = idx / width;
                     if !cell.is_core() {
-                        land_occupied.push((idx, x, y));
+                        if flat {
+                            upkeep_u64 = upkeep_u64.saturating_add(flat_cost(idx, false));
+                        } else {
+                            land_occupied.push((idx, x, y));
+                        }
                     }
                     if has_sea {
                         for_each_adjacent_sea_region(sea_region_id, width, height, x, y, |sid| {
                             let list = own_ports_by_sea.entry(sid).or_default();
+                            if flat { return; }
                             if list.last() != Some(&(x, y)) {
                                 list.push((x, y));
                             }
@@ -365,7 +379,19 @@ pub fn compute_board_economy(
             }
         }
 
-        let mut upkeep_u64 = 0u64;
+        if flat {
+            for comp in overseas_comps.drain(..) {
+                let supplied = !own_ports_by_sea.is_empty() && comp.cells.iter().any(|&idx| {
+                    let mut found = false;
+                    for_each_adjacent_sea_region(sea_region_id, width, height, idx % width, idx / width,
+                        |sid| found |= own_ports_by_sea.contains_key(&sid));
+                    found
+                });
+                for &idx in &comp.cells {
+                    upkeep_u64 = upkeep_u64.saturating_add(flat_cost(idx, !supplied));
+                }
+            }
+        }
 
         // 1. 陸続き占領地の維持費（中核からの直接チェビシェフ距離）
         if !land_occupied.is_empty() {
@@ -499,6 +525,8 @@ pub fn compute_board_economy(
                     dijkstra_heap.push(Reverse((comp_dist[idx], idx)));
                 }
                 while let Some(Reverse((d, idx))) = dijkstra_heap.pop() {
+                    #[cfg(test)]
+                    HEAP_POPS.set(HEAP_POPS.get()+1);
                     if d > comp_dist[idx] {
                         continue;
                     }
@@ -745,6 +773,34 @@ mod tests {
             assert_eq!(PARTNER_VISITS.get(), 0);
             assert_eq!(baseline.cell_upkeeps, local.cell_upkeeps);
             assert_eq!(local.cell_upkeeps.len(), 1);
+        }
+    }
+
+    #[test]
+    fn flat_overseas_matches_detailed_upkeep() {
+        let mut terrain = vec![1; 500000];
+        terrain[1000..2000].fill(0);
+        let mut b = Board::from_terrain(1000,500,&terrain);
+        set_cell(&mut b,0,0,1,true,2);
+        set_cell(&mut b,1,0,1,false,1);
+        for i in 2000..52000 { b.cells[i].faction_id=1; b.cells[i].layers=1; }
+        b.cells[5000].old_core_faction=2;
+        b.cells[5000].set_old_core_ttl(5);
+        let cost = CostConfig { core_distance_rate: 0.0, ..Default::default() };
+        for mask in [None, Some(HashSet::from([0,1]))] {
+            let calc = |d| compute_faction_economy_with_upkeep_details(&b,1,
+                &HashSet::from([(1,2)]), &[], &cost, &GameRulesConfig::default(), mask.as_ref(), d);
+            SEA_ALLOCATIONS.set(0);
+            HEAP_POPS.set(0);
+            let reference = calc(UpkeepDetails::All);
+            if mask.is_none() {
+                assert_eq!(SEA_ALLOCATIONS.get(),1);
+                assert_eq!(HEAP_POPS.get(),50000);
+            }
+            SEA_ALLOCATIONS.set(0);
+            HEAP_POPS.set(0);
+            assert_eq!(calc(UpkeepDetails::None).by_faction,reference.by_faction);
+            assert_eq!((SEA_ALLOCATIONS.get(),HEAP_POPS.get()),(0,0));
         }
     }
 
