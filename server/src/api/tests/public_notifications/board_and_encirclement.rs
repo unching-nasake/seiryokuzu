@@ -1233,6 +1233,22 @@ async fn get_board_cell_reports_sea_supply_independently_of_mixed_independent_en
     assert_eq!(before.iter().find(|f| f.id == 4).unwrap().settlement_tribute_delta, -25);
     assert_eq!(before.iter().find(|f| f.id == 3).unwrap().settlement_tribute_delta, 25);
 
+    // SQLite 読み取り終了と盤面集計の間に開発確定を挟む。
+    sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(4,'ally_dev','h',30,4,?)")
+        .bind(&now).execute(&state.pool).await.unwrap();
+    let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let read = crate::api::admin_debug::AFTER_ACCOUNT_READ.scope(gate.clone(), accounts());
+    let change = async {
+        gate.0.notified().await;
+        let _action = state.action_mutex.lock().await;
+        sqlx::query("UPDATE users SET ap=0 WHERE faction_id=4").execute(&state.pool).await.unwrap();
+        state.board.write().cell_development[ally_port] = 4;
+        state.dev_snapshot_version.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        gate.1.notify_one();
+    };
+    let (mixed, ()) = tokio::join!(read, change);
+    assert_eq!(mixed.err().unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+
     // 外交照会だけが失敗した場合、共同参戦港なしと誤診断しない。
     sqlx::query("ALTER TABLE protectorates RENAME TO unavailable_protectorates")
         .execute(&state.pool).await.unwrap();

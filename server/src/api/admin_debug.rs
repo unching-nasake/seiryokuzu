@@ -134,6 +134,11 @@ pub(super) async fn build_admin_debug_accounts(
     Ok(accounts)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static AFTER_ACCOUNT_READ: Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+}
+
 pub(super) async fn build_admin_debug_accounts_snapshot(
     state: &AppState,
 ) -> Result<(i64, String, Vec<AdminDebugAccount>, Vec<FactionSummary>), Response> {
@@ -161,6 +166,7 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
         Ok(gen) => gen,
         Err(e) => return Err(api_internal_err("エンティティ世代取得失敗", e)),
     };
+    let version = FactionReadVersion::capture(state);
     let mut read_tx = match state.pool.begin().await {
         Ok(tx) => tx,
         Err(e) => return Err(api_internal_err("デバッグ一覧読み取りTX開始失敗", e)),
@@ -298,6 +304,10 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
         .await
         .map_err(|e| api_internal_err("管理者一覧用外交情報の取得失敗", e))?;
     read_tx.commit().await.map_err(|e| api_internal_err("管理者一覧読み取りTX終了失敗", e))?;
+    #[cfg(test)]
+    if AFTER_ACCOUNT_READ.try_with(|gate| gate.0.notify_one()).is_ok() {
+        AFTER_ACCOUNT_READ.with(Arc::clone).1.notified().await;
+    }
     let rules_cfg = state.current_game_rules();
     let cost_cfg = state.current_cost_config();
     let board_arc = Arc::clone(&state.board);
@@ -313,6 +323,10 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
     })
     .await
     .map_err(|e| api_internal_err("管理者一覧用収支の集計失敗", e))?;
+
+    if !version.unchanged(state) {
+        return Err(api_err(StatusCode::SERVICE_UNAVAILABLE, "集計中に勢力の状態が変わりました。再取得してください"));
+    }
 
     let factions: Vec<FactionSummary> = faction_rows
         .into_iter()
