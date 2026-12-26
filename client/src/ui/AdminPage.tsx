@@ -14,7 +14,7 @@ import {
 import { usePlayerFilters, useAuditFilters } from './admin/useAdminFilters';
 import { confirmMapReset, phaseConfirmation, phaseResult } from './admin/confirmations';
 import { matchesPendingApGrant, runAdminApGrant } from './admin/adminApGrant';
-import { usePendingAdminOperations } from './admin/pendingAdminOperations';
+import { adminBoardScope, usePendingAdminOperations } from './admin/pendingAdminOperations';
 import {
   buildManualTickConfirmMessage,
   manualTickPayload,
@@ -825,11 +825,10 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     if (!entityGeneration || !beginBusy()) return;
     const generation = statusGenRef.current;
     const adminKey = status?.admin_id ?? `session:${logoutIdRef.current}`;
-    const scope = JSON.stringify([adminKey, entityGeneration]);
+    const scope = JSON.stringify([adminKey, adminBoardScope(entityGeneration)]);
     const prevOp = pendingCaptures.get(scope) ?? null;
     const matchesPrev =
       prevOp !== null &&
-      prevOp.entityGeneration === entityGeneration &&
       prevOp.adminKey === adminKey;
     const op = matchesPrev
       ? { ...prevOp }
@@ -844,7 +843,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     pendingCaptures.set(scope, op);
     setNotice(null);
     try {
-      const res = await api.adminCaptureTimelapse(entityGeneration, op.operationId);
+      const res = await api.adminCaptureTimelapse(op.entityGeneration, op.operationId);
       if (!isCurrent(generation) || pendingCaptures.get(scope) !== op) return;
       pendingCaptures.delete(scope);
       setNotice({
@@ -945,7 +944,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       place_initial_core: seedPlaceCore,
     };
     const adminId = status?.admin_id ?? '';
-    const key = JSON.stringify(payloadBase);
+    const key = JSON.stringify({ ...payloadBase, entity_generation: adminBoardScope(entityGeneration) });
     const scopeKey = `${adminId}:${key}`;
     const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
@@ -953,6 +952,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         ? { ...prevOp }
         : {
             adminId,
+            entityGeneration,
             key,
             operationId:
               typeof globalThis.crypto?.randomUUID === 'function'
@@ -964,6 +964,8 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     try {
       const res = await api.adminDebugSeedFactions({
         ...payloadBase,
+        entity_generation: op.entityGeneration,
+        ...(prevOp ? { lookup_only: true } : {}),
         operation_id: op.operationId,
       });
       if (!isCurrent(generation) || pendingSeedOps.get(scopeKey) !== op) return;

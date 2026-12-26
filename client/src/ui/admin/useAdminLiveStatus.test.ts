@@ -6,7 +6,7 @@ import type { AdminDebugAccount, AdminStatus } from '../../shared/protocol';
 import type { AdminDebugTabProps } from './AdminDebugTab';
 import { AdminPage } from '../AdminPage';
 import { DebugPanel } from '../DebugPanel';
-import { PendingAdminOperationsContext, usePendingAdminOperations } from './pendingAdminOperations';
+import { adminBoardScope, PendingAdminOperationsContext, usePendingAdminOperations } from './pendingAdminOperations';
 import { FakeDocument } from '../testFakeDom';
 import { checkAdminSession } from './adminSession';
 import { useAdminLiveStatus } from './useAdminLiveStatus';
@@ -603,6 +603,14 @@ it('取得開始後に新しいSSEを受信した場合、古いadminMe結果で
   }
 });
 
+it('再起動後も永続世代とシーズンが一致する管理操作だけを照合する', () => {
+  const key = adminBoardScope('s2-b0123456789abcdef-m4-e7');
+  expect(adminBoardScope('s2-b1123456789abcdef-m0-e7')).toEqual(key);
+  expect(adminBoardScope('s2-b1123456789abcdef-m0-e8')).not.toEqual(key);
+  expect(adminBoardScope('s3-b1123456789abcdef-m0-e7')).not.toEqual(key);
+  expect(adminBoardScope('s2-binvalid-m0-e7')).not.toEqual(key);
+});
+
 it('地図から管理画面を開いて再認証し、戻っても結果不明のAP・手動Tickを同じIDで照合する', async () => {
   vi.useFakeTimers();
   const doc = new FakeDocument();
@@ -677,6 +685,7 @@ it('地図から管理画面を開いて再認証し、戻っても結果不明�
     await click('+2勢力生成');
     expect(seed).toHaveBeenCalledTimes(2);
     expect(seed.mock.calls[1][0].operation_id).toBe(firstSeedOpId);
+    expect(seed.mock.calls[1][0].lookup_only).toBe(true);
     await click('+2勢力生成');
     expect(seed).toHaveBeenCalledTimes(3);
     expect(seed.mock.calls[2][0].operation_id).not.toBe(firstSeedOpId);

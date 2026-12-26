@@ -9,7 +9,15 @@ export interface PendingCaptureOp {
   adminKey: string;
 }
 
+// 起動ごとに変わる部分は照合キーから外し、照会には記録時の完全な世代を送る。
+// 形式を確認できない世代は文字列全体の一致だけを許す。
+export function adminBoardScope(generation: string) {
+  const match = /^s(\d+)-b[0-9a-f]{16}-m\d+-e(\d+)$/.exec(generation);
+  return match ? ['board', match[1], match[2]] : ['exact', generation];
+}
+
 export interface PendingSeedOp {
+  entityGeneration: string;
   adminId: string;
   key: string;
   operationId: string;

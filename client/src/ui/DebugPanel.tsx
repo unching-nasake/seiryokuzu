@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { api, ApiError, getActiveAdminSessionId, setActiveAdminSessionId } from '../shared/api';
 import { isAdminSessionError, isUncertainAdminOperation } from './admin/adminSession';
 import { matchesPendingApGrant, runAdminApGrant } from './admin/adminApGrant';
-import { usePendingAdminOperations } from './admin/pendingAdminOperations';
+import { adminBoardScope, usePendingAdminOperations } from './admin/pendingAdminOperations';
 import {
   AdminDebugAccount,
   PALETTE_HEX,
@@ -284,7 +284,7 @@ export function DebugPanel({
       place_initial_core: true,
     };
     const adminId = snapshot?.admin_id ?? '';
-    const key = JSON.stringify(payloadBase);
+    const key = JSON.stringify({ ...payloadBase, entity_generation: adminBoardScope(entityGeneration) });
     const scopeKey = `${adminId}:${key}`;
     const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
@@ -292,6 +292,7 @@ export function DebugPanel({
         ? { ...prevOp }
         : {
             adminId,
+            entityGeneration,
             key,
             operationId:
               typeof globalThis.crypto?.randomUUID === 'function'
@@ -304,6 +305,8 @@ export function DebugPanel({
     try {
       const res = await api.adminDebugSeedFactions({
         ...payloadBase,
+        entity_generation: op.entityGeneration,
+        ...(prevOp ? { lookup_only: true } : {}),
         operation_id: op.operationId,
       });
       if (!isCurrentSession() || pendingSeedOps.get(scopeKey) !== op) return;
