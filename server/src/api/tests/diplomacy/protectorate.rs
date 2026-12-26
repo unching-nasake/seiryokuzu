@@ -211,6 +211,10 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     .await
     .unwrap();
     assert_eq!(war_att, Some(2));
+    let history: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT user_id,is_read FROM user_notifications WHERE title='独立戦争・開戦！' ORDER BY user_id",
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(history, vec![(u1, false), (u2, true)]);
 }
 
 #[tokio::test]

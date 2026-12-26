@@ -1141,8 +1141,11 @@ async fn change(
                 let party_msg = format!(
                     "保護国「{my_name}」が宗主国「{target_name}」からの保護を解除し、独立戦争を宣言しました{prot_broken_suffix}"
                 );
+                // Push 配信先からは除外した宣言者も、履歴には既読で含める。
+                let mut history_users = war_recipients.users[0].clone();
+                history_users.push(uid);
                 let party_rows = AppState::build_bulk_user_notifications(
-                    &war_recipients.users[0],
+                    &history_users,
                     "war",
                     "独立戦争・開戦！",
                     &party_msg,
