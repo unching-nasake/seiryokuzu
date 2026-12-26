@@ -420,6 +420,7 @@ export function handleAutoPaintPointerDown(
         pointerId: e.pointerId,
         mode: 'erase',
         visited: new Set([`${bx},${by}`]),
+        cameraVersion: renderer.cameraVersion,
         lastX: bx,
         lastY: by,
         limitNotified: false,
@@ -569,6 +570,7 @@ export function handleAutoPaintPointerDown(
       pointerId: e.pointerId,
       mode: strokeMode,
       visited: new Set([`${bx},${by}`]),
+      cameraVersion: renderer.cameraVersion,
       lastX: bx,
       lastY: by,
       limitNotified: firstRes.hitLimit,
@@ -663,7 +665,9 @@ export function handleAutoPaintPointerMove(
       if (tx !== cellStroke.lastX || ty !== cellStroke.lastY) {
         cellStroke.movedCell = true;
       }
-      const pts = rasterizeLine(cellStroke.lastX, cellStroke.lastY, tx, ty);
+      const pts = cellStroke.cameraVersion === renderer.cameraVersion
+        ? rasterizeLine(cellStroke.lastX, cellStroke.lastY, tx, ty) : [{ x: tx, y: ty }];
+      cellStroke.cameraVersion = renderer.cameraVersion;
       cellStroke.lastX = tx;
       cellStroke.lastY = ty;
       if (cellStroke.mode === 'erase') {

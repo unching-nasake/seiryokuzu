@@ -902,6 +902,8 @@ export class BoardGLRenderer {
   public resize(): void {
     if (this.disposed) return;
     const rect = this.canvas.getBoundingClientRect();
+    if (this.cachedCssWidth !== Math.max(1, rect.width) ||
+        this.cachedCssHeight !== Math.max(1, rect.height)) this.cameraVersion++;
     this.cachedCssWidth = Math.max(1, rect.width);
     this.cachedCssHeight = Math.max(1, rect.height);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -954,6 +956,7 @@ export class BoardGLRenderer {
       48,
       Math.max(this.getMinZoom(), Math.min(fitZoomX, fitZoomY))
     );
+    this.cameraVersion++;
     this.camera.cy -= (top - bottom) / (2 * this.camera.zoom);
     this.requestRender();
   }

@@ -263,6 +263,7 @@ export function handleMultiSelectPointerDown(
         pointerId: e.pointerId,
         mode: strokeMode,
         visited: new Set([k]),
+        cameraVersion: renderer.cameraVersion,
         lastX: rawPos.x,
         lastY: rawPos.y,
         snapshotBefore: new Map(deps.multiSelectCellsRef.current),
@@ -358,7 +359,9 @@ export function handleMultiSelectPointerMove(
       if (pos.x !== multiStroke.lastX || pos.y !== multiStroke.lastY) {
         multiStroke.movedCell = true;
       }
-      const pts = rasterizeLine(multiStroke.lastX, multiStroke.lastY, pos.x, pos.y);
+      const pts = multiStroke.cameraVersion === renderer.cameraVersion
+        ? rasterizeLine(multiStroke.lastX, multiStroke.lastY, pos.x, pos.y) : [pos];
+      multiStroke.cameraVersion = renderer.cameraVersion;
       multiStroke.lastX = pos.x;
       multiStroke.lastY = pos.y;
       const curSt = deps.stateRef.current;

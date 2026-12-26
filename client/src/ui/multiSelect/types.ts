@@ -143,6 +143,7 @@ export interface MultiSelectCellStrokeState {
   pointerId: number;
   mode: 'add' | 'remove';
   visited: Set<number>;
+  cameraVersion?: number;
   lastX: number;
   lastY: number;
   snapshotBefore: Map<number, MultiSelectCell>;

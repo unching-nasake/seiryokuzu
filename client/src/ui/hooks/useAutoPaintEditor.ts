@@ -74,6 +74,7 @@ export interface AutoPaintCellStrokeState {
   pointerId: number;
   mode: 'paint' | 'remove' | 'erase';
   visited: Set<string>;
+  cameraVersion?: number;
   lastX: number;
   lastY: number;
   limitNotified: boolean;

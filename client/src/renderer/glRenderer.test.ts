@@ -1,3 +1,5 @@
+import { handleMultiSelectPointerMove } from '../ui/hooks/canvasInteraction/multiSelectPointer';
+import { handleAutoPaintPointerMove } from '../ui/hooks/canvasInteraction/autoPaintPointer';
 import { beginMapDevelopment, noteMapDevelopment } from './mapDevelopment';
 import { createDevelopmentSync } from '../workers/developmentSync';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -179,6 +181,30 @@ describe('BoardGLRenderer', () => {
     expect(renderer.hasAppliedFactionColors(colors)).toBe(true);
     colors.set(1, { color_id: 4 });
     expect(renderer.hasAppliedFactionColors(colors)).toBe(false);
+    renderer.dispose();
+  });
+
+  it.each(['add', 'remove', 'paint', 'erase'])('ブラシ %s の補間は全体表示で区切り、同じ視点では連続する', mode => {
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 1000, 500);
+    Object.assign(renderer.camera, { cx: 10, cy: 10, zoom: 10 });
+    const stroke = { active: true, pointerId: 1, mode, lastX: 10, lastY: 10,
+      cameraVersion: renderer.cameraVersion, visited: new Set(), lastSoundAt: 0 };
+    const touched: number[] = [];
+    const batch = (points: {x: number}[]) => { touched.push(...points.map(p => p.x)); return 0; };
+    const deps = {
+      stateRef: { current: { boardWidth: 1000, boardHeight: 500 } },
+      multiSelectRectDragRef: {}, multiSelectCellStrokeRef: { current: stroke },
+      multiSelectCellsRef: { current: new Map() }, addMultiSelectCells: batch, removeMultiSelectCells: batch,
+      autoPaintRectTransformRef: {}, autoPaintRectDragRef: {}, autoPaintCellStrokeRef: { current: stroke },
+      applyAutoPaintCellStrokeBatch: batch, applyAutoPaintEraseAt: (x: number) => { touched.push(x); return {}; },
+    };
+    const move = mode === 'add' || mode === 'remove' ? handleMultiSelectPointerMove : handleAutoPaintPointerMove;
+    renderer.fitBoard();
+    move(deps as never, { pointerId: 1, clientX: 201, clientY: 150 } as PointerEvent, renderer);
+    const start = renderer.screenToBoard(201, 150).x;
+    expect(touched).toEqual([start]);
+    move(deps as never, { pointerId: 1, clientX: 205, clientY: 150 } as PointerEvent, renderer);
+    expect(touched).toEqual(Array.from({ length: renderer.screenToBoard(205, 150).x - start + 1 }, (_, i) => start + i));
     renderer.dispose();
   });
 
