@@ -179,6 +179,19 @@ interface Props {
   onToast?: (message: string, kind: 'error' | 'success') => void;
 }
 
+export function ceasefireScope(
+  pairs: [number, number][] | null | undefined, fid: number | undefined,
+  name: (id: number) => string, waiting: [number, number][],
+): string {
+  if (!pairs) return '旧形式の予約です。発効時の代表資格で判定します。';
+  const waits = new Set(waiting.map(([a, b]) => Math.min(a, b) + ':' + Math.max(a, b)));
+  const list = pairs.map(([a, b]) => name(a) + '－' + name(b) +
+    (waits.has(a + ':' + b) ? '（待機解除）' : '（交戦終了）'));
+  const own = fid && pairs.some(pair => pair.includes(fid));
+  return '対象 ' + list.join('、') + '。' + (fid && !own ? '自勢力は対象外です。' : '') +
+    '対象外の交戦・待機は続きます。';
+}
+
 export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props) {
   const [busy, setBusy] = useState(false);
   const fid = actor?.faction_id;
@@ -223,7 +236,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       return m ? (m.current_name ?? m.name) : '#' + id;
     };
     const joinPlan = canJoin && fid ? buildCampaignJoinConfirmMessage(members.filter(m => !c.closed?.some(([who, opp]) => who === fid && opp === m.id)), fid, diplomacy) : null;
-    const cease = '承認後も発効まで交戦は続きます。合意した両代表の間で、発効時に同盟に残る参戦勢力の交戦のみを終了します。脱退済みの勢力との戦争は継続します。';
+    const cease = '承認後も発効まで交戦は続きます。承認時に合意した交戦・参戦待機のうち、発効時も双方の参戦資格が有効な組だけを終了します。後から加わった交戦・待機は続きます。';
     const otherWars = new Set<number>();
     const checkOtherWars = members.some(m => m.joined && !m.enemies.length);
     for (const w of checkOtherWars ? diplomacy.wars : []) {
@@ -308,10 +321,12 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
             expected_immediate: joinPlan.immediateIds,
             expected_waiting: joinPlan.deferredIds,
           },
-          joinPlan.message
+          (c.schedules?.some(s => s.pairs?.length)
+            ? '今回の参戦で始まる交戦・待機は、承認済みの一括停戦の対象外です。\n' : '') + joinPlan.message
         )}>参戦する</button>}
       {sources.map(s => s.schedules?.map(p => <strong key={s.id+'-'+p.from+'-'+p.to}>
         {name(p.from)}・{name(p.to)} 一括停戦発効まであと {p.effective_in} Tick
+        <br />{ceasefireScope(p.pairs, fid, name, s.waiting)}
       </strong>) ?? (s.effective_in != null && <strong key={s.id}>一括停戦発効まであと {s.effective_in} Tick</strong>))}
       {leader && (c.schedules || c.effective_in == null) && <>
         {outgoing.map(o => <div key={o.id}>{name(o.to)} に一括停戦提案中{ceasefireTiming(o)}

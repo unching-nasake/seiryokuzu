@@ -136,6 +136,27 @@ async fn signed_wait_survives_loss_of_last_joint_battle_until_due() {
 }
 
 #[tokio::test]
+async fn campaign_countdown_lists_only_signed_fronts() {
+    let (state, addr, _) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    let wars = crate::db::wars::list(&state.pool, 1).await.unwrap();
+    assert!(wars[0]["effective_in"].is_null());
+    assert_eq!(wars[0]["schedules"][0]["pairs"], serde_json::json!([[1,2]]));
+    assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
+    assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+        .fetch_all(&state.pool).await.unwrap(), vec![(2,3)]);
+}
+
+#[tokio::test]
 async fn replacement_front_needs_a_new_signature_and_effective_tick() {
     let (state, addr, generation) = alliance_fixture().await;
     sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
