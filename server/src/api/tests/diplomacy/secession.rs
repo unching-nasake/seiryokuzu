@@ -5,7 +5,11 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let board = Board::from_terrain(250, 250, &vec![1u8; 250 * 250]);
-    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    // 一連の確認・競合・再保存を時間経過による認証枠の回復に依存させない。
+    let mut fixture = AppState::new(test_config(), pool, board, params, 1);
+    fixture.ip_limiter = crate::auth::RateLimiter::with_burst(32.0, 10.0);
+    fixture.account_limiter = crate::auth::RateLimiter::with_burst(32.0, 10.0);
+    let state = Arc::new(fixture);
     *state.phase_override.write() = Some(SeasonPhase::Active);
 
     let leader = insert_test_user(&state.pool, "sec_leader", "tok_sec_l").await;

@@ -1279,8 +1279,12 @@ async fn update_auto_paint_partial_merge_and_same_field_version_conflict() {
     assert_eq!(latest["auto_paint_pct"], 50);
 
     // 再起動後にも項目別の版が残ることを確認し、認証レート制限は前半から分離する。
-    let state = Arc::new(AppState::new(test_config(), state.pool.clone(),
-        Board::from_terrain(50, 50, &vec![1u8; 2500]), MapGenParams::default_with_seed(1), 1));
+    // 一連の確認・競合・再保存を時間経過による認証枠の回復に依存させない。
+    let mut fixture = AppState::new(test_config(), state.pool.clone(),
+        Board::from_terrain(50, 50, &vec![1u8; 2500]), MapGenParams::default_with_seed(1), 1);
+    fixture.ip_limiter = crate::auth::RateLimiter::with_burst(32.0, 10.0);
+    fixture.account_limiter = crate::auth::RateLimiter::with_burst(32.0, 10.0);
+    let state = Arc::new(fixture);
     *state.phase_override.write() = Some(SeasonPhase::Active);
     let save = |patch| update_auto_paint(ConnectInfo(addr), State(state.clone()),
         auth_headers("tok_ap_ver"), Json(patch));
