@@ -689,14 +689,26 @@ async fn simultaneous_alliance_defense_and_separate_ceasefire_broadcast_one_camp
 #[tokio::test]
 async fn issue10_same_tick_truce_expiry_and_joint_ceasefire_suppresses_war_start_log_and_notice() {
     let state = state_with_expiring_alliance_truce().await;
+    for sql in ["DELETE FROM war_wait", "DELETE FROM diplomacy_wars", "DELETE FROM war_members", "DELETE FROM campaigns"] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(), 1, 1, 2, "2026").await.unwrap();
+    let events = "SELECT event FROM campaign_events WHERE war_id=? ORDER BY id";
+    let initial: Vec<String> = sqlx::query_scalar(events).bind(war).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(initial.len(), 1);
     // 同じTickで一括停戦が発効する予約を入れる（advance内で membership_clock が +1 されて 1 になる）
-    sqlx::query("INSERT INTO ceasefire_schedules (season_id, war_id, sender, recipient, effective_tick) VALUES (1, 1, 1, 2, 1)")
-        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO ceasefire_schedules (season_id, war_id, sender, recipient, effective_tick) VALUES (1, ?, 1, 2, 1)")
+        .bind(war).execute(&state.pool).await.unwrap();
 
     let (sender, mut rx) = tokio::sync::mpsc::channel(16);
     state.register_ws_user_sender(3, "truce_test".to_string(), sender);
     state.execute_hourly_tick(true).await.unwrap();
 
+    assert_eq!(sqlx::query_scalar::<_, String>(events).bind(war).fetch_all(&state.pool).await.unwrap(), initial);
+    let ends: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT faction_a, faction_b FROM timelapse_events WHERE kind='war_ended'")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(ends, vec![(1, 2)]);
     let mut expiry = None;
     while let Ok(frame) = rx.try_recv() {
         if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {

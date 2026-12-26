@@ -608,7 +608,7 @@ pub async fn resume_at_tick(
 
 #[derive(Clone,Copy)]
 pub struct Resumption {
-    war: i64,
+    pub(crate) war: i64,
     pub defender: i64,
     pub attacker: i64,
     pub joining: bool,
@@ -655,9 +655,6 @@ pub async fn resume_detail(
               .bind(season).bind(a).bind(b).execute(&mut *db).await?;
             let after = active_factions(db, war).await?;
             let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
-            if !entrants.is_empty() {
-                record_participation(db, war, &now, &entrants).await?;
-            }
             // 再開ペアが実際に現同盟同士の一括停戦対象と代表を変える場合だけ該当提案を失効させる
             sqlx::query(
                 "DELETE FROM war_offers
@@ -687,6 +684,9 @@ pub async fn resume_detail(
 impl Resumption {
     // Tick 内の一括停戦で取り消されなかった交戦だけを録画する。
     pub async fn record_event(self, db: &mut SqliteConnection, season: i64, tick: i64) -> Result<(), sqlx::Error> {
+        if self.joining {
+            record_participation(db, self.war, &super::now_rfc3339(), &[self.defender]).await?;
+        }
         let payload = serde_json::json!({
             "faction_id": self.defender,
             "war_id": self.war,
