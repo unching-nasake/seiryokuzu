@@ -173,6 +173,7 @@ pub async fn get_diplomacy(
         None
     };
 
+    let mut points_generation = None;
     let (
         public_data,
         resolved_uid,
@@ -190,6 +191,7 @@ pub async fn get_diplomacy(
     ) =
         if let Some((_lifecycle_guard, locked_season_id, uid, mut tx)) = auth_tx_and_uid {
             season_id = locked_season_id;
+            points_generation = Some(state.persistent_board_generation.load(Ordering::Acquire).to_string());
             let map_generation = state.map_generation.load(Ordering::Acquire);
             let data = match load_diplomacy_public_in_tx(&mut tx, season_id, map_generation).await {
                 Ok(d) => Arc::new(d),
@@ -449,6 +451,7 @@ pub async fn get_diplomacy(
         "alliance_invites": invites,
         "alliance_requests": requests,
         "alliance_generation": generation,
+        "points_generation": points_generation,
         "alliance_max_members": rules.alliance_max_members,
         "alliance_rejoin_cooldown_ticks": rules.alliance_rejoin_cooldown_ticks,
         "alliance_rejoin_remaining_ticks": remaining_ticks,

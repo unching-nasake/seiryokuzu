@@ -1112,6 +1112,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       onToast,
     };
 
+    Object.assign(baseProps.diplomacy, { points_generation: "7", alliance_generation: "boot-a" });
     if (status === 500) {
       for (const request of [false, true]) {
         let release!: () => void;
@@ -1202,10 +1203,13 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     }
     expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('l-10');
     clearStoredPendingSendOpsForTests();
-    act(() => render(h(FactionPointsPanel, { ...baseProps, diplomacy: { ...baseProps.diplomacy, map_generation: 8 } }), root));
+    act(() => render(h(FactionPointsPanel, { ...baseProps, diplomacy: { ...baseProps.diplomacy, points_generation: "8" } }), root));
     expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, seasonId: 2 }), root));
     expect(checks()).toHaveLength(0);
+    act(() => render(h(FactionPointsPanel, { ...baseProps, actor: { ...baseProps.actor, id: 11 } }), root));
+    expect(checks()).toHaveLength(0);
+    baseProps.diplomacy.alliance_generation = "boot-b";
     // 2) タブ往復・モーダル再表示を模擬してアンマウント→再マウント、さらに別入力を行っても未確定送金は残る
     act(() => render(null, root));
     act(() => render(h(FactionPointsPanel, baseProps), root));
@@ -1371,6 +1375,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     act(() => emit(reqBtn, 'click'));
     expect(reqSpy).toHaveBeenCalledTimes(1);
 
+    clearStoredPendingSendOpsForTests();
     // 2) アンマウント→再マウント後も未確定要求の確認ボタンが残る（直接送金と混同しない）
     act(() => render(null, root));
     act(() => render(h(FactionPointsPanel, { ...baseProps, isPhaseLocked: true }), root));
