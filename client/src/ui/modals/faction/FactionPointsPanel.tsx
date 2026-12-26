@@ -491,9 +491,11 @@ export function FactionPointsPanel({
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: (err) => {
-          clearPendingDistOp(op);
-          if (mountedRef.current && err instanceof ApiError && err.status === 409) {
-            setConfirmDistOpen(false);
+          // 再試行の拒否だけでは初回の成否は不明。サーバーが取消を確定した場合だけ解除する。
+          if (err instanceof ApiError && err.status === 409 && err.code === 'point_op_cancelled' &&
+              (err.data as { cancelled?: unknown } | undefined)?.cancelled === true) {
+            clearPendingDistOp(op);
+            if (mountedRef.current) setConfirmDistOpen(false);
           }
         },
       }

@@ -1000,6 +1000,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     )[0];
     expect(retryBtnFrozen.disabled).toBe(true);
 
+    distSpy.mockRejectedValueOnce(new ApiError(403, '権限がありません'));
     distSpy.mockResolvedValueOnce({
       ok: true,
       distributed: true,
@@ -1030,6 +1031,11 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '同じ条件で再試行'
     )[0];
     expect(retryBtnActive.disabled).toBe(false);
+    await act(async () => {
+      emit(retryBtnActive, 'click');
+      await Promise.resolve();
+    });
+    expect(pendingRef.current?.opId).toBe('retry-op-1');
     await act(async () => {
       emit(retryBtnActive, 'click');
       await Promise.resolve();
