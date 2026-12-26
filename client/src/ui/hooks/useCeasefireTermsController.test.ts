@@ -224,6 +224,31 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     else expect(h.ceasefirePreviewRef.current).toBeNull();
   });
 
+  it.each([0, 1, 2])('逆提案は両方向のうち有効な割譲だけを使う（残り%d）', async active => {
+    const h = renderHook(makeUser(), makeDiplomacy(), 1);
+    const spans = [[0, 1, 1], [0, 3, 3]];
+    const terms = [1, 2].map(from => {
+      const count = from === 1 ? active : 2;
+      return { kind: 'cession', from_faction_id: from, to_faction_id: 3 - from,
+        spans, proposed_cell_count: 2, proposed_core_count: 1, active_spans: spans.slice(0, count),
+        active_cell_count: count, active_core_count: count === 2 ? 1 : 0, lost_cell_count: 2 - count };
+    });
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail({ terms: terms as never }));
+    await h.openCounterModal(makeDiplomacy().ceasefire_proposals[0]);
+    expect(h.ceasefireModalDraftRef.current?.offerCession).toMatchObject({
+      spans: spans.slice(0, active), cellCount: active, lostCount: 2 - active, coreCount: active === 2 ? 1 : 0,
+    });
+    expect(h.ceasefireModalDraftRef.current?.requestCession?.cellCount).toBe(2);
+    apiMock.proposeCeasefire.mockResolvedValueOnce({ ok: true });
+    await h.submitDraft();
+    if (!active) {
+      expect(apiMock.proposeCeasefire).not.toHaveBeenCalled();
+      h.updateDraft(prev => ({ ...prev, offerCession: null }));
+      await h.submitDraft();
+    }
+    expect(apiMock.proposeCeasefire.mock.calls[0][2].terms).toHaveLength(active ? 2 : 1);
+  });
+
   it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
     const user = makeUser();
     const d = deferred<CeasefireProposalDetail>();

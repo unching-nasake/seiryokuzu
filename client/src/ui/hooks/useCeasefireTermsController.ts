@@ -23,6 +23,7 @@ import type { CeasefireCessionPickContext, CeasefireCessionPickResult } from './
 import type { AddToastFn, RefBox } from './useNotificationController';
 
 export interface CeasefireCessionDraft {
+  lostCount?: number;
   spans: CessionSpan[];
   cellCount: number;
   coreCount: number;
@@ -485,9 +486,10 @@ export function useCeasefireTermsController({
           for (const t of detail.terms) {
             if (t.kind === 'cession') {
               const draftCes: CeasefireCessionDraft = {
-                spans: t.active_spans.length > 0 ? t.active_spans : t.spans,
-                cellCount: t.active_cell_count > 0 ? t.active_cell_count : t.proposed_cell_count,
-                coreCount: t.active_cell_count > 0 ? t.active_core_count : t.proposed_core_count,
+                spans: t.active_spans,
+                cellCount: t.active_cell_count,
+                coreCount: t.active_core_count,
+                lostCount: t.lost_cell_count,
                 bbox: t.bbox,
               };
               if (t.from_faction_id === myFid) {
@@ -751,6 +753,10 @@ export function useCeasefireTermsController({
         addToast('交戦が変わりました。条件を作り直してください', 'error');
         return;
       }
+    }
+    if ([draft.offerCession, draft.requestCession].some(c => c && (!c.cellCount || !c.spans.length))) {
+      addToast('有効な割譲範囲がありません。条件を削除するか再選択してください', 'error');
+      return;
     }
     const terms: CeasefireTermInput[] = [];
     if (draft.offerCession && draft.offerCession.spans.length > 0) {
