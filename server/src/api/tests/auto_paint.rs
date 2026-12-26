@@ -661,7 +661,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
     assert_eq!(me_json["auto_paint_ap_mode"], "reserve");
     assert_eq!(me_json["auto_paint_reserve_ap"], 60);
 
-    // 4. ap_mode を Ratio(100%) へ切り替え、reserve_ap を省略しても 60 が保持されること
+    // 4. 旧端末から割合指定が届いても温存60 APを維持する
     let res_ratio = update_auto_paint(
         ConnectInfo(addr),
         State(state.clone()),
@@ -688,7 +688,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
         .unwrap();
     let ratio_json: serde_json::Value = serde_json::from_slice(&ratio_body).unwrap();
     assert_eq!(ratio_json["auto_paint_pct"], 100);
-    assert_eq!(ratio_json["auto_paint_ap_mode"], "ratio");
+    assert_eq!(ratio_json["auto_paint_ap_mode"], "reserve");
     assert_eq!(ratio_json["auto_paint_reserve_ap"], 60);
 }
 

@@ -769,12 +769,6 @@ export function useAutoPaintEditor({
       if (curDraft.enabled !== baseDraft.enabled) {
         patchPayload.enabled = curDraft.enabled;
       }
-      if (curDraft.pct !== baseDraft.pct) {
-        patchPayload.pct = curDraft.pct;
-      }
-      if (curDraft.ap_mode !== baseDraft.ap_mode) {
-        patchPayload.ap_mode = curDraft.ap_mode;
-      }
       if (curDraft.reserve_ap !== baseDraft.reserve_ap) {
         patchPayload.reserve_ap = curDraft.reserve_ap;
       }
@@ -796,14 +790,12 @@ export function useAutoPaintEditor({
       syncUserAutoPaint(res);
       const savedTargets = normalizeAutoPaintTargets(res.auto_paint_targets);
       const savedEnabled = res.auto_paint_enabled;
-      const savedApMode = res.auto_paint_ap_mode === 'reserve' ? 'reserve' : 'ratio';
-      const savedPct = res.auto_paint_pct;
       const savedReserveAp = res.auto_paint_reserve_ap;
       resetAutoPaintEditSession();
       void forceRefreshMetadataRef.current().catch(() => {});
       if (savedEnabled) {
         addToast(
-          `自動塗り（ON / ${formatAutoPaintApSummary(savedApMode, savedPct, savedReserveAp)}）の範囲指定を保存しました（矩形 ${savedTargets.rects.length} 件 / 個別マス ${savedTargets.cells.length} 件）`,
+          `自動塗り（ON / ${formatAutoPaintApSummary(savedReserveAp)}）の範囲指定を保存しました（矩形 ${savedTargets.rects.length} 件 / 個別マス ${savedTargets.cells.length} 件）`,
           'success'
         );
       } else {
@@ -920,8 +912,6 @@ export function useAutoPaintEditor({
   }, [
     autoPaintDraft,
     user?.auto_paint_enabled,
-    user?.auto_paint_pct,
-    user?.auto_paint_ap_mode,
     user?.auto_paint_reserve_ap,
     user?.auto_paint_mode,
     user?.auto_paint_target_layers,

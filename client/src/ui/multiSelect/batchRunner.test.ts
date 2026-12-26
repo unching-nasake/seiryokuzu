@@ -1131,7 +1131,6 @@ describe('batchRunner helpers', () => {
               ap: 20,
               max_ap: 20,
               auto_paint_enabled: false,
-              auto_paint_pct: 50,
               permissions: {
                 is_leader: true,
                 is_vice_leader: false,
@@ -1270,7 +1269,6 @@ describe('batchRunner helpers', () => {
       ap: 20,
       max_ap: 20,
       auto_paint_enabled: false,
-      auto_paint_pct: 50,
       permissions: {
         is_leader: false,
         is_vice_leader: false,

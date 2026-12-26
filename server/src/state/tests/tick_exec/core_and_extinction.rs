@@ -983,9 +983,9 @@ async fn issue8_encirclement_capture_log_precedes_auto_paint_reinforcement_log_o
     .unwrap();
     // ユーザー1は防衛重ね塗り設定（周囲マスは既に10層のため、包囲陥落で獲得した(10,10)だけが重ね塗り対象になる）
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, created_at) VALUES
-         (1, 'u1', 'h', 50, 1, 1, 100, 'all', 10, 'defend', ?),
-         (2, 'u2', 'h', 10, 2, 0, 50, 'all', 0, 'default', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, created_at) VALUES
+         (1, 'u1', 'h', 50, 1, 1, 0, 'all', 10, 'defend', ?),
+         (2, 'u2', 'h', 10, 2, 0, 10, 'all', 0, 'default', ?)",
     )
     .bind(&now).bind(&now)
     .execute(&pool)
@@ -1150,8 +1150,8 @@ async fn auto_paint_mixed_independent_enemy_relieves_encirclement_when_supply_cu
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
-         VALUES (2, 'b_auto', 'h', 100, 2, 1, 100, 'targeted', 1, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
+         VALUES (2, 'b_auto', 'h', 100, 2, 1, 0, 'targeted', 1, ?, ?)",
     )
     .bind(&targets)
     .bind(&now)

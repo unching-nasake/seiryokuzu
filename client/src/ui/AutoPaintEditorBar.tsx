@@ -288,7 +288,7 @@ export function AutoPaintEditorBar({
             {draft.enabled ? '自動塗り: ON' : '自動塗り: OFF'}
           </button>
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            {formatAutoPaintApSummary(draft.ap_mode, draft.pct, draft.reserve_ap)} · {layerLabel}
+            {formatAutoPaintApSummary(draft.reserve_ap)} · {layerLabel}
           </span>
           <span style={{ fontSize: '11.5px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
             矩形 {draft.targets.rects.length}/{MAX_AUTO_PAINT_RECTS} ·{' '}

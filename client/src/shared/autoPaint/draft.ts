@@ -1,10 +1,8 @@
 import { formatAp } from '../apFormat';
 import {
-  AutoPaintApMode,
   AutoPaintDraft,
   AutoPaintDraftValues,
   AutoPaintMode,
-  AutoPaintPctStep,
   AutoPaintRect,
   AutoPaintStrategy,
   AutoPaintTargets,
@@ -24,36 +22,10 @@ export const MAX_AUTO_PAINT_CLUSTER_SCAN_CELLS =
   MAX_AUTO_PAINT_TOTAL_CELLS + MAX_AUTO_PAINT_CELLS;
 /** 自動塗り範囲エディタの Undo 履歴最大件数 */
 export const MAX_AUTO_PAINT_UNDO = 40;
-/** 自動塗りの消費割合4段階ステップ */
-export const AUTO_PAINT_PCT_STEPS: ReadonlyArray<{ value: AutoPaintPctStep; label: string }> = [
-  { value: 25, label: '小' },
-  { value: 50, label: '中' },
-  { value: 75, label: '大' },
-  { value: 100, label: '全部' },
-];
-/** 自動塗りのデフォルト消費割合 */
-const DEFAULT_AUTO_PAINT_PCT: AutoPaintPctStep = 50;
 /** 自動塗りのデフォルト温存AP */
-const DEFAULT_AUTO_PAINT_RESERVE_AP = 50;
+const DEFAULT_AUTO_PAINT_RESERVE_AP = 100;
 /** 自動塗りの温存AP設定上限 */
 export const MAX_AUTO_PAINT_RESERVE_AP = 9_999;
-
-/** 任意の数値をもっとも近い4段階（25 / 50 / 75 / 100）へ正規化する */
-export function normalizeAutoPaintPct(pct?: number | null): AutoPaintPctStep {
-  if (typeof pct !== 'number' || !Number.isFinite(pct)) {
-    return DEFAULT_AUTO_PAINT_PCT;
-  }
-  if (pct <= 37) return 25;
-  if (pct <= 62) return 50;
-  if (pct <= 87) return 75;
-  return 100;
-}
-
-/** 消費割合に対応する日本語ラベル（小 / 中 / 大 / 全部）を返す */
-export function getAutoPaintPctLabel(pct: number): string {
-  const norm = normalizeAutoPaintPct(pct);
-  return AUTO_PAINT_PCT_STEPS.find((s) => s.value === norm)?.label ?? '中';
-}
 
 /** 温存APを 0〜MAX_AUTO_PAINT_RESERVE_AP の整数へ正規化する */
 export function normalizeAutoPaintReserveAp(reserveAp?: number | null): number {
@@ -63,17 +35,9 @@ export function normalizeAutoPaintReserveAp(reserveAp?: number | null): number {
   return Math.min(MAX_AUTO_PAINT_RESERVE_AP, Math.max(0, Math.trunc(reserveAp)));
 }
 
-/** 自動塗りのAP消費方式と設定値の短い要約文字列を返す */
-export function formatAutoPaintApSummary(
-  apMode: AutoPaintApMode,
-  pct: number,
-  reserveAp: number
-): string {
-  if (apMode === 'reserve') {
-    return `${formatAp(normalizeAutoPaintReserveAp(reserveAp))}AP温存`;
-  }
-  const norm = normalizeAutoPaintPct(pct);
-  return `${norm}%(${getAutoPaintPctLabel(norm)})`;
+/** 温存額を短く表示する */
+export function formatAutoPaintApSummary(reserveAp?: number): string {
+  return `${formatAp(normalizeAutoPaintReserveAp(reserveAp))}AP温存`;
 }
 
 export type AutoPaintEditTool = 'cell' | 'rect' | 'capture' | 'eyedropper' | 'erase' | 'pan';
@@ -239,8 +203,6 @@ export function cloneAutoPaintTargets(t?: AutoPaintTargets | null): AutoPaintTar
 export function buildAutoPaintDraftFromUser(user: UserProfile | null): AutoPaintDraft {
   return {
     enabled: Boolean(user?.auto_paint_enabled),
-    pct: normalizeAutoPaintPct(user?.auto_paint_pct),
-    ap_mode: user?.auto_paint_ap_mode === 'reserve' ? 'reserve' : 'ratio',
     reserve_ap: normalizeAutoPaintReserveAp(user?.auto_paint_reserve_ap),
     mode: user?.auto_paint_mode ?? 'all',
     target_layers: user?.auto_paint_target_layers ?? 0,
@@ -277,17 +239,6 @@ export function applyAutoPaintSyncToUser(
     return null;
   }
 
-  const pct = normalizeAutoPaintPct(
-    typeof rec.auto_paint_pct === 'number' ? rec.auto_paint_pct : prev.auto_paint_pct
-  );
-  const apMode: AutoPaintApMode =
-    rec.auto_paint_ap_mode === 'reserve'
-      ? 'reserve'
-      : rec.auto_paint_ap_mode === 'ratio'
-        ? 'ratio'
-        : prev.auto_paint_ap_mode === 'reserve'
-          ? 'reserve'
-          : 'ratio';
   const reserveAp = normalizeAutoPaintReserveAp(
     typeof rec.auto_paint_reserve_ap === 'number'
       ? rec.auto_paint_reserve_ap
@@ -325,8 +276,6 @@ export function applyAutoPaintSyncToUser(
   return {
     ...prev,
     auto_paint_enabled: rec.auto_paint_enabled,
-    auto_paint_pct: pct,
-    auto_paint_ap_mode: apMode,
     auto_paint_reserve_ap: reserveAp,
     auto_paint_mode: mode,
     auto_paint_target_layers: targetLayers,
@@ -418,8 +367,6 @@ export function resumeAutoPaintDraft(draft: AutoPaintDraft, latest: AutoPaintDra
 export function areAutoPaintDraftsEqual(a: AutoPaintDraft, b: AutoPaintDraft): boolean {
   return (
     a.enabled === b.enabled &&
-    a.pct === b.pct &&
-    a.ap_mode === b.ap_mode &&
     a.reserve_ap === b.reserve_ap &&
     a.mode === b.mode &&
     a.target_layers === b.target_layers &&

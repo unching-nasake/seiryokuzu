@@ -177,7 +177,7 @@ async fn invasion_prep_reserves_ap_and_launches_war_with_burst_when_ready() {
     assert_eq!(mode2, "reserve");
     assert_eq!(reserve2, target_ap);
 
-    // 3 ステップ目: AP が目標値に達すると計画宣戦を実行し OffensiveBurst (100% ratio) に切り替わる
+    // 3 ステップ目: AP が目標値に達すると計画宣戦を実行し OffensiveBurst (温存0 AP) に切り替わる
     sqlx::query("UPDATE users SET ap = ? WHERE id = ?")
         .bind(target_ap)
         .bind(prep_fid)
@@ -204,15 +204,14 @@ async fn invasion_prep_reserves_ap_and_launches_war_with_burst_when_ready() {
         matches!(plan_after, Some(FactionApPlan::OffensiveBurst { .. })),
         "開戦後は OffensiveBurst へ遷移するべき: {plan_after:?}"
     );
-    let (mode3, pct3, reserve3): (String, i64, i64) = sqlx::query_as(
-        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = ?",
+    let (mode3, reserve3): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_reserve_ap FROM users WHERE id = ?",
     )
     .bind(prep_fid)
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(mode3, "ratio");
-    assert_eq!(pct3, 100);
+    assert_eq!(mode3, "reserve");
     assert_eq!(reserve3, 0);
 }
 
@@ -588,10 +587,10 @@ async fn defense_reserve_protects_defensive_or_threatened_and_releases_on_war() 
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!(u3_mode, "ratio");
-    assert_eq!(u3_res, 0);
+    assert_eq!(u3_mode, "reserve");
+    assert_eq!(u3_res, 25, "防衛備蓄なしの通常温存額");
 
-    // 勢力1と2が開戦すると即座に reserve が解除され ratio に戻る
+    // 勢力1と2が開戦すると即座に平時の備蓄を解除する
     {
         let mut db_conn = state.pool.acquire().await.unwrap();
         crate::db::wars::declare(&mut db_conn, season_id, 1, 2, "2026")
@@ -604,8 +603,8 @@ async fn defense_reserve_protects_defensive_or_threatened_and_releases_on_war() 
             .fetch_one(&state.pool)
             .await
             .unwrap();
-    assert_eq!(u1_mode_war, "ratio");
-    assert_eq!(u1_res_war, 0);
+    assert_eq!(u1_mode_war, "reserve");
+    assert_eq!(u1_res_war, 25, "中核危機のない交戦時は通常温存額に戻す");
 }
 
 #[tokio::test]
@@ -887,7 +886,7 @@ async fn ap_plans_rollback_on_tx_failure_and_skip_human_factions_and_cancel_inva
     //    直前のステップで DefenseReserve が書込み済みになっている可能性があるため、
     //    トリガ設置前に users を別値へ戻して確実に UPDATE が走る状態を作る
     sqlx::query(
-        "UPDATE users SET auto_paint_ap_mode = 'ratio', auto_paint_reserve_ap = 0 WHERE id = 1",
+        "UPDATE users SET auto_paint_ap_mode = 'reserve', auto_paint_reserve_ap = 0 WHERE id = 1",
     )
     .execute(&state.pool)
     .await
@@ -1283,11 +1282,11 @@ async fn third_party_war_does_not_mark_invasion_or_truce_prep_as_launched_or_bur
                 state.debug_bot.lock().ap_plans.get(&1),
                 Some(FactionApPlan::OffensiveBurst { .. })
             ));
-            let pct: i64 = sqlx::query_scalar("SELECT auto_paint_pct FROM users WHERE id = 1")
+            let reserve: i64 = sqlx::query_scalar("SELECT auto_paint_reserve_ap FROM users WHERE id = 1")
                 .fetch_one(&state.pool)
                 .await
                 .unwrap();
-            assert_eq!(pct, 75, "別相手への因縁宣戦では100%バーストしないべき");
+            assert_eq!(reserve, 25, "別相手への因縁宣戦では100%バーストしないべき");
             break;
         }
     }
@@ -1386,11 +1385,11 @@ async fn third_party_war_does_not_mark_invasion_or_truce_prep_as_launched_or_bur
         state.debug_bot.lock().ap_plans.get(&1),
         Some(FactionApPlan::OffensiveBurst { .. })
     ));
-    let pct_match: i64 = sqlx::query_scalar("SELECT auto_paint_pct FROM users WHERE id = 1")
+    let reserve_match: i64 = sqlx::query_scalar("SELECT auto_paint_reserve_ap FROM users WHERE id = 1")
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!(pct_match, 100);
+    assert_eq!(reserve_match, 0);
 }
 
 #[tokio::test]
@@ -1818,10 +1817,10 @@ async fn peace_tactical_zero_actions_skips_full_board_economy_computation() {
 }
 
 #[tokio::test]
-async fn peace_auto_paint_uses_higher_ap_ratio_when_economy_has_headroom_and_unclaimed() {
-    // 勢力1: 黒字・未占領地あり (Aggressive) -> 過剰温存せず ratio 100% で拡張
-    // 勢力2: 赤字・未占領地あり (Expansionist) -> 維持費悪化を抑えて ratio 50%
-    // 勢力3: 黒字・未占領地なし（周囲を海で囲む）(Opportunist) -> ratio 75%
+async fn peace_auto_paint_uses_lower_reserve_when_economy_has_headroom_and_unclaimed() {
+    // 勢力1: 黒字・未占領地あり (Aggressive) -> 温存0 AP で拡張
+    // 勢力2: 赤字・未占領地あり (Expansionist) -> 維持費悪化を抑えて 温存50 AP
+    // 勢力3: 黒字・未占領地なし（周囲を海で囲む）(Opportunist) -> 温存25 AP
     let pool = db::init_memory_db().await.unwrap();
     let mut cfg = Config::from_env();
     cfg.dev_mode = true;
@@ -1899,29 +1898,29 @@ async fn peace_auto_paint_uses_higher_ap_ratio_when_economy_has_headroom_and_unc
 
     run_step(&state).await.expect("peace expansion step should succeed");
 
-    let (m1, p1, r1): (String, i64, i64) = sqlx::query_as(
-        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = 1",
+    let (m1, r1): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_reserve_ap FROM users WHERE id = 1",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!((m1.as_str(), p1, r1), ("ratio", 100, 0));
+    assert_eq!((m1.as_str(), r1), ("reserve", 0));
 
-    let (m2, p2, r2): (String, i64, i64) = sqlx::query_as(
-        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = 2",
+    let (m2, r2): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_reserve_ap FROM users WHERE id = 2",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!((m2.as_str(), p2, r2), ("ratio", 50, 0));
+    assert_eq!((m2.as_str(), r2), ("reserve", 50));
 
-    let (m3, p3, r3): (String, i64, i64) = sqlx::query_as(
-        "SELECT auto_paint_ap_mode, auto_paint_pct, auto_paint_reserve_ap FROM users WHERE id = 3",
+    let (m3, r3): (String, i64) = sqlx::query_as(
+        "SELECT auto_paint_ap_mode, auto_paint_reserve_ap FROM users WHERE id = 3",
     )
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!((m3.as_str(), p3, r3), ("ratio", 75, 0));
+    assert_eq!((m3.as_str(), r3), ("reserve", 25));
 }
 
 #[test]

@@ -34,10 +34,10 @@ async fn check_member_paint_order(mode: &str, strategy: &str) {
 
     // メンバー1: target_layers = 2（2層までしか塗らない）、メンバー2: target_layers = 0（上限5層まで塗る）
     sqlx::query(
-        r#"INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct,
+        r#"INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap,
             auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_targets, created_at)
-            VALUES (1, 'm1', 'h', 10, 1, 1, 100, ?, 2, ?, '{"cells":[{"x":15,"y":15}]}', ?),
-                   (2, 'm2', 'h', 10, 1, 1, 100, 'all', 0, 'default', '{}', ?)"#,
+            VALUES (1, 'm1', 'h', 10, 1, 1, 0, ?, 2, ?, '{"cells":[{"x":15,"y":15}]}', ?),
+                   (2, 'm2', 'h', 10, 1, 1, 0, 'all', 0, 'default', '{}', ?)"#,
     )
     .bind(mode)
     .bind(strategy)
@@ -101,7 +101,7 @@ async fn check_targeted_recolor_cap(ap: i64) {
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'rc_cap_u', 'h', ?, 1, 1, 100, 'targeted', 2, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'rc_cap_u', 'h', ?, 1, 1, 0, 'targeted', 2, ?, ?)",
     )
     .bind(ap)
     .bind(&targets_json)

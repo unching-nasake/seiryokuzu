@@ -62,7 +62,7 @@ async fn auto_paint_cross_sea_via_ally_port_without_own_territory() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, created_at) VALUES (1, 'noland_u', 'h', 2, 1, 1, 100, 'all', 'invade', 1, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, created_at) VALUES (1, 'noland_u', 'h', 2, 1, 1, 0, 'all', 'invade', 1, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -139,7 +139,7 @@ async fn auto_paint_zero_territory_active_faction_crosses_sea_via_allied_port_on
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'zero_terr_actor', 'h', 2, 1, 1, 100, 'all', 'invade', 1, '{\"alliance_support\":true}', ?), (3, 'ally_owner', 'h', 10, 3, 0, 0, 'all', 'invade', 1, '{}', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'zero_terr_actor', 'h', 2, 1, 1, 0, 'all', 'invade', 1, '{\"alliance_support\":true}', ?), (3, 'ally_owner', 'h', 10, 3, 0, 0, 'all', 'invade', 1, '{}', ?)",
     )
     .bind(&now)
     .bind(&now)
@@ -263,7 +263,7 @@ async fn auto_paint_invade_and_targeted_modes_cross_sea_to_war_enemy_coast() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, created_at) VALUES (1, 'inv_sea_u', 'h', 2, 1, 1, 100, 'all', 'invade', 1, ?)",
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, created_at) VALUES (1, 'inv_sea_u', 'h', 2, 1, 1, 0, 'all', 'invade', 1, ?)",
         )
         .bind(&now)
         .execute(&state.pool)
@@ -272,8 +272,8 @@ async fn auto_paint_invade_and_targeted_modes_cross_sea_to_war_enemy_coast() {
 
         if allied {
             sqlx::query(r#"INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
-                auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at)
-                VALUES (4, 'off_first', 'h', 2, 1, 1, 100, 'all', 'invade', 1, '{"alliance_support":false}', ?)"#)
+                auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at)
+                VALUES (4, 'off_first', 'h', 2, 1, 1, 0, 'all', 'invade', 1, '{"alliance_support":false}', ?)"#)
                 .bind(&now).execute(&state.pool).await.unwrap();
             state.auto_paint_deferred_user_ids.lock().push(4);
             sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, created_at) VALUES (3, 1, 'Ally', 3, 3, 1, 1, ?)")
@@ -355,7 +355,7 @@ async fn auto_paint_invade_and_targeted_modes_cross_sea_to_war_enemy_coast() {
         })
         .to_string();
         sqlx::query(
-            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'tgt_sea_u', 'h', 4, 1, 1, 100, 'targeted', 1, ?, ?)",
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'tgt_sea_u', 'h', 4, 1, 1, 0, 'targeted', 1, ?, ?)",
         )
         .bind(&targets)
         .bind(&now)
@@ -403,8 +403,8 @@ async fn auto_paint_support_off_reaches_own_sea_route_past_many_ally_only_candid
     sqlx::query(r#"UPDATE users SET auto_paint_targets='{"alliance_support":false}' WHERE id=1"#)
         .execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
-                 auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, created_at)
-                 VALUES (4, 'supporter', 'h', 1, 1, 1, 100, 'all', 'invade', 1, '2026')")
+                 auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, created_at)
+                 VALUES (4, 'supporter', 'h', 1, 1, 1, 0, 'all', 'invade', 1, '2026')")
         .execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
     state.auto_paint_deferred_user_ids.lock().extend([1, 4]);
@@ -582,7 +582,7 @@ async fn simulate_auto_paint_respects_allied_sea_supply_and_rechecks_after_leave
     .unwrap();
     // 残 AP 7（通常 10 AP 未満、包囲ボーナス -30% の 7 AP なら奪取可能）
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'enc_att', 'h', 7, 1, 1, 100, 'all', 1, 'invade', 2, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'enc_att', 'h', 7, 1, 1, 0, 'all', 1, 'invade', 2, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -724,7 +724,7 @@ async fn check_isolated_coast(second_sea: bool) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'inv_ov', 'h', 10, 1, 1, 100, 'all', 1, 'invade', 2, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'inv_ov', 'h', 10, 1, 1, 0, 'all', 1, 'invade', 2, ?)",
     )
     .bind(&now)
     .execute(&state.pool)

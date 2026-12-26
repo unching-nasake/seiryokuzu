@@ -156,8 +156,6 @@ export function mergeFetchedUserProfile(
       result = {
         ...result,
         auto_paint_enabled: curUser.auto_paint_enabled,
-        auto_paint_pct: curUser.auto_paint_pct,
-        auto_paint_ap_mode: curUser.auto_paint_ap_mode,
         auto_paint_reserve_ap: curUser.auto_paint_reserve_ap,
         auto_paint_mode: curUser.auto_paint_mode,
         auto_paint_target_layers: curUser.auto_paint_target_layers,

@@ -33,8 +33,6 @@ function makeUser(overrides?: Partial<UserProfile>): UserProfile {
     faction_allow_member_recolor: true,
     incoming_join_requests: 0,
     auto_paint_enabled: true,
-    auto_paint_pct: 50,
-    auto_paint_ap_mode: 'percent',
     auto_paint_reserve_ap: 10,
     auto_paint_mode: 'all',
     auto_paint_target_layers: 1,
@@ -243,7 +241,7 @@ describe('userSyncHelpers', () => {
       faction_id: 20,
       faction_allow_auto_paint: false,
       auto_paint_enabled: false,
-      auto_paint_pct: 30,
+      auto_paint_reserve_ap: 30,
       auto_paint_version: 5,
     });
     const staleMe = makeUser({
@@ -252,7 +250,7 @@ describe('userSyncHelpers', () => {
       faction_id: 10,
       faction_allow_auto_paint: true,
       auto_paint_enabled: true,
-      auto_paint_pct: 90,
+      auto_paint_reserve_ap: 90,
       auto_paint_version: 4,
     });
 
@@ -266,7 +264,7 @@ describe('userSyncHelpers', () => {
     expect(mergedStale.faction_id).toBe(20);
     expect(mergedStale.faction_allow_auto_paint).toBe(false);
     expect(mergedStale.auto_paint_enabled).toBe(false);
-    expect(mergedStale.auto_paint_pct).toBe(30);
+    expect(mergedStale.auto_paint_reserve_ap).toBe(30);
     expect(mergedStale.auto_paint_version).toBe(5);
 
     // 同一勢力で /me の auto_paint_version が最新より大きい場合は /me 側を採用する
@@ -275,7 +273,7 @@ describe('userSyncHelpers', () => {
       ap: 50,
       faction_id: 20,
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
+      auto_paint_reserve_ap: 75,
       auto_paint_version: 6,
     });
     const mergedNewer = mergeFetchedUserProfile(
@@ -284,7 +282,7 @@ describe('userSyncHelpers', () => {
       { currentUser: curUser, apVersion: 1, autoPaintVersion: 2, factionRoleVersion: 1 }
     );
     expect(mergedNewer.auto_paint_enabled).toBe(true);
-    expect(mergedNewer.auto_paint_pct).toBe(75);
+    expect(mergedNewer.auto_paint_reserve_ap).toBe(75);
     expect(mergedNewer.auto_paint_version).toBe(6);
   });
 

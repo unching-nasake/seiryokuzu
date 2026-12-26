@@ -70,8 +70,8 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                 .get(&fid)
                 .map_or(0, FactionApPlan::reserve_ap)
                 .clamp(0, reserve_cap);
-            let (ap_mode, ap_pct) = if reserve_ap > 0 {
-                ("reserve", 75i64)
+            let reserve_ap = if reserve_ap > 0 {
+                reserve_ap
             } else {
                 let pts = faction_points.get(&fid).copied().unwrap_or(0);
                 let net = economy_by_fid
@@ -80,14 +80,15 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                 let is_deficit = pts < 0 || net < 0;
                 let has_unclaimed = summary.has_unclaimed_neighbor.contains(&fid_u16);
                 let econ_headroom = has_economic_headroom(economy_by_fid, faction_points, fid);
-                let pct = if is_deficit {
+                // AP計画がない場合も所持APに依存しない固定額を残す。
+                let reserve = if is_deficit {
                     50i64
                 } else if econ_headroom && has_unclaimed {
-                    100i64
+                    0i64
                 } else {
-                    75i64
+                    25i64
                 };
-                ("ratio", pct)
+                reserve.min(reserve_cap)
             };
             for (uid, _ap) in members {
                 let res = sqlx::query(
@@ -96,24 +97,18 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                          auto_paint_targets = '{}',
                          auto_paint_strategy = 'default',
                          auto_paint_strategy_faction_id = 0,
-                         auto_paint_ap_mode = ?,
-                         auto_paint_reserve_ap = ?,
-                         auto_paint_pct = ?
+                         auto_paint_ap_mode = 'reserve',
+                         auto_paint_reserve_ap = ?
                      WHERE id = ?
                        AND (auto_paint_mode != 'all'
                             OR auto_paint_strategy != 'default'
                             OR auto_paint_strategy_faction_id != 0
-                            OR auto_paint_ap_mode != ?
-                            OR auto_paint_reserve_ap != ?
-                            OR auto_paint_pct != ?)",
+                            OR auto_paint_ap_mode != 'reserve'
+                            OR auto_paint_reserve_ap != ?)",
                 )
-                .bind(ap_mode)
                 .bind(reserve_ap)
-                .bind(ap_pct)
                 .bind(uid)
-                .bind(ap_mode)
                 .bind(reserve_ap)
-                .bind(ap_pct)
                 .execute(&mut *tx)
                 .await?;
                 if res.rows_affected() > 0 {
@@ -186,10 +181,10 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
         let is_burst = ap_plans
             .get(&fid)
             .is_some_and(|plan| plan.is_offensive_burst(step));
-        let ap_pct = if is_burst || under_core_threat {
-            100i64
+        let reserve_ap = if is_burst || under_core_threat {
+            0i64
         } else {
-            75i64
+            25i64.min(reserve_cap)
         };
 
         // 交戦中でも空き地に隣接し、中核危機でない黒字勢力は空き地拡張を優先・並行する
@@ -256,29 +251,27 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                      auto_paint_targets = ?,
                      auto_paint_strategy = ?,
                      auto_paint_strategy_faction_id = ?,
-                     auto_paint_ap_mode = 'ratio',
-                     auto_paint_reserve_ap = 0,
-                     auto_paint_pct = ?
+                     auto_paint_ap_mode = 'reserve',
+                     auto_paint_reserve_ap = ?
                  WHERE id = ?
                    AND (auto_paint_mode != ?
                         OR auto_paint_targets != ?
                         OR auto_paint_strategy != ?
                         OR auto_paint_strategy_faction_id != ?
-                        OR auto_paint_ap_mode != 'ratio'
-                        OR auto_paint_reserve_ap != 0
-                        OR auto_paint_pct != ?)",
+                        OR auto_paint_ap_mode != 'reserve'
+                        OR auto_paint_reserve_ap != ?)",
             )
             .bind(mode)
             .bind(&targets)
             .bind(strategy)
             .bind(strategy_fid)
-            .bind(ap_pct)
+            .bind(reserve_ap)
             .bind(uid)
             .bind(mode)
             .bind(&targets)
             .bind(strategy)
             .bind(strategy_fid)
-            .bind(ap_pct)
+            .bind(reserve_ap)
             .execute(&mut *tx)
             .await?;
             if res.rows_affected() > 0 {

@@ -13,7 +13,7 @@ import autoTouch from '../images/auto-touch.jpg';
 export function AutoPaintTab({ season }: { season: SeasonStatus }) {
   const { isTouchUi } = useCompactViewport();
   const max = season.effective_max_ap ?? season.ap_config?.max_ap ?? 10000;
-  const reserve = Math.floor(max / 4);
+  const reserve = 100;
   const layers = season.game_rules?.max_layers ?? MAX_LAYERS;
   return (
     <>
@@ -26,29 +26,26 @@ export function AutoPaintTab({ season }: { season: SeasonStatus }) {
         </HelpComparison>
         {isTouchUi
           ? <HelpScreenshot src={autoTouch} alt="スマホの自動塗り設定の例" width={390} height={844} marks={[
-              [79,26,'自動塗りを ON にする'],
-              [50,34,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
-              [44,41,'APの使い方を選ぶ'],
-              [40,65,'対象モードと方針を選ぶ'],
-              [86,91,'設定保存を押す'],
+              [70,30,'自動塗りを ON にする'],
+              [76,39,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
+              [60,49,'温存するAPを入力する'],
+              [55,65,'対象モードと方針を選ぶ'],
+              [74,86,'設定保存を押す'],
             ]} />
           : <HelpScreenshot src={auto} alt="自動塗り設定の例" width={660} height={720} marks={[
-              [78,28,'自動塗りを ON にする'],
-              [47,36,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
-              [43,43,'APの使い方を選ぶ'],
-              [47,66,'対象モードと方針を選ぶ'],
-              [81,89,'設定保存を押す'],
+              [79,34,'自動塗りを ON にする'],
+              [47,42,layers > 1 ? '重ね塗りの上限を決める' : '今季は1層のみ'],
+              [74,52,'温存するAPを入力する'],
+              [49,66,'対象モードと方針を選ぶ'],
+              [82,85,'設定保存を押す'],
             ]} />}
-        <p>「侵攻」は交戦相手がいるときだけ表示されます。手動で使うAPを残すなら「AP温存」を選び、残したい量を入力します。停止するときも、OFFに切り替えて「設定保存」を押してください。</p>
+        <p>「侵攻」は交戦相手がいるときだけ表示されます。温存するAPの初期値は100です。補充後にこの額を超えた分だけを使います。停止するときも、OFFに切り替えて「設定保存」を押してください。</p>
         <h4>保有 {max} AP のときの予算例</h4>
-        <HelpComparison>
-          <Gauge label={`割合消費 50% → 最大 ${Math.floor(max / 2)} AP`} value={Math.floor(max / 2)} max={max} />
-          <Gauge label={`${reserve} AP 温存 → 最大 ${max - reserve} AP`} value={max - reserve} max={max} />
-        </HelpComparison>
-        <Details label="消費方式・優先順位・設定が初期化される条件">
+        <Gauge label={`${reserve} AP 温存 → 最大 ${Math.max(0, max - reserve)} AP`} value={Math.max(0, max - reserve)} max={max} />
+        <Details label="温存額・優先順位・設定が初期化される条件">
           <ul class="help-list">
             <li>
-              <strong>ON/OFFとAP消費方式</strong>: 操作パネル右下の「自動 ON / OFF」ボタン（稼働中は AP 表示の「自動」/「自動(範囲)」タグからも開けます）から設定します。4段階の割合消費（25%/50%/75%/100%）または指定APを残して余剰を使う「AP温存」モード{layers > 1 && `、重ね塗り上限（最大${layers}層）`}を選べます（脱退・追放・解散・滅亡・併合・分離独立時は OFF になり、範囲指定や方針も初期化されます）。
+              <strong>ON/OFFとAP温存額</strong>: 操作パネル右下の「自動 ON / OFF」ボタン（稼働中は AP 表示の「自動」/「自動(範囲)」タグからも開けます）から設定します。温存額{layers > 1 && `、重ね塗り上限（最大${layers}層）`}を選べます（脱退・追放・解散・滅亡・併合・分離独立時は OFF になり、範囲指定や方針も初期化されます）。
             </li>
             <li>
               <strong>拡張の優先順</strong>: 隣接拡張時は「中核の隣 → 中核と繋がる領土の塊の隣 → 飛び地の隣」の順で塗ります（未開戦勢力へ勝手に開戦しません）。

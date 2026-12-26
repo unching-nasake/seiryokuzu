@@ -740,8 +740,8 @@ async fn scheduled_99_precedes_manual_final_tick_in_both_orders() {
         sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, allow_auto_paint, ever_had_territory, created_at)
                      VALUES (1,1,'f',1,1,1,1,1,1,?)")
             .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
-        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, created_at)
-                     VALUES (1,'u1','h',0,1,1,100,'all',?), (2,'u2','h',0,0,0,50,'all',?)")
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, created_at)
+                     VALUES (1,'u1','h',0,1,1,0,'all',?), (2,'u2','h',0,0,0,10,'all',?)")
             .bind(now.to_rfc3339()).bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO faction_members (faction_id,user_id,joined_at) VALUES (1,1,?)")
             .bind(now.to_rfc3339()).execute(&state.pool).await.unwrap();

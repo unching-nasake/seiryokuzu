@@ -292,8 +292,6 @@ export interface NotificationItem {
 
 export type AutoPaintMode = 'all' | 'targeted';
 export type AutoPaintStrategy = 'default' | 'invade' | 'defend';
-export type AutoPaintApMode = 'ratio' | 'reserve';
-export type AutoPaintPctStep = 25 | 50 | 75 | 100;
 
 export interface AutoPaintRect {
   x1: number;
@@ -343,8 +341,6 @@ export interface AutoPaintDraft extends AutoPaintDraftValues {
 
 export interface AutoPaintDraftValues {
   enabled: boolean;
-  pct: AutoPaintPctStep;
-  ap_mode: AutoPaintApMode;
   reserve_ap: number;
   mode: AutoPaintMode;
   target_layers: number;
@@ -367,8 +363,6 @@ export interface UserProfile {
   /** 所属勢力のメンバー色変更許可設定（未所属時は false 相当） */
   faction_allow_member_recolor?: boolean;
   auto_paint_enabled: boolean;
-  auto_paint_pct: number;
-  auto_paint_ap_mode?: AutoPaintApMode;
   auto_paint_reserve_ap?: number;
   auto_paint_mode?: AutoPaintMode;
   auto_paint_target_layers?: number;

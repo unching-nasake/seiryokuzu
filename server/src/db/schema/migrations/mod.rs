@@ -347,3 +347,27 @@ pub(super) async fn migrate_schema_v38(conn: &mut sqlx::SqliteConnection) -> Res
     }
     Ok(())
 }
+
+pub(super) async fn migrate_schema_v39(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    // SQLite では既存列の DEFAULT を直接変更できない。旧温存額だけを新しい列に引き継ぐ。
+    let old_defaults: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users')
+         WHERE name = 'auto_paint_reserve_ap' AND dflt_value = '50')",
+    ).fetch_one(&mut *conn).await?;
+    if old_defaults {
+        for sql in [
+            "ALTER TABLE users RENAME COLUMN auto_paint_reserve_ap TO previous_reserve_ap",
+            "ALTER TABLE users ADD COLUMN auto_paint_reserve_ap INTEGER NOT NULL DEFAULT 100",
+            "UPDATE users SET auto_paint_reserve_ap = previous_reserve_ap WHERE auto_paint_ap_mode = 'reserve'",
+            "ALTER TABLE users DROP COLUMN previous_reserve_ap",
+            "ALTER TABLE users DROP COLUMN auto_paint_ap_mode",
+            "ALTER TABLE users ADD COLUMN auto_paint_ap_mode TEXT NOT NULL DEFAULT 'reserve'",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+    } else {
+        sqlx::query("UPDATE users SET auto_paint_ap_mode = 'reserve', auto_paint_reserve_ap = 100 WHERE auto_paint_ap_mode != 'reserve'")
+            .execute(conn).await?;
+    }
+    Ok(())
+}

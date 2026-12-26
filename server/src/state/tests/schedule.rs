@@ -1043,7 +1043,7 @@ async fn default_5min_monthly_end_boundary_executes_last_tick_and_skips_ap_refil
 
     let now_str = Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, created_at) VALUES (1, 'u_100_boundary', 'h', 25, 1, 1, 100, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, created_at) VALUES (1, 'u_100_boundary', 'h', 25, 1, 1, 0, ?)",
     )
     .bind(&now_str)
     .execute(&state.pool)

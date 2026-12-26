@@ -85,7 +85,6 @@ function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
     faction_allow_auto_paint: true,
     faction_allow_member_recolor: true,
     auto_paint_enabled: true,
-    auto_paint_pct: 80,
     auto_paint_mode: 'targeted',
     auto_paint_target_layers: 2,
     auto_paint_targets: { rects: [{ x1: 1, y1: 1, x2: 5, y2: 5 }], cells: [] },
