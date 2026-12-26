@@ -1232,13 +1232,13 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod connectivity_scheduling_tests {
+pub(super) mod connectivity_scheduling_tests {
     use super::*;
     use crate::board::{Board, CostConfig, EvaluatedAction, ActionKind};
     use crate::state::auto_paint::preprocess::preprocess_auto_paint_board;
     use rand::SeedableRng;
 
-    fn make_user(
+    pub(in crate::state::auto_paint) fn make_user(
         uid: i64,
         fid: u16,
         mode: AutoPaintMode,
@@ -1265,7 +1265,7 @@ mod connectivity_scheduling_tests {
         }
     }
 
-    fn make_world_and_cfg(
+    pub(in crate::state::auto_paint) fn make_world_and_cfg(
         board: Board,
         active_auto_paint_factions: HashSet<u16>,
         active_all_factions: HashSet<u16>,

@@ -8,6 +8,11 @@ use super::sim_context::{
     UserTurnState,
 };
 
+#[cfg(test)]
+thread_local! {
+    static COLOR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct TargetedScanResult {
     adj_expand: FactionCandidates,
     enclave_expand: Vec<(usize, usize)>,
@@ -181,7 +186,8 @@ fn scan_targeted_cells(
     let cells_len = user.targets.cells.len();
 
     let mut cell_color_overrides: HashMap<(usize, usize), Option<u8>> = HashMap::new();
-    if !user.targets.cells.is_empty() {
+    let use_color = user.can_recolor && user.targets.has_any_custom_color();
+    if use_color && !user.targets.cells.is_empty() {
         cell_color_overrides.reserve(cells_len);
         for c in &user.targets.cells {
             if cfg.is_tick_budget_exceeded() { break; }
@@ -252,10 +258,10 @@ fn scan_targeted_cells(
             scanned_user_cells += 1;
             *total_targeted_scanned_cells += 1;
             if seen_target.insert((x, y)) {
-                let eff_color = cell_color_overrides
+                let eff_color = if !use_color { None } else { cell_color_overrides
                     .get(&(x, y))
                     .copied()
-                    .unwrap_or(c.color_id);
+                    .unwrap_or(c.color_id) };
                 recolor_limit_reached = classify_cell(x, y, eff_color);
             }
         }
@@ -315,7 +321,9 @@ fn scan_targeted_cells(
                     scanned_user_cells += 1;
                     *total_targeted_scanned_cells += 1;
                     if seen_target.insert((x, y)) {
-                        let eff_color = if !multi_layer_color_check {
+                        let eff_color = if !use_color {
+                            None
+                        } else if !multi_layer_color_check {
                             rect_color_id
                         } else if let Some(&c_ovr) = cell_color_overrides.get(&(x, y)) {
                             c_ovr
@@ -323,6 +331,8 @@ fn scan_targeted_cells(
                             let mut found_c = rect_color_id;
                             for &(prx1, pry1, pex2, pey2, pcid, _) in &norm_rects {
                                 if cfg.is_tick_budget_exceeded() { break; }
+                                #[cfg(test)]
+                                COLOR_CHECKS.set(COLOR_CHECKS.get()+1);
                                 if x >= prx1 && x <= pex2 && y >= pry1 && y <= pey2 {
                                     found_c = pcid;
                                     break;
@@ -867,6 +877,35 @@ fn targeted_component_supply() {
     b.mark_chunk_dirty(100,0);
     known.clear();
     assert_eq!(reinforce_supply(&b,0,0,1,&mut known,&mut visited,||false),Some(true));
+}
+
+#[test]
+fn rotating_color_checks() {
+    use super::simulate::connectivity_scheduling_tests::{make_user, make_world_and_cfg};
+    let mut b = Board::from_terrain(1000,500,&vec![1;500000]);
+    for c in &mut b.cells { c.faction_id=1; c.layers=1; }
+    let (mut cfg, mut world, _) = make_world_and_cfg(b,[1].into(),[1].into(),HashSet::new(),HashMap::new());
+    cfg.scan_round = 1;
+    let mut user = make_user(1,1,AutoPaintMode::Targeted,AutoPaintStrategy::Default,None,10);
+    let mut order = None;
+    for (can,color) in [(true,None),(false,Some(4)),(true,Some(4))] {
+        user.can_recolor=can;
+        user.targets.rects = (0..32).map(|i| crate::board::AutoPaintRect {
+            x1:0, x2:999, y1:i*10, y2:i*10+9, color_id:color,
+        }).collect();
+        COLOR_CHECKS.set(0);
+        cfg.sim_started=std::time::Instant::now();
+        let result=scan_targeted_cells(&cfg,&mut world,&user,2,false,1,&mut 0);
+        assert!(result.target_reinforce.len()>=10000);
+        assert_eq!(order.get_or_insert_with(||result.target_reinforce.clone()), &result.target_reinforce);
+        if can && color.is_some() {
+            assert!(COLOR_CHECKS.get()>=10000);
+            assert_eq!(result.desired_color_map.len(),result.target_reinforce.len());
+        } else {
+            assert_eq!(COLOR_CHECKS.get(),0);
+            assert!(result.desired_color_map.is_empty());
+        }
+    }
 }
 
 /// 指定範囲内の目標層数未満の自勢力マスへ重ね塗り＋同時色合わせを行う
