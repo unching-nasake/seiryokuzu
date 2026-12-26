@@ -864,6 +864,7 @@ type IsolationObserver = (
 ) => void;
 
 interface SupplyView {
+  hasVirtualCore?(fid: number): boolean;
   ownerAt(key: number): number;
   isCoreCell(key: number): boolean;
   onJointSupply(cells: number[], enemy: number, contacts: Set<number>): void;
@@ -914,7 +915,7 @@ function isAnyCellSuppliedBfs(
   }
   if (pendingSeedCount === 0) return false;
   // 中核が0マスの特殊状態は詰み防止のため既存領土を補給扱いとする
-  if (!hasAnyFactionCore(rawCells, boardWidth, boardHeight, factionId, cache)) {
+  if (!virtual?.hasVirtualCore?.(factionId) && !hasAnyFactionCore(rawCells, boardWidth, boardHeight, factionId, cache)) {
     return true;
   }
   const connected = ensureFactionCoreConnectedCells(
@@ -1240,12 +1241,13 @@ export function findNearestOverseasCoastalCells(
   cache: EncirclementScanCache,
   extraCoastalCellsBySea?: ReadonlyMap<number, readonly number[]>,
   boardHeight: number = boardWidth,
-  allies?: readonly number[]
+  allies?: readonly number[],
+  firstCoreOwners?: ReadonlySet<number>
 ): { dist: number; ports: Array<{ x: number; y: number }> } | null {
   if (allies?.length) {
-    let best = findNearestOverseasCoastalCells(rawCells, boardWidth, x, y, myFactionId, cache, extraCoastalCellsBySea, boardHeight);
+    let best = findNearestOverseasCoastalCells(rawCells, boardWidth, x, y, myFactionId, cache, extraCoastalCellsBySea, boardHeight, undefined, firstCoreOwners);
     for (const id of allies) {
-      const next = findNearestOverseasCoastalCells(rawCells, boardWidth, x, y, id, cache, undefined, boardHeight);
+      const next = findNearestOverseasCoastalCells(rawCells, boardWidth, x, y, id, cache, undefined, boardHeight, undefined, firstCoreOwners);
       if (next && (!best || next.dist < best.dist)) best = next;
       else if (next && best && next.dist === best.dist) best.ports = best.ports.concat(next.ports);
     }
@@ -1266,6 +1268,8 @@ export function findNearestOverseasCoastalCells(
   if (targetSeas.length === 0) return null;
 
   const myBySea = getFactionCoastalCellsBySea(rawCells, boardWidth, myFactionId, cache, boardHeight);
+  // 初中核から到達する港はプラン側の仮接続リストで探索する。
+  if (firstCoreOwners?.has(myFactionId)) return null;
   const needsCoreCheck = hasAnyFactionCore(rawCells, boardWidth, boardHeight, myFactionId, cache);
   const coreConnected = needsCoreCheck
     ? ensureFactionCoreConnectedCells(
