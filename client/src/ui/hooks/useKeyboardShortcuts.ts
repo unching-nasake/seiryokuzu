@@ -113,8 +113,8 @@ export interface UseKeyboardShortcutsParams {
   setAutoPaintSelectedRectIndex: Dispatch<StateUpdater<number | null>>;
   setCessionEditTool: Dispatch<StateUpdater<CessionEditTool>>;
   setCessionSpacePan: Dispatch<StateUpdater<boolean>>;
-  setMultiSelectTool: Dispatch<StateUpdater<MultiSelectTool>>;
-  setMultiSelectSpacePan: Dispatch<StateUpdater<boolean>>;
+  setMultiSelectTool: (tool: MultiSelectTool) => void;
+  setMultiSelectSpacePan: (active: boolean) => void;
   setOverlayMode: Dispatch<StateUpdater<OverlayMode>>;
   setPaintPaletteOpen: Dispatch<StateUpdater<boolean>>;
   setActionMode: Dispatch<StateUpdater<ActionMode>>;

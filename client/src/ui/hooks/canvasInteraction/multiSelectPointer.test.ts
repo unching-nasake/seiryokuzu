@@ -155,6 +155,26 @@ describe('複数選択のマスを指でなぞる', () => {
     }
   });
 
+  for (const removing of [false, true]) {
+    it.each(['pan', 'space'])(`%s 切替後は次の押下まで編集しない (解除=${removing})`, mode => {
+      const { deps, cells, renderer } = setupStroke();
+      if (removing) for (let x = 0; x < 5; x++) cells.set(x, { x, y: 0, colorId: 12 });
+      handleMultiSelectPointerDown(deps, touch(0), false);
+      handleMultiSelectPointerMove(deps, touch(1), renderer);
+      if (mode === 'pan') deps.multiSelectToolRef.current = 'pan';
+      else deps.multiSelectSpacePanRef.current = true;
+      handleMultiSelectPointerMove(deps, touch(2), renderer);
+      deps.multiSelectToolRef.current = 'cell';
+      deps.multiSelectSpacePanRef.current = false;
+      handleMultiSelectPointerMove(deps, touch(3), renderer);
+      handleMultiSelectPointerUp(deps, touch(4));
+      expect([...cells.keys()]).toEqual(removing ? [2, 3, 4] : [0, 1]);
+      handleMultiSelectPointerDown(deps, touch(3), false);
+      handleMultiSelectPointerUp(deps, touch(4));
+      expect([...cells.keys()]).toEqual(removing ? [2] : [0, 1, 3, 4]);
+    });
+  }
+
   it('別操作で世代が変わったら以降のマスを選択しない', () => {
     const { deps, gen, cells, renderer } = setupStroke();
     handleMultiSelectPointerDown(deps, touch(0), false);

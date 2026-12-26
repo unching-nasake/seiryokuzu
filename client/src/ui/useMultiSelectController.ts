@@ -284,7 +284,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const [multiSelectActive, setMultiSelectActive] = useState<boolean>(false);
   const multiSelectActiveRef = useRef<boolean>(false);
   multiSelectActiveRef.current = multiSelectActive;
-  const [multiSelectTool, setMultiSelectTool] = useState<MultiSelectTool>('cell');
+  const [multiSelectTool, setToolState] = useState<MultiSelectTool>('cell');
   const multiSelectToolRef = useRef<MultiSelectTool>('cell');
   multiSelectToolRef.current = multiSelectTool;
   const [multiSelectTargetPaintLayers, setMultiSelectTargetPaintLayersState] = useState<
@@ -399,9 +399,21 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const multiSelectPlanQueuedAtRef = useRef<number | null>(null);
   const multiSelectRectDragRef = useRef<MultiSelectRectDragState | null>(null);
   const multiSelectCellStrokeRef = useRef<MultiSelectCellStrokeState | null>(null);
-  const [multiSelectSpacePan, setMultiSelectSpacePan] = useState<boolean>(false);
+  const [multiSelectSpacePan, setSpacePanState] = useState<boolean>(false);
   const multiSelectSpacePanRef = useRef<boolean>(false);
   multiSelectSpacePanRef.current = multiSelectSpacePan;
+
+  // 描画前に元のツールへ戻っても押下中のブラシを再開しない。確定済みの選択は残す。
+  const setMultiSelectTool = useCallback((next: MultiSelectTool) => {
+    if (next !== 'cell') multiSelectCellStrokeRef.current = null;
+    multiSelectToolRef.current = next;
+    setToolState(next);
+  }, []);
+  const setMultiSelectSpacePan = useCallback((active: boolean) => {
+    if (active) multiSelectCellStrokeRef.current = null;
+    multiSelectSpacePanRef.current = active;
+    setSpacePanState(active);
+  }, []);
   const [multiSelectRunning, setMultiSelectRunning] = useState<boolean>(false);
   const multiSelectRunningRef = useRef<boolean>(false);
   multiSelectRunningRef.current = multiSelectRunning;

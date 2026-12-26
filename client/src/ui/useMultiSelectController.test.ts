@@ -648,6 +648,29 @@ function withLargeBoard(sab: boolean, check: (ctx: {
   }
 }
 
+it.each(['pan', 'space'])('%s を移動イベントなしで往復してもブラシを再開しない', mode => {
+  withLargeBoard(false, ({ current }) => {
+    const c = current();
+    const draft = c.multiSelectCellsRef.current;
+    c.multiSelectCellStrokeRef.current = {
+      active: true, pointerId: 1, pointerType: 'mouse', mode: 'add', visited: new Set([1001]),
+      lastX: 1, lastY: 1, snapshotBefore: new Map(), startedAt: 0, movedCell: false,
+      lastSoundAt: 0, limitNotified: false,
+    };
+    act(() => {
+      if (mode === 'pan') {
+        c.setMultiSelectTool('pan');
+        c.setMultiSelectTool('cell');
+      } else {
+        c.setMultiSelectSpacePan(true);
+        c.setMultiSelectSpacePan(false);
+      }
+    });
+    expect(c.multiSelectCellStrokeRef.current).toBeNull();
+    expect(c.multiSelectCellsRef.current).toBe(draft);
+  });
+});
+
 it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず、混合・世代不明なら再計算する SAB=%s', sab => {
   withLargeBoard(sab, ({ current, buffers, requests, addToast }) => {
     const plan = current().multiSelectPlan!;

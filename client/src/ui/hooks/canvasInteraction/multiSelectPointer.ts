@@ -370,6 +370,10 @@ export function handleMultiSelectPointerMove(
 
   const multiStroke = deps.multiSelectCellStrokeRef.current;
   if (multiStroke && multiStroke.active && multiStroke.pointerId === e.pointerId) {
+    if (deps.multiSelectToolRef.current !== 'cell' || deps.multiSelectSpacePanRef.current) {
+      deps.multiSelectCellStrokeRef.current = null;
+      return true;
+    }
     if (
       multiStroke.selectionGen !== undefined &&
       deps.multiSelectSelectionGenRef !== undefined &&
