@@ -208,6 +208,39 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it.each([[844, 390], [390, 844]])('単体版 %d×%d の全体表示は再生バーの実寸に追従する', (width, height) => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    let resize!: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb; }
+      observe() {}
+      disconnect() {}
+    });
+    let barTop = height - 160;
+    Object.assign(canvas, {
+      getBoundingClientRect: () => ({ width, height, top: 0, left: 0 }),
+      closest: () => ({ hasAttribute: () => true, querySelector: (s: string) => s === '.timelapse-bar'
+        ? { getBoundingClientRect: () => ({ top: barTop, height: height - barTop - 8 }) } : null }),
+    });
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    for (barTop of [height - 160, height - 52]) {
+      resize();
+      const { cx, cy, zoom } = renderer.camera;
+      expect(zoom).toBeCloseTo(Math.min(width * 0.96 / 1000, (barTop - 8) * 0.97 / 500));
+      for (const x of [0, 500, 1000]) {
+        expect(width / 2 + (x - cx) * zoom).toBeGreaterThanOrEqual(0);
+        expect(width / 2 + (x - cx) * zoom).toBeLessThanOrEqual(width);
+      }
+      expect(height / 2 - cy * zoom).toBeGreaterThan(0);
+      expect(height / 2 + (500 - cy) * zoom).toBeLessThan(barTop);
+    }
+    renderer.panBy(10, 0);
+    const manual = { ...renderer.camera };
+    resize();
+    expect(renderer.camera).toEqual(manual);
+    renderer.dispose();
+  });
+
   it('全体表示では固定ヘッダーと操作欄の間に盤面が収まる', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     Object.assign(canvas, { closest: () => ({ querySelector: (selector: string) => ({

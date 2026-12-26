@@ -870,7 +870,7 @@ function StandaloneTimelapseApp({
   }
 
   return (
-    <div class="viewport">
+    <div class="viewport" data-standalone>
       <canvas
         ref={canvasRef}
         class={`board-canvas ${isDragging ? 'dragging' : ''}`}

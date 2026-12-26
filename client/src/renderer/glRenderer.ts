@@ -168,6 +168,7 @@ export class BoardGLRenderer {
   private dprMediaQuery: MediaQueryList | null = null;
   private resizeObserver?: ResizeObserver;
   private needsInitialFit = false;
+  private standaloneFitVersion: number | null = null;
   private pendingUpload: {
     gpuTex: Uint8Array;
     boardWidth: number;
@@ -493,7 +494,10 @@ export class BoardGLRenderer {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
         if (!this.disposed) {
+          const keepFit = this.standaloneFitVersion === this.cameraVersion;
           this.resize();
+          // 再生バーの開閉・回転時も、手動で視点を変えるまでは全体表示を維持する。
+          if (keepFit) this.fitBoard();
           // 初回マウント時に 0 サイズだった場合は有効サイズになった瞬間に 1 回だけフィットさせる
           if (this.needsInitialFit && this.cachedCssWidth > 1 && this.cachedCssHeight > 1) {
             this.fitBoard();
@@ -502,6 +506,8 @@ export class BoardGLRenderer {
         }
       });
       this.resizeObserver.observe(this.canvas);
+      const bar = this.canvas.closest?.('.viewport[data-standalone]')?.querySelector('.timelapse-bar');
+      if (bar) this.resizeObserver.observe(bar);
     }
 
     const initialRect = this.canvas.getBoundingClientRect();
@@ -947,7 +953,11 @@ export class BoardGLRenderer {
     const tools = host?.querySelector('.tool-panel')?.getBoundingClientRect();
     const top = Math.min(effH * 0.35, header?.height ? header.bottom + 8 : 0);
     const width = Math.min(effW * 0.96, (effH - top) * this.boardWidth / this.boardHeight);
-    const bottom = tools?.height && tools.left < (effW + width) / 2
+    const bar = host?.hasAttribute?.('data-standalone')
+      ? host.querySelector('.timelapse-bar')?.getBoundingClientRect() : undefined;
+    const bottom = bar?.height
+      ? Math.max(0, Math.min(effH - top - 1, effH - bar.top + 8))
+      : tools?.height && tools.left < (effW + width) / 2
       ? Math.min(effH * 0.35, effH - tools.top + 8) : 0;
     const fitZoomX = (effW * (host ? 0.96 : 0.9)) / Math.max(1, this.boardWidth);
     const fitZoomY = ((effH - top - bottom) * (host ? 0.97 : 0.9)) / Math.max(1, this.boardHeight);
@@ -957,6 +967,7 @@ export class BoardGLRenderer {
       Math.max(this.getMinZoom(), Math.min(fitZoomX, fitZoomY))
     );
     this.cameraVersion++;
+    this.standaloneFitVersion = bar ? this.cameraVersion : null;
     this.camera.cy -= (top - bottom) / (2 * this.camera.zoom);
     this.requestRender();
   }
