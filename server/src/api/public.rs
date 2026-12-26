@@ -1165,7 +1165,7 @@ pub async fn get_board_cell(
         return r;
     }
 
-    let versions = || (
+    let versions = |state: &crate::state::AppState| (
         state.snapshot_version.load(std::sync::atomic::Ordering::Acquire),
         state.dev_snapshot_version.load(std::sync::atomic::Ordering::Acquire),
         state.diplomacy_cache_epoch.load(std::sync::atomic::Ordering::Acquire),
@@ -1195,7 +1195,7 @@ pub async fn get_board_cell(
                 })
             });
         (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter, dev,
-            adjacent.then_some(cell), versions())
+            adjacent.then_some(cell), versions(&state))
     };
 
     let (painter_user_id, painter_username) = if is_land && faction_id != 0 && painter_uid != 0 {
@@ -1424,12 +1424,14 @@ pub async fn get_board_cell(
         serde_json::Value::Null
     };
 
+    #[cfg(test)]
+    let _ = DETAIL_BEFORE_READ.try_with(|hook| hook());
     // 非同期照会・包囲診断の途中で盤面・シーズン・マス所有者が変わった場合は不整合応答を返さない
     {
         let board = state.board.read();
         let cur_season = state.current_season_id();
         let cur_map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
-        let unchanged = cur_season == season_id
+        let unchanged = versions(&state) == detail_version && cur_season == season_id
             && cur_map_gen == map_gen
             && ux < board.width
             && uy < board.height
@@ -1478,7 +1480,7 @@ pub async fn get_board_cell(
                 let board = state.board.read();
                 if state.current_season_id() != season_id
                     || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
-                    || versions() != detail_version || ux >= board.width || uy >= board.height
+                    || versions(&state) != detail_version || ux >= board.width || uy >= board.height
                     || board.cells[board.idx(ux, uy)] != cell
                     || board.development_at(ux, uy) != development || board.painter_at(ux, uy) != painter_uid
                 {
@@ -1521,6 +1523,8 @@ pub async fn get_board_cell(
                 let cost_bg = cost_cfg;
                 #[cfg(test)]
                 let gate = DETAIL_GATE.try_with(Arc::clone).ok();
+                #[cfg(test)]
+                let _ = DETAIL_BEFORE_COPY.try_with(|hook| hook());
                 let detail_res = tokio::task::spawn_blocking(move || {
                     // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給・港計算はロック外で実行する
                     let (cell_idx, cells_snap, dev_snap, width, height, topo, enc_snap) = {
@@ -1541,13 +1545,14 @@ pub async fn get_board_cell(
                                     && board.painter_at(ux, uy) == painter_uid
                                     && board.development_at(ux, uy) == development
                             };
-                        if !still_same {
+                        if !still_same || versions(&state_bg) != detail_version {
                             return None;
                         }
                         let cell_idx = board.idx(ux, uy);
+                        let topo = board.get_or_build_terrain_topology();
+                        if versions(&state_bg) != detail_version { return None; }
                         #[cfg(test)]
                         state_bg.detail_snapshots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let topo = board.get_or_build_terrain_topology();
                         let enc_snap = board.cell_encirclement.clone();
                         (
                             cell_idx,
@@ -1657,7 +1662,7 @@ pub async fn get_board_cell(
                 match detail_res {
                     Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
                         // 港キャッシュは現盤面を参照する。外交取得前から診断完了まで同じ版だけを返す。
-                        if versions() != detail_version || state.current_season_id() != season_id
+                        if versions(&state) != detail_version || state.current_season_id() != season_id
                             || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
                         {
                             return api_err(StatusCode::CONFLICT, "マスの状態が更新されました。再取得してください");
@@ -1727,6 +1732,8 @@ pub async fn get_board_cell(
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static DETAIL_BEFORE_READ: Arc<dyn Fn() + Send + Sync>;
+    pub(crate) static DETAIL_BEFORE_COPY: Arc<dyn Fn() + Send + Sync>;
     pub(crate) static DETAIL_GATE: Arc<dyn Fn() + Send + Sync>;
     pub(crate) static ENCIRCLEMENT_READ_GATE: Arc<tokio::sync::Barrier>;
 }
