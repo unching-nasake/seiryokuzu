@@ -192,6 +192,15 @@ export function useCeasefireTermsController({
     }
   }, [requestOverlayRedraw]);
 
+  const refreshPendingPreview = useCallback((detail: CeasefireProposalDetail) => {
+    const current = ceasefirePreviewRef.current;
+    if (!current || current.is_scheduled || current.id !== detail.id) return;
+    fetchGenRef.current++;
+    ceasefirePreviewRef.current = detail;
+    setCeasefirePreview(detail);
+    requestOverlayRedraw();
+  }, [requestOverlayRedraw]);
+
   const closeCeasefireModal = useCallback(
     (restoreReturnModal = true) => {
       draftGenRef.current += 1;
@@ -840,6 +849,7 @@ export function useCeasefireTermsController({
   }, [focusFactionRef, focusLogAreaSpansRef, stateRef]);
 
   return {
+    refreshPendingPreview,
     ceasefireModalDraft,
     ceasefireModalDraftRef,
     pickingCessionForDraft,

@@ -952,6 +952,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     ceasefirePreviewRef,
     ceasefireTermsBusy,
     ceasefireTermsBusyRef,
+    refreshPendingPreview,
     openProposeModal: openCeasefireModal,
     openCounterModal: openCeasefireCounterModal,
     updateDraft: updateCeasefireDraft,
@@ -2432,9 +2433,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               onCeasefireAcceptStart: beginSelfAcceptCeasefire,
               onCeasefireAcceptConfirmed: confirmSelfAcceptCeasefire,
               onCeasefireAcceptCancel: cancelSelfAcceptCeasefire,
-              onCeasefireResponded: (fromFid, accepted) => {
-                handleCeasefireResponded(fromFid, accepted);
-                closeCeasefirePreview();
+              onPendingDetail: refreshPendingPreview,
+              onCeasefireResponded: (fromFid, accepted, id) => {
+                handleCeasefireResponded(fromFid, accepted, id);
+                if (ceasefirePreviewRef.current?.id === id) closeCeasefirePreview();
               },
             });
           },
@@ -2468,9 +2470,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               setBusy: setCeasefirePreviewActionBusy,
               onRefresh: forceRefreshMetadata,
               onToast: addToast,
-              onCeasefireResponded: (fromFid, accepted) => {
-                handleCeasefireResponded(fromFid, accepted);
-                closeCeasefirePreview();
+              onPendingDetail: refreshPendingPreview,
+              onCeasefireResponded: (fromFid, accepted, id) => {
+                handleCeasefireResponded(fromFid, accepted, id);
+                if (ceasefirePreviewRef.current?.id === id) closeCeasefirePreview();
               },
             });
           },

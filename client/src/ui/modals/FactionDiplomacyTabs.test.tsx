@@ -13,6 +13,7 @@ vi.mock('../../shared/api', async (importOriginal) => {
       proposeCeasefire: vi.fn(),
       cancelCeasefire: vi.fn(),
       respondCeasefire: vi.fn(),
+      getCeasefireProposal: vi.fn(),
     },
   };
 });
@@ -121,6 +122,26 @@ describe('FactionWarTab', () => {
     const tree = FactionWarTab(props);
     expect(collectText(tree)).toContain('停戦発効まであと 11 Tick');
     expect(collectText(tree)).not.toContain('停戦を提案');
+  });
+
+  it.each(['未回答', '再取得失敗', '消滅', '404', '成功'])('対象の解決だけを確定する（%s）', async mode => {
+    const props = createProps({
+      incomingProposals: [9, 10].map(id => ({
+        id, from_faction_id: 2, to_faction_id: 1, created_at: '2026',
+      })),
+      onCeasefireResponded: vi.fn(),
+    });
+    if (mode === '成功') vi.mocked(api.respondCeasefire).mockResolvedValueOnce({ ok: true, accepted: true });
+    else vi.mocked(api.respondCeasefire).mockRejectedValueOnce(new ApiError(mode === '404' ? 404 : 409, '条件不成立'));
+    if (mode === '未回答') vi.mocked(api.getCeasefireProposal).mockResolvedValueOnce(props.incomingProposals[0] as never);
+    if (mode === '再取得失敗' || mode === '消滅') {
+      vi.mocked(api.getCeasefireProposal).mockRejectedValueOnce(new ApiError(mode === '消滅' ? 404 : 500, '照合'));
+    }
+    const button = findButtons(FactionWarTab(props)).find(b => collectText(b.props.children) === '停戦を承認');
+    await button?.props.onClick?.();
+    expect(props.onRefresh).toHaveBeenCalledOnce();
+    if (mode === '未回答' || mode === '再取得失敗') expect(props.onCeasefireResponded).not.toHaveBeenCalled();
+    else expect(props.onCeasefireResponded).toHaveBeenCalledWith(2, mode === '成功', 9);
   });
 
   it('回答時に本人の変更を検出したら、停戦提案を解決済みにせず一覧を更新する', async () => {

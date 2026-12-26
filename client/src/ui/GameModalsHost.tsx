@@ -219,7 +219,7 @@ export interface GameModalsHostProps {
     fallbackMessage?: string,
     immediate?: boolean
   ) => void;
-  handleCeasefireResponded: (fromFactionId: number, accept: boolean) => void;
+  handleCeasefireResponded: (fromFactionId: number, accept: boolean, proposalId: number) => void;
   setPinnedFactionId: Dispatch<StateUpdater<number>>;
   focusFaction: (fid: number) => void;
   setHighlightedLogArea: Dispatch<StateUpdater<HighlightedLogArea | null>>;

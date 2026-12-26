@@ -423,6 +423,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
             ? {
                 actionKind: 'ceasefire_offer' as const,
                 actionTargetId: fromFid,
+                ceasefireProposalId: Number(e.id) || undefined,
               }
             : isIncomingToMyFaction
               ? {}

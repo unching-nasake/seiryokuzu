@@ -181,7 +181,7 @@ export interface UseNotificationControllerReturn {
     immediate?: boolean
   ) => void;
   pushNotification: PushNotificationFn;
-  handleCeasefireResponded: (fromFactionId: number, accept: boolean) => void;
+  handleCeasefireResponded: (fromFactionId: number, accept: boolean, proposalId: number) => void;
   handleJoinRequestResolved: (applicantUserId: number, requestId: number) => void;
   syncWebPushSubscription: (createIfMissing: boolean, force?: boolean) => Promise<boolean>;
   preparePushLogout: (logoutId: string, retry: boolean) => Promise<string[]>;
@@ -929,6 +929,7 @@ export function useNotificationController({
         createdAt: new Date().toISOString(),
         read: opts?.read ?? false,
         ...(opts?.actionKind ? { actionKind: opts.actionKind } : {}),
+        ...(opts?.ceasefireProposalId !== undefined ? { ceasefireProposalId: opts.ceasefireProposalId } : {}),
         ...(opts?.actionTargetId !== undefined ? { actionTargetId: opts.actionTargetId } : {}),
         ...(opts?.highlightCells && opts.highlightCells.length > 0
           ? { highlightCells: opts.highlightCells }
@@ -1165,10 +1166,18 @@ export function useNotificationController({
   );
 
   const handleCeasefireResponded = useCallback(
-    (fromFactionId: number, _accept: boolean) => {
-      markActionNotificationsRead('ceasefire_offer', fromFactionId);
+    (fromFactionId: number, _accept: boolean, proposalId: number) => {
+      const current = stateRef.current.user;
+      if (!current || current.id !== user?.id || current.faction_id !== user.faction_id ||
+          current.logout_id !== user.logout_id) return;
+      // 提案IDのない旧履歴はサーバーで確定した既読状態を取り込む。
+      setNotifications(prev => prev.map(n =>
+        !n.read && n.actionKind === 'ceasefire_offer' && n.actionTargetId === fromFactionId &&
+        n.ceasefireProposalId === proposalId ? { ...n, read: true } : n
+      ));
+      void fetchServerNotificationsRef.current({ force: true }).catch(() => {});
     },
-    [markActionNotificationsRead]
+    [stateRef, user]
   );
 
   // 操作を開始した画面の本人・盤面・申請をクロージャに残す。
