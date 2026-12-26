@@ -13,6 +13,14 @@ export function mapAnchorsReady(
   return (!showNames && !(mode === 6 && relationCount > 0)) || acceptedVersion === boardLabelVersion;
 }
 
+export function mapDisplayReady(
+  mode: number, names: boolean, confirmed: boolean, rows: ReadonlyMap<number, FactionDisplay>,
+  renderer: Pick<BoardGLRenderer, 'hasAppliedFactionColors'>,
+) {
+  const colors = mode === 1 || mode === 3 || mode === 4 || mode === 5 || mode === 6;
+  return (!names && !colors) || (confirmed && (!colors || renderer.hasAppliedFactionColors(rows)));
+}
+
 export function mapDiplomacyReady(
   mode: number, diplomacy: DiplomacyState, board: string | null | undefined,
   accepted: number, requested: number, factions: readonly FactionDisplay[],

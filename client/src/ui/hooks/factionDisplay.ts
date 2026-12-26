@@ -16,7 +16,6 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
   let eventVersion = 0;
   let gapRefresh = false;
   let confirmed = false;
-  let details = false;
 
   function cancel() {
     eventVersion++;
@@ -31,7 +30,6 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
 
   function show(rows: FactionDisplay[] | null) {
     current = rows;
-    details = false;
     publish(rows);
   }
 
@@ -121,8 +119,12 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
 
   return {
     refresh, acceptBoard, change, cancel,
-    ready(generation: string | null | undefined, rows: readonly FactionDisplay[] | null) {
-      return !!board && board === generation && confirmed && (details ? rows === null : current === rows);
+    ready(generation: string | null | undefined, rows: ReadonlyMap<number, FactionDisplay>) {
+      return !!board && board === generation && confirmed && !!current && current.length === rows.size &&
+        current.every(f => {
+          const shown = rows.get(f.id);
+          return shown?.name === f.name && shown.color_id === f.color_id;
+        });
     },
     ensure() {
       if (!confirmed) refresh();
@@ -135,7 +137,6 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
     acceptDetails(rows: FactionDisplay[]) {
       cancel();
       confirmed = true;
-      details = true;
       current = rows;
       publish(null);
     },

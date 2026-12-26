@@ -1377,7 +1377,16 @@ export class BoardGLRenderer {
     return outside;
   }
 
-  private appliedDiplomacy?: { factions: object; alliances: object; protectorates: object };
+  private appliedDiplomacy?: { factions: Pick<FactionSummary, 'id' | 'color_id'>[]; alliances: object; protectorates: object };
+
+  public hasAppliedFactionColors(rows: ReadonlyMap<number, { color_id: number }>) {
+    if (!this.appliedDiplomacy || this.contextLost || this.disposed ||
+        this.appliedDiplomacy.factions.length !== rows.size) return false;
+    for (const [id, row] of rows) {
+      if (!this.metadataIds.has(id) || this.factionMetaBuf[id * 4 + 1] !== row.color_id) return false;
+    }
+    return true;
+  }
 
   public hasAppliedDiplomacy(mode: number, factions: object, relations: object): boolean {
     const applied = this.appliedDiplomacy;

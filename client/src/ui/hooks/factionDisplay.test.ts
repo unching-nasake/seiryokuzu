@@ -1,3 +1,4 @@
+import { mapDisplayReady } from '../liveMapImage';
 import { handleFactionMemberServerEvent } from './serverEvent/factionMemberEvents';
 import { createMockDeps } from './processServerEvent.testHelpers';
 import { handleLifecycleNotificationServerEvent } from './serverEvent/lifecycleEvents';
@@ -147,16 +148,40 @@ it('連続建国と独立を即時反映し、古いGETを拒否して最後の1
 });
 
 it('表示待ちの空配列と確定済み一覧を区別し保存連打を集約する', async () => {
-  let rows: any = null;
-  const sync = createFactionDisplaySync(value => { rows = value; });
+  const sync = createFactionDisplaySync(() => {});
   const get = vi.spyOn(api, 'listFactionDisplay').mockResolvedValue({generation:'1:2', rows: []});
   sync.acceptBoard('1:2');
-  expect(sync.ready('1:2', rows)).toBe(false);
+  expect(sync.ready('1:2', new Map())).toBe(false);
   for (let i=0; i<10; i++) sync.ensure();
   await Promise.resolve();
-  expect(sync.ready('1:2', rows)).toBe(true);
-  expect(sync.ready('1:3', rows)).toBe(false);
-  expect(sync.ready('1:2', [])).toBe(false);
+  expect(sync.ready('1:2', new Map())).toBe(true);
+  expect(sync.ready('1:3', new Map())).toBe(false);
+  expect(sync.ready('1:2', new Map([[1, { id: 1, name: '別名', color_id: 2 }]]))).toBe(false);
   sync.ensure();
   expect(get).toHaveBeenCalledOnce();
+});
+
+it('盤面とアンカー先着時は名前・代表色が必要な保存だけ軽量一覧とGPU反映を待つ', async () => {
+  let release!: (v: typeof result) => void;
+  vi.spyOn(api, 'listFactionDisplay').mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  const sync = createFactionDisplaySync(() => {});
+  sync.acceptBoard('2:3');
+  sync.refresh();
+  const shown = new Map([[1, { ...rows[0] }]]);
+  let applied = false;
+  const ready = (mode: number, names = false) => mapDisplayReady(mode, names,
+    sync.ready('2:3', shown), shown, { hasAppliedFactionColors: () => applied });
+  expect(ready(0)).toBe(true);
+  expect(ready(0, true)).toBe(false);
+  expect(ready(5)).toBe(false);
+  release(result);
+  await Promise.resolve();
+  expect(ready(0, true)).toBe(true);
+  expect(ready(5)).toBe(false);
+  applied = true;
+  for (const mode of [1, 3, 5]) expect(ready(mode)).toBe(true);
+  sync.acceptDetails(rows.map(row => ({ ...row })));
+  expect(ready(5)).toBe(true);
+  sync.change(list => list.map(row => ({ ...row, name: '変更後' })));
+  expect(ready(0, true)).toBe(false);
 });

@@ -171,6 +171,17 @@ function createMockCanvas(gl: WebGL2RenderingContext | null) {
 }
 
 describe('BoardGLRenderer', () => {
+  it('代表色の反映を配列の参照によらずIDと色で照合する', () => {
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 4);
+    const colors = new Map([[1, { color_id: 3 }]]);
+    expect(renderer.hasAppliedFactionColors(colors)).toBe(false);
+    renderer.updateFactionMetadata([{ id: 1, color_id: 3 }], 0, new Set());
+    expect(renderer.hasAppliedFactionColors(colors)).toBe(true);
+    colors.set(1, { color_id: 4 });
+    expect(renderer.hasAppliedFactionColors(colors)).toBe(false);
+    renderer.dispose();
+  });
+
   it('全体表示では固定ヘッダーと操作欄の間に盤面が収まる', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     Object.assign(canvas, { closest: () => ({ querySelector: (selector: string) => ({
