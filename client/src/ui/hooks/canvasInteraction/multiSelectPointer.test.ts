@@ -175,6 +175,20 @@ describe('複数選択のマスを指でなぞる', () => {
     });
   }
 
+  for (const removing of [false, true]) {
+    it.each([[2, 2], [4, 1]])(`左解放後は残りのボタン bit=%i で編集しない (解除=${removing})`, (bit, button) => {
+      const { deps, cells, renderer } = setupStroke();
+      if (removing) for (let x = 0; x < 5; x++) cells.set(x, { x, y: 0, colorId: 12 });
+      handleMultiSelectPointerDown(deps, pointer('mouse', 0, 1), false);
+      handleMultiSelectPointerMove(deps, pointer('mouse', 1, 1 | bit, button), renderer);
+      handleMultiSelectPointerMove(deps, pointer('mouse', 2, bit, 0), renderer);
+      expect(deps.multiSelectCellStrokeRef.current).toBeNull();
+      handleMultiSelectPointerMove(deps, pointer('mouse', 3, bit, -1), renderer);
+      handleMultiSelectPointerUp(deps, pointer('mouse', 4, 0, button));
+      expect([...cells.keys()]).toEqual(removing ? [2, 3, 4] : [0, 1]);
+    });
+  }
+
   it('別操作で世代が変わったら以降のマスを選択しない', () => {
     const { deps, gen, cells, renderer } = setupStroke();
     handleMultiSelectPointerDown(deps, touch(0), false);

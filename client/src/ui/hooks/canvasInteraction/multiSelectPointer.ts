@@ -368,6 +368,16 @@ export function handleMultiSelectPointerMove(
     return true;
   }
 
+  // 複数ボタンを押すと、左だけの解放は pointerup ではなく pointermove で届く。
+  const stroke = deps.multiSelectCellStrokeRef.current;
+  if (stroke?.active && stroke.pointerId === e.pointerId && e.pointerType === 'mouse' && !(e.buttons & 1)) {
+    deps.multiSelectCellStrokeRef.current = null;
+    return true;
+  }
+  return extendCellStroke(deps, e, renderer);
+}
+
+function extendCellStroke(deps: MultiSelectPointerDeps, e: PointerEvent, renderer: BoardGLRenderer): boolean {
   const multiStroke = deps.multiSelectCellStrokeRef.current;
   if (multiStroke && multiStroke.active && multiStroke.pointerId === e.pointerId) {
     if (deps.multiSelectToolRef.current !== 'cell' || deps.multiSelectSpacePanRef.current) {
@@ -531,7 +541,7 @@ export function handleMultiSelectPointerUp(deps: MultiSelectPointerDeps, e: Poin
     // 同じ入力の主ボタンを通常解放した場合だけ終点まで補間する。
     const renderer = deps.rendererRef.current;
     if (renderer && e.pointerType === multiStroke.pointerType && e.button === 0 && e.buttons === 0) {
-      handleMultiSelectPointerMove(deps, e, renderer);
+      extendCellStroke(deps, e, renderer);
     }
     deps.multiSelectCellStrokeRef.current = null;
     return true;
