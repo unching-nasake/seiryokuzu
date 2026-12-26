@@ -381,6 +381,55 @@ describe('MultiSelectBar', () => {
     expect(runBtn).toBeDefined();
     expect(runBtn!.disabled).toBe(false);
   });
+
+  it('折りたたんだ状態で実行しても自動展開されず、中断と手動展開が可能', async () => {
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      running: false,
+    });
+    await flushEffects();
+
+    const collapseBtn = container.findButtons().find((b) => b.textContent.includes('▼ 畳む'));
+    expect(collapseBtn).toBeDefined();
+    collapseBtn!.click();
+    await flushEffects();
+
+    const aside = container.findAll((el) => el.tagName === 'ASIDE')[0];
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    renderBar({
+      ...props,
+      actionMode: 0,
+      paletteOpen: false,
+      running: true,
+      progress: {
+        total: 3,
+        completed: 1,
+        succeeded: 1,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 1, y: 2 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+
+    expect(aside.className).toContain('toolbar-collapsed');
+    const expandBtn = container.findButtons().find((b) => b.textContent.includes('▲ ツール'));
+    expect(expandBtn).toBeDefined();
+    expect(expandBtn!.disabled).toBe(false);
+
+    const cancelBtn = container.findButtons().find((b) => b.textContent.includes('中断'));
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn!.disabled).toBe(false);
+    cancelBtn!.click();
+    expect(props.onCancelRun).toHaveBeenCalledTimes(1);
+
+    expandBtn!.click();
+    await flushEffects();
+    expect(aside.className).not.toContain('toolbar-collapsed');
+  });
 });
 
 it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {
