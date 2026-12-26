@@ -362,15 +362,14 @@ export function formatTimelapseEventSummary(
       const bName = fname(bId);
       const aCap = typeof p.a_captures === 'number' ? p.a_captures : 0;
       const bCap = typeof p.b_captures === 'number' ? p.b_captures : 0;
-      const reasonLabel =
-        p.reason === 'extinct'
-          ? '滅亡により終戦'
-          : p.reason === 'joint_ceasefire'
-            ? '一括停戦'
-            : '停戦';
+      const removal = new Map([
+        ['extinct', '滅亡'], ['dissolved', '自主解散'], ['admin_deleted', '管理者による削除'],
+        ['leader_deleted', '勢力主の削除'], ['annexed', '併合'],
+      ]).get(String(p.reason));
+      const reasonLabel = removal ? `${removal}により終戦` : p.reason === 'joint_ceasefire' ? '一括停戦' : '停戦';
       return {
-        badge: p.reason === 'extinct' ? '終戦' : '停戦',
-        tone: p.reason === 'extinct' ? 'extinct' : 'peace',
+        badge: removal ? '終戦' : '停戦',
+        tone: removal ? 'extinct' : 'peace',
         text: `${aName} vs ${bName} ${reasonLabel}（戦績 ${aCap}-${bCap}）`,
       };
     }

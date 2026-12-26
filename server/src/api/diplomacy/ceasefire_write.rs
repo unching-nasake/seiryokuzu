@@ -9,6 +9,9 @@ pub struct CeasefireProposePayload {
     pub terms: Vec<crate::db::ceasefire_terms::CeasefireTermInput>,
     #[serde(default)]
     pub counter_proposal_id: Option<i64>,
+    // 当事者は確認済みの所属と宛先で固定。旧戦役行は war_id が NULL のことがある。
+    #[serde(default)]
+    pub expected_war: Option<(Option<i64>, String)>,
 }
 
 pub(in crate::api) async fn proposal_window(
@@ -22,6 +25,19 @@ pub(in crate::api) async fn proposal_window(
         Ok(ProposalWindow::Open { expiry, effective }) => Ok((expiry,effective)),
         Err(e) => Err(api_internal_err("停戦期限取得失敗", e)),
     }
+}
+
+async fn check_living_parties(
+    db: &mut sqlx::SqliteConnection, season: i64, a: i64, b: i64,
+) -> Result<(), Response> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM factions WHERE season_id=? AND id IN (?,?) AND is_extinct=0",
+    ).bind(season).bind(a).bind(b).fetch_one(db).await
+        .map_err(|e| api_internal_err("停戦当事国の確認失敗", e))?;
+    if count != 2 {
+        return Err(api_err(StatusCode::CONFLICT, "停戦当事国がすでに滅亡しています"));
+    }
+    Ok(())
 }
 
 pub async fn propose_ceasefire(
@@ -238,8 +254,11 @@ pub async fn propose_ceasefire(
         Err(r) => return r,
     };
     let (fa, fb) = war_pair(my_fid, target_fid);
-    let at_war = match sqlx::query(
-        "SELECT 1 FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?",
+    if let Err(r) = check_living_parties(&mut tx, season_id, fa, fb).await {
+        return r;
+    }
+    let current_war = match sqlx::query_as::<_, (Option<i64>, String)>(
+        "SELECT war_id, started_at FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?",
     )
     .bind(season_id)
     .bind(fa)
@@ -247,7 +266,7 @@ pub async fn propose_ceasefire(
     .fetch_optional(&mut *tx)
     .await
     {
-        Ok(opt) => opt.is_some(),
+        Ok(opt) => opt,
         Err(e) => return api_internal_err("戦争状態確認失敗", e),
     };
     match sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM war_joint j JOIN campaigns c ON c.id=j.war_id WHERE faction_a=? AND faction_b=? AND c.season_id=?)")
@@ -256,8 +275,8 @@ pub async fn propose_ceasefire(
         Err(e)=>return api_internal_err("停戦範囲確認失敗",e),
         Ok(false)=>{}
     }
-    if !at_war {
-        return api_err(StatusCode::BAD_REQUEST, "指定勢力とは戦争状態ではありません");
+    if current_war.is_none() || (!is_counter || payload.expected_war.is_some()) && current_war != payload.expected_war {
+        return api_err(StatusCode::CONFLICT, "交戦情報が変わりました。画面を更新して停戦条件を再確認してください");
     }
     if !is_counter {
         if let Some(remain) = remaining_cooldown_secs(
@@ -845,6 +864,11 @@ pub async fn respond_ceasefire(
     let to_fid: i64 = prop.get("to_faction_id");
     if to_fid != op_fid {
         return api_err(StatusCode::FORBIDDEN, "自勢力宛ての停戦提案ではありません");
+    }
+    if payload.accept {
+        if let Err(r) = check_living_parties(&mut tx, season_id, from_fid, to_fid).await {
+            return r;
+        }
     }
     let terms_json: String = prop.get("terms_json");
     let parsed_terms = match crate::db::ceasefire_terms::parse_terms_json_strict(&terms_json) {

@@ -653,7 +653,7 @@ export const api = {
   proposeCeasefire: (
     target_faction_id: number,
     actor: ConfirmedActor,
-    options?: { terms?: CeasefireTermInput[]; counter_proposal_id?: number }
+    options?: { terms?: CeasefireTermInput[]; counter_proposal_id?: number; expected_war?: [number | null, string] }
   ) => {
     const isConditional = Boolean(options && (options.terms?.length || options.counter_proposal_id != null));
     // 条件付き提案・逆提案は専用経路を使い、旧サーバーへ無条件送信として化けるのを防ぐ
@@ -666,12 +666,13 @@ export const api = {
           isConditional
             ? {
                 target_faction_id,
+                expected_war: options?.expected_war,
                 ...(options?.terms?.length ? { terms: options.terms } : {}),
                 ...(options?.counter_proposal_id != null
                   ? { counter_proposal_id: options.counter_proposal_id }
                   : {}),
               }
-            : { target_faction_id }
+            : { target_faction_id, expected_war: options?.expected_war }
         ),
       }
     );

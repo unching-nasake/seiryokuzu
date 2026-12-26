@@ -194,7 +194,29 @@ async fn prepare_removed_faction_history_in_tx(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RemovalReason {
+    Extinct,
+    Dissolved,
+    AdminDeleted,
+    LeaderDeleted,
+    Annexed,
+}
+
+impl RemovalReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Extinct => "extinct",
+            Self::Dissolved => "dissolved",
+            Self::AdminDeleted => "admin_deleted",
+            Self::LeaderDeleted => "leader_deleted",
+            Self::Annexed => "annexed",
+        }
+    }
+}
+
 async fn cleanup_removed_faction_relations_in_tx(
+    reason: RemovalReason,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     faction_id: i64,
@@ -241,7 +263,7 @@ async fn cleanup_removed_faction_relations_in_tx(
                 "war_id": wid,
                 "a_captures": a_cap,
                 "b_captures": b_cap,
-                "reason": "extinct",
+                "reason": reason.as_str(),
             });
             super::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut **tx,
@@ -409,6 +431,16 @@ pub async fn dissolve_faction_in_tx_at_tick(
     faction_id: i64,
     ev_tick: i64,
 ) -> Result<(), sqlx::Error> {
+    remove_faction_at_tick(tx, season_id, faction_id, ev_tick, RemovalReason::Extinct).await
+}
+
+pub(crate) async fn remove_faction_at_tick(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    faction_id: i64,
+    ev_tick: i64,
+    reason: RemovalReason,
+) -> Result<(), sqlx::Error> {
     prepare_removed_faction_history_in_tx(tx, season_id, faction_id).await?;
     sqlx::query(concat!(
         "UPDATE users SET faction_id = 0, auto_paint_enabled = 0, auto_paint_mode = 'all', auto_paint_targets = '{}', auto_paint_strategy = 'default', auto_paint_strategy_faction_id = 0, auto_paint_versions = ",
@@ -418,7 +450,7 @@ pub async fn dissolve_faction_in_tx_at_tick(
     .bind(faction_id)
     .execute(&mut **tx)
     .await?;
-    cleanup_removed_faction_relations_in_tx(tx, season_id, faction_id, ev_tick).await
+    cleanup_removed_faction_relations_in_tx(reason, tx, season_id, faction_id, ev_tick).await
 }
 
 /// 併合（全領土割譲）のトランザクション処理結果
@@ -543,7 +575,7 @@ pub async fn annex_faction_in_tx_at_tick(
         }
     }
 
-    cleanup_removed_faction_relations_in_tx(tx, season_id, from_faction_id, ev_tick).await?;
+    cleanup_removed_faction_relations_in_tx(RemovalReason::Annexed, tx, season_id, from_faction_id, ev_tick).await?;
 
     Ok(AnnexFactionResult {
         transferred_member_uids,
@@ -587,4 +619,27 @@ pub async fn increment_war_captures_in_tx(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn war_end_records_removal_cause_and_final_score() {
+    for cause in [RemovalReason::Extinct, RemovalReason::Dissolved, RemovalReason::AdminDeleted,
+        RemovalReason::LeaderDeleted, RemovalReason::Annexed] {
+        let pool = super::init_memory_db().await.unwrap();
+        let mut tx = super::begin_immediate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+            VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026'),(3,1,'C',3,3,'2026')")
+            .execute(&mut *tx).await.unwrap();
+        super::wars::declare(&mut tx, 1, 1, 2, "2026").await.unwrap();
+        sqlx::query("UPDATE diplomacy_wars SET faction_a_captures=7").execute(&mut *tx).await.unwrap();
+        match cause {
+            RemovalReason::Annexed => { annex_faction_in_tx_at_tick(&mut tx, 1, 2, 3, 8).await.unwrap(); }
+            RemovalReason::Extinct => dissolve_faction_in_tx_at_tick(&mut tx, 1, 2, 8).await.unwrap(),
+            _ => remove_faction_at_tick(&mut tx, 1, 2, 8, cause).await.unwrap(),
+        }
+        let rows: Vec<(String, i64)> = sqlx::query_as("SELECT payload_json->>'$.reason',payload_json->>'$.a_captures'
+            FROM timelapse_events WHERE kind='war_ended'").fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(rows, [(cause.as_str().to_owned(), 7)]);
+    }
 }

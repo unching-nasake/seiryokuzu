@@ -531,12 +531,18 @@ impl AppState {
             Vec::new()
         };
 
+        let provisional = expired_truce_infos.iter().filter_map(|info| info.5)
+            .map(|r| (r.war, r.attacker.min(r.defender), r.attacker.max(r.defender)))
+            .collect();
+        let mut joining: HashSet<_> = expired_truce_infos.iter().filter_map(|info| info.5)
+            .filter(|r| r.joining).map(|r| (r.war, r.defender)).collect();
         let ceasefires = crate::db::ceasefires::advance_at_tick_with_plans(
             &mut tx,
             season_id,
             self.current_game_rules(),
             i64::from(log_tick_num),
             planned_conditional_ceasefires,
+            &provisional,
         )
         .await
         .map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
@@ -563,12 +569,7 @@ impl AppState {
             if let Some(affected) = owners.as_mut() {
                 for entry in resumed {
                     let (a, b) = (entry.attacker as u16, entry.defender as u16);
-                    for pair in [(a, b), (b, a)] {
-                        affected.insert(pair.0);
-                        if let Some(allies) = support.get(&pair) {
-                            affected.extend(allies.iter().copied());
-                        }
-                    }
+                    crate::db::support::include_join_owners(affected, &support, a, b);
                 }
             }
             let sync = crate::board::plan_supply_after_diplomacy(
@@ -591,7 +592,7 @@ impl AppState {
         // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
         // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。
         for (fa, fb, _name_a, _name_b, _member_uids, resumed) in &mut expired_truce_infos {
-            let Some(outcome) = *resumed else { continue };
+            let Some(mut outcome) = *resumed else { continue };
             let (pair_a, pair_b) = ((*fa).min(*fb), (*fa).max(*fb));
             let still_at_war: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?)",
@@ -603,6 +604,9 @@ impl AppState {
             .await
             .map_err(|e| format!("停戦満了後の交戦状態確認失敗: {}", e))?;
             if still_at_war {
+                // 最初のペアが消えたときは、同じ防衛国で確定した先頭ペアへ参戦記録を移す。
+                outcome.joining = joining.remove(&(outcome.war, outcome.defender));
+                *resumed = Some(outcome);
                 outcome.record_event(&mut tx, season_id, i64::from(log_tick_num))
                     .await.map_err(|e| format!("自動参戦イベント記録失敗: {e}"))?;
                 insert_player_log(

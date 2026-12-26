@@ -1657,6 +1657,18 @@ it.each(['同じ申請', '別の対象', '別の範囲', 'タブ内限定', '既
   }
 );
 
+it('同じ相手からの別の停戦提案を既読にしない', () => {
+  const c = setup();
+  for (const id of [1, 2]) {
+    c.pushNotification('ceasefire', '停戦提案', String(id), 'info', {
+      actionKind: 'ceasefire_offer', actionTargetId: 3, ceasefireProposalId: id,
+      skipToast: true, read: false,
+    });
+  }
+  c.handleCeasefireResponded(3, false, 1);
+  expect(c.notificationsRef.current.map(n => [n.ceasefireProposalId, n.read])).toEqual([[2, false], [1, true]]);
+});
+
 it.each(['未接続', '遅延', '履歴先着', '旧サーバー'])(
   '停戦の承認をWSで受け取れない場合も通知と履歴を一件にまとめる（%s）', async mode => {
     const user = { id: 1, faction_id: 1, logout_id: 'displayed', permissions: {} };

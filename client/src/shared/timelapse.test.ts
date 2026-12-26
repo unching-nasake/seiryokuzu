@@ -2012,6 +2012,14 @@ describe('timelapse shared helpers', () => {
     };
     const header: TimelapseBundleHeader = {
       events: [expiry],
+      diplomacy_snapshots: [{ from_frame_id: 1, state: {
+        wars: [{ a: 1, b: 3, a_captures: 5, b_captures: 1, war_id: 2 }],
+        campaigns: [1, 2].map(id => ({ id, parent_id: 1, parent_defense_name: 'BC', archived: id === 1,
+          origin: 1, target: id + 1, members: [
+            { fid: 1, attacking: true, joined: true, alive: true, captured: id, lost: 1 },
+            { fid: id + 1, attacking: false, joined: true, alive: true, captured: 1, lost: id },
+          ] })),
+      } }],
       version: 2,
       season_id: 7,
       exported_at: '2026-12-20T00:00:00Z',
@@ -2053,6 +2061,15 @@ describe('timelapse shared helpers', () => {
     expect(meta.initial_settings.overlayMode).toBe(4);
     expect(meta.alliance_history).toEqual(header.alliance_history);
     expect(meta.events).toEqual([expiry]);
+    const { recordedCampaigns } = await import('./timelapse/leaderboard');
+    expect(meta.diplomacy_snapshots).toEqual(header.diplomacy_snapshots);
+    const state = meta.diplomacy_snapshots[0].state;
+    const groups = recordedCampaigns(state.campaigns, new Map([[2, state.wars]]));
+    expect(groups).toHaveLength(1);
+    expect(groups[0].sources.map(s => s.id)).toEqual([1, 2]);
+    expect(groups[0].scores.get(1)).toEqual({ captured: 8, lost: 3 });
+    expect(groups[0].scores.get(3)).toEqual({ captured: 2, lost: 7 });
+    expect(recordedCampaigns(groups[0].sources.map(s => ({ ...s, parent_id: undefined })))).toHaveLength(2);
     const summary = formatTimelapseEventSummary(expiry, new Map(), 1);
     expect(summary.text).toContain('再設定後の残り20Tick');
     expect(summary.tone).toBe('peace');
@@ -2074,6 +2091,7 @@ describe('timelapse shared helpers', () => {
     const streamedMeta = JSON.parse(streamedMatch![1]);
     expect(streamedMeta.initial_settings.overlayMode).toBe(4);
     expect(streamedMeta.alliance_history).toEqual(header.alliance_history);
+    expect(streamedMeta.diplomacy_snapshots).toEqual(header.diplomacy_snapshots);
     expect(streamedMeta.events).toEqual([expiry]);
   });
 
@@ -2132,6 +2150,12 @@ describe('timelapse shared helpers', () => {
       .toBe('青国 と 赤国 が不可侵満了で交戦開始');
     expect(formatTimelapseEventSummary({ ...resumed, kind: 'truce_expired',
       payload: { a:1, b:2, resumed_war:true } }, fmap, 2).text).toBe('赤国・青国 の不可侵期間が終了');
+    for (const [reason, label] of [['dissolved', '自主解散'], ['admin_deleted', '管理者による削除'],
+      ['leader_deleted', '勢力主の削除'], ['annexed', '併合'], ['extinct', '滅亡']]) {
+      const summary = formatTimelapseEventSummary({ ...events[1], payload: { reason } }, fmap, 2);
+      expect(summary.badge).toBe('終戦');
+      expect(summary.text).toContain(label + 'により終戦');
+    }
     const endedSummary = formatTimelapseEventSummary(events[1], fmap, 2);
     expect(endedSummary.badge).toBe('停戦');
     expect(endedSummary.text).toContain('戦績 5-2');

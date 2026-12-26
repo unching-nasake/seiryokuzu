@@ -133,6 +133,7 @@ export interface PushNotificationOptions {
   localOnly?: boolean;
   actionKind?: NotificationItem['actionKind'];
   actionTargetId?: number;
+  ceasefireProposalId?: number;
   highlightCells?: Array<[number, number]>;
   read?: boolean;
   sound?: boolean;

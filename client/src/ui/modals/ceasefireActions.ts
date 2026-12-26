@@ -1,5 +1,5 @@
 import { api, ApiError, ConfirmedActor, isActorChangedError } from '../../shared/api';
-import { CeasefireProposal } from '../../shared/protocol';
+import { CeasefireProposal, CeasefireProposalDetail } from '../../shared/protocol';
 
 export interface RespondCeasefireParams {
   actor: ConfirmedActor;
@@ -23,7 +23,8 @@ export interface RespondCeasefireParams {
     immediate?: boolean
   ) => void;
   onCeasefireAcceptCancel?: (token: number | null) => void;
-  onCeasefireResponded?: (fromFactionId: number, accept: boolean) => void;
+  onPendingDetail?: (detail: CeasefireProposalDetail) => void;
+  onCeasefireResponded?: (fromFactionId: number, accept: boolean, proposalId: number) => void;
 }
 
 /** 停戦提案への承諾／却下処理・重複トースト抑制・404/409 リカバリを共通実行する */
@@ -45,6 +46,7 @@ export async function executeRespondCeasefire({
   onCeasefireAcceptStart,
   onCeasefireAcceptConfirmed,
   onCeasefireAcceptCancel,
+  onPendingDetail,
   onCeasefireResponded,
 }: RespondCeasefireParams): Promise<void> {
   if (busyRef.current || isPhaseLocked) return;
@@ -69,7 +71,7 @@ export async function executeRespondCeasefire({
       accept && termsVersion ? { proposalId, termsVersion } : undefined
     );
     if (target) {
-      onCeasefireResponded?.(target.from_faction_id, accept);
+      onCeasefireResponded?.(target.from_faction_id, accept, proposalId);
     }
     // 承認時は WS の ceasefire_scheduled ブロードキャストでも通知されるため二重トーストを防ぐ（未接続・遅延時はフォールバック）
     if (!accept) {
@@ -83,7 +85,7 @@ export async function executeRespondCeasefire({
     } else {
       onCeasefireAcceptConfirmed?.(acceptToken, result.notification_message);
     }
-    await onRefresh();
+    await onRefresh().catch(() => {});
   } catch (err) {
     if (acceptToken !== null) {
       onCeasefireAcceptCancel?.(acceptToken);
@@ -92,10 +94,21 @@ export async function executeRespondCeasefire({
     if (isActorChangedError(err)) {
       void onRefresh().catch(() => {});
     } else if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
-      if (target) {
-        onCeasefireResponded?.(target.from_faction_id, false);
+      // 条件不成立・版違いは未回答のまま残る。対象IDの消滅だけを解決とみなす。
+      let gone = err.status === 404;
+      if (!gone) {
+        try {
+          const detail = await api.getCeasefireProposal(proposalId);
+          if (detail.id === proposalId && !detail.is_scheduled &&
+              detail.from_faction_id === target?.from_faction_id && detail.to_faction_id === actor.faction_id) {
+            onPendingDetail?.(detail);
+          }
+        } catch (refreshError) {
+          gone = refreshError instanceof ApiError && refreshError.status === 404;
+        }
       }
-      void onRefresh().catch(() => {});
+      if (gone && target) onCeasefireResponded?.(target.from_faction_id, false, proposalId);
+      await onRefresh().catch(() => {});
     }
   } finally {
     busyRef.current = false;

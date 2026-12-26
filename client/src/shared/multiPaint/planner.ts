@@ -2184,15 +2184,10 @@ export function planMultiSelectExecution(
       cachedCore,
       boardHeight
     );
-    // 本計画で先行開戦の防衛同盟自動参戦によって実行可能だった保護中勢力のマスも、非開戦案では意図的除外として扱う
+    // 自動防衛で初めて塗れるマスは、宗主国の同盟所属を問わず非開戦案では意図的に除外する。
     const warDependentKeys = new Set<number>();
     for (const item of executable) {
-      if (
-        item.targetFactionId > 0 &&
-        !params.warFactionIds.has(item.targetFactionId) &&
-        (params.protectedFactionTicks?.get(item.targetFactionId) ?? 0) > 0 &&
-        allianceMembersByFaction?.has(item.targetFactionId)
-      ) {
+      if (item.requiresAutoJoin) {
         warDependentKeys.add(item.key);
       }
     }

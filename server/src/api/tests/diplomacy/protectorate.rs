@@ -2293,6 +2293,7 @@ async fn protectorate_requires_land_adjacency_or_shared_port_sea() {
         State(state.clone()),
         auth_headers("tok_conn_1"),
         Json(CeasefireProposePayload {
+            expected_war: Some((None, "2026".into())),
             target_faction_id: 2,
             terms: vec![CeasefireTermInput::Protectorate {
                 suzerain_faction_id: 1,

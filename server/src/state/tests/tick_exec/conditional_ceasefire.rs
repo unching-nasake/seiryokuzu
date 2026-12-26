@@ -41,7 +41,41 @@ async fn conditional_ceasefire_executes_territory_swap_and_protectorate_terms_at
     .await
     .unwrap();
 
+    // 解除対象のオンライン・オフライン各1名と無関係な利用者。
+    sqlx::query("INSERT INTO users(id, username, password_hash, ap, faction_id, created_at)
+        VALUES(4,'offline','h',100,3,'2026'),(5,'other','h',100,5,'2026')")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+        VALUES(5,1,'other',5,5,'2026')").execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(3,4,'2026'),(5,5,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let (sender, mut rx) = tokio::sync::mpsc::channel(64);
+    state.register_ws_user_sender(3, "release".into(), sender);
+    state.init_vapid_keys().await.unwrap();
+    let mut pushes = state.take_push_receiver().unwrap();
     state.execute_hourly_tick(true).await.unwrap();
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT user_id,message FROM user_notifications
+        WHERE title='保護国関係の解除' OR (kind='ceasefire' AND user_id>=3) ORDER BY user_id")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4]);
+    assert!(rows.iter().all(|r| r.1.contains("保護解除") && !r.1.contains("割譲")));
+    let mut delivered = 0;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+            let e: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if e["title"] == "保護国関係の解除" {
+                assert_eq!(e["message"], rows[0].1);
+                delivered += 1;
+            }
+        }
+    }
+    assert_eq!(delivered, 1);
+    let mut pushed = Vec::new();
+    while let Ok(job) = pushes.try_recv() {
+        if job.payload.title == "保護国関係の解除" { pushed.extend(job.user_ids); }
+    }
+    pushed.sort_unstable();
+    assert_eq!(pushed, [3, 4]);
 
     // 戦争終了・不可侵期間開始
     let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
@@ -149,6 +183,8 @@ async fn conditional_ceasefire_rolls_back_all_when_condition_becomes_unfulfillab
 
     state.execute_hourly_tick(true).await.unwrap();
 
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications WHERE title='保護国関係の解除'")
+        .fetch_one(&state.pool).await.unwrap(), 0);
     // 交戦継続・不可侵なし・割譲と保護国解除も一切適用されない
     let wars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
         .fetch_one(&state.pool)
@@ -262,6 +298,8 @@ async fn conditional_ceasefire_handles_partial_loss_and_already_fulfilled_noop()
     .await
     .unwrap();
     state2.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications WHERE title='保護国関係の解除'")
+        .fetch_one(&state2.pool).await.unwrap(), 0);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diplomacy_wars WHERE season_id = 1")
             .fetch_one(&state2.pool)
@@ -917,6 +955,7 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             State(state.clone()),
             headers(2),
             Json(api::CeasefireProposePayload {
+                expected_war: Some((None, "2026".into())),
                 target_faction_id: receiver,
                 counter_proposal_id: None,
                 terms: if mode == 1 {

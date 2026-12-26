@@ -845,7 +845,7 @@ pub async fn secede_from_faction(
         Err(e) => return api_internal_err("分離独立通知先取得失敗", e),
     };
     // 独立側の所属者は実行者のみで、通知の当事国には母国のメンバーだけが残る。
-    let [orig_member_uids, _, defense_ally_uids, defense_suzerain_uids, defense_suzerain_ally_uids] =
+    let [orig_member_uids, _, defense_ally_uids, defense_suzerain_uids, defense_suzerain_ally_uids, _] =
         recipients.users;
 
     let mut pending_notifications = Vec::new();

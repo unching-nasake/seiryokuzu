@@ -104,7 +104,7 @@ function makeUser(): UserProfile {
 
 function makeDiplomacy(overrides?: Partial<DiplomacyState>): DiplomacyState {
   return {
-    wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+    wars: [2, 3, 4].map(faction_b => ({ faction_a: 1, faction_b, started_at: '2026' })),
     alliances: [],
     protectorates: [],
     ceasefire_proposals: [
@@ -185,6 +185,70 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     return result;
   }
 
+  it('起草後の終戦・同じ相手との再戦に草稿を送信しない', async () => {
+    const d = makeDiplomacy();
+    const h = renderHook(makeUser(), d, 1);
+    h.openProposeModal(2);
+    d.wars = [];
+    await h.submitDraft();
+    d.wars = [{ faction_a: 1, faction_b: 2, started_at: '2026', war_id: 22 }];
+    await h.submitDraft();
+    expect(apiMock.proposeCeasefire).not.toHaveBeenCalled();
+    h.openProposeModal(2);
+    await h.submitDraft();
+    expect(apiMock.proposeCeasefire.mock.calls[0][2].expected_war).toEqual([22, '2026']);
+  });
+
+  it.each([10, 11, null])('遅着した完了・競合は閲覧操作を跨がない（再表示 %s）', async id => {
+    const d = makeDiplomacy();
+    d.ceasefire_proposals.push({ ...d.ceasefire_proposals[0], id: 11 });
+    const h = renderHook(makeUser(), d, 1);
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail());
+    await h.inspectCeasefireProposal(10, 2);
+    const action = h.capturePreviewAction(10);
+    action.busyRef.current = true;
+    const gate = deferred<void>();
+    const done = gate.promise.then(() => {
+      action.refresh(makeDetail({ effective_in: 88 }));
+      action.close();
+    });
+    if (id) {
+      h.closeCeasefirePreview();
+      apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail({ id }));
+      await h.inspectCeasefireProposal(id, 2);
+      expect(h.capturePreviewAction(id).busyRef.current).toBe(false);
+    }
+    gate.resolve();
+    await done;
+    if (id) expect(h.ceasefirePreviewRef.current).toMatchObject({ id, effective_in: 10 });
+    else expect(h.ceasefirePreviewRef.current).toBeNull();
+  });
+
+  it.each([0, 1, 2])('逆提案は両方向のうち有効な割譲だけを使う（残り%d）', async active => {
+    const h = renderHook(makeUser(), makeDiplomacy(), 1);
+    const spans = [[0, 1, 1], [0, 3, 3]];
+    const terms = [1, 2].map(from => {
+      const count = from === 1 ? active : 2;
+      return { kind: 'cession', from_faction_id: from, to_faction_id: 3 - from,
+        spans, proposed_cell_count: 2, proposed_core_count: 1, active_spans: spans.slice(0, count),
+        active_cell_count: count, active_core_count: count === 2 ? 1 : 0, lost_cell_count: 2 - count };
+    });
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail({ terms: terms as never }));
+    await h.openCounterModal(makeDiplomacy().ceasefire_proposals[0]);
+    expect(h.ceasefireModalDraftRef.current?.offerCession).toMatchObject({
+      spans: spans.slice(0, active), cellCount: active, lostCount: 2 - active, coreCount: active === 2 ? 1 : 0,
+    });
+    expect(h.ceasefireModalDraftRef.current?.requestCession?.cellCount).toBe(2);
+    apiMock.proposeCeasefire.mockResolvedValueOnce({ ok: true });
+    await h.submitDraft();
+    if (!active) {
+      expect(apiMock.proposeCeasefire).not.toHaveBeenCalled();
+      h.updateDraft(prev => ({ ...prev, offerCession: null }));
+      await h.submitDraft();
+    }
+    expect(apiMock.proposeCeasefire.mock.calls[0][2].terms).toHaveLength(active ? 2 : 1);
+  });
+
   it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
     const user = makeUser();
     const d = deferred<CeasefireProposalDetail>();
@@ -256,7 +320,7 @@ describe('useCeasefireTermsController preview refresh & close', () => {
 
     // 条件不成立通知後: 予定は消えているが戦争は継続中
     const dipAfterFail = makeDiplomacy({
-      wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+      wars: [2, 3, 4].map(faction_b => ({ faction_a: 1, faction_b, started_at: '2026' })),
       ceasefire_schedules: [],
     });
     h = renderHook(user, dipAfterFail, 2);

@@ -1261,7 +1261,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         colorId: number;
         approvedWarFactionIds: ReadonlySet<number>;
         expectedActor?: BatchWarActor;
-        approvedWarScopeVersions?: ReadonlyMap<number, bigint>;
+        approvedWarScopes?: ReadonlyMap<number, import('../shared/diplomacy').WarScope>;
       }
     ) => {
       if (guardGlContextAction(glContextStatusRef?.current, addToast)) return Promise.resolve();

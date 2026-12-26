@@ -23,6 +23,7 @@ import type { CeasefireCessionPickContext, CeasefireCessionPickResult } from './
 import type { AddToastFn, RefBox } from './useNotificationController';
 
 export interface CeasefireCessionDraft {
+  lostCount?: number;
   spans: CessionSpan[];
   cellCount: number;
   coreCount: number;
@@ -35,6 +36,7 @@ export type CeasefirePointTransferChoice = 'none' | 'demand' | 'offer';
 export interface CeasefireTermsModalDraft {
   targetFactionId: number;
   counterProposalId: number | null;
+  expectedWar?: [number | null, string];
   returnModal: GameModalKind;
   offerCession: CeasefireCessionDraft | null;
   requestCession: CeasefireCessionDraft | null;
@@ -144,6 +146,8 @@ export function useCeasefireTermsController({
     if (!unmountedRef.current) setCeasefireTermsBusy(false);
   }, [unmountedRef]);
 
+  // 自動再取得では維持し、別の閲覧操作（同じ提案の再表示を含む）ごとに入れ替える。
+  const previewSession = useRef({ current: false });
   const fetchGenRef = useRef<number>(0);
   const draftGenRef = useRef<number>(0);
   const draftOwnerRef = useRef<Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'> | null>(null);
@@ -182,6 +186,7 @@ export function useCeasefireTermsController({
   }, [modal, diplomacy, user, cancelPendingDetail]);
 
   const closeCeasefirePreview = useCallback(() => {
+    previewSession.current = { current: false };
     fetchGenRef.current += 1;
     previewRefreshKeyRef.current = null;
     if (ceasefirePreviewRef.current !== null) {
@@ -189,6 +194,30 @@ export function useCeasefireTermsController({
       setCeasefirePreview(null);
       requestOverlayRedraw();
     }
+  }, [requestOverlayRedraw]);
+
+  const capturePreviewAction = (id: number) => {
+    const viewer = stateRef.current.user;
+    const owner = viewer && { id: viewer.id, faction_id: viewer.faction_id, logout_id: viewer.logout_id };
+    const session = previewSession.current;
+    const current = () => !unmountedRef.current && previewSession.current === session &&
+      sameViewer(owner, stateRef.current.user) && ceasefirePreviewRef.current?.id === id &&
+      !ceasefirePreviewRef.current.is_scheduled;
+    return {
+      busyRef: session,
+      current,
+      close: () => { if (current()) closeCeasefirePreview(); },
+      refresh: (detail: CeasefireProposalDetail) => { if (current()) refreshPendingPreview(detail); },
+    };
+  };
+
+  const refreshPendingPreview = useCallback((detail: CeasefireProposalDetail) => {
+    const current = ceasefirePreviewRef.current;
+    if (!current || current.is_scheduled || current.id !== detail.id) return;
+    fetchGenRef.current++;
+    ceasefirePreviewRef.current = detail;
+    setCeasefirePreview(detail);
+    requestOverlayRedraw();
   }, [requestOverlayRedraw]);
 
   const closeCeasefireModal = useCallback(
@@ -209,6 +238,7 @@ export function useCeasefireTermsController({
 
   const resetCeasefireTermsState = useCallback(() => {
     pendingDetail.current = null;
+    previewSession.current = { current: false };
     finishOperation(++operationRef.current);
     fetchGenRef.current += 1;
     draftGenRef.current += 1;
@@ -340,6 +370,11 @@ export function useCeasefireTermsController({
     unmountedRef,
   ]);
 
+  function currentWar(d: DiplomacyState, a: number, b: number) {
+    return d.wars.find(w => (w.faction_a === a && w.faction_b === b) ||
+      (w.faction_a === b && w.faction_b === a));
+  }
+
   const openProposeModal = useCallback(
     (targetFactionId: number, returnModal: GameModalKind = 'faction') => {
       const curUser = stateRef.current.user;
@@ -358,8 +393,14 @@ export function useCeasefireTermsController({
         faction_id: curUser.faction_id,
         logout_id: curUser.logout_id,
       };
+      const war = currentWar(stateRef.current.diplomacy, curUser.faction_id, targetFactionId);
+      if (!war?.started_at) {
+        addToast('交戦情報を更新してから再確認してください', 'error');
+        return;
+      }
       const draft: CeasefireTermsModalDraft = {
         targetFactionId,
+        expectedWar: [war.war_id ?? null, war.started_at],
         counterProposalId: null,
         returnModal,
         offerCession: null,
@@ -445,9 +486,10 @@ export function useCeasefireTermsController({
           for (const t of detail.terms) {
             if (t.kind === 'cession') {
               const draftCes: CeasefireCessionDraft = {
-                spans: t.active_spans.length > 0 ? t.active_spans : t.spans,
-                cellCount: t.active_cell_count > 0 ? t.active_cell_count : t.proposed_cell_count,
-                coreCount: t.active_cell_count > 0 ? t.active_core_count : t.proposed_core_count,
+                spans: t.active_spans,
+                cellCount: t.active_cell_count,
+                coreCount: t.active_core_count,
+                lostCount: t.lost_cell_count,
                 bbox: t.bbox,
               };
               if (t.from_faction_id === myFid) {
@@ -635,6 +677,7 @@ export function useCeasefireTermsController({
         }
         exitMultiSelectModeRef.current();
         resetCessionState();
+        previewSession.current = { current: false };
         ceasefirePreviewRef.current = detail;
         setCeasefirePreview(detail);
         setModal(null);
@@ -703,6 +746,18 @@ export function useCeasefireTermsController({
 
     const myFid = curUser.faction_id;
     const targetFid = draft.targetFactionId;
+    if (draft.counterProposalId == null) {
+      const war = currentWar(stateRef.current.diplomacy, myFid, targetFid);
+      if (!war || !draft.expectedWar || (war.war_id ?? null) !== draft.expectedWar[0] ||
+          war.started_at !== draft.expectedWar[1]) {
+        addToast('交戦が変わりました。条件を作り直してください', 'error');
+        return;
+      }
+    }
+    if ([draft.offerCession, draft.requestCession].some(c => c && (!c.cellCount || !c.spans.length))) {
+      addToast('有効な割譲範囲がありません。条件を削除するか再選択してください', 'error');
+      return;
+    }
     const terms: CeasefireTermInput[] = [];
     if (draft.offerCession && draft.offerCession.spans.length > 0) {
       terms.push({
@@ -765,6 +820,7 @@ export function useCeasefireTermsController({
     const operation = beginOperation();
     try {
       await api.proposeCeasefire(targetFid, curUser, {
+        ...(draft.expectedWar ? { expected_war: draft.expectedWar } : {}),
         ...(terms.length > 0 ? { terms } : {}),
         ...(isCounter ? { counter_proposal_id: draft.counterProposalId! } : {}),
       });
@@ -819,6 +875,8 @@ export function useCeasefireTermsController({
   }, [focusFactionRef, focusLogAreaSpansRef, stateRef]);
 
   return {
+    capturePreviewAction,
+    previewSession,
     ceasefireModalDraft,
     ceasefireModalDraftRef,
     pickingCessionForDraft,

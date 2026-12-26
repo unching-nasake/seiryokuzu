@@ -71,7 +71,7 @@ export interface NotificationsModalProps {
     fallbackMessage?: string,
     immediate?: boolean
   ) => void;
-  onCeasefireResponded?: (fromFactionId: number, accept: boolean) => void;
+  onCeasefireResponded?: (fromFactionId: number, accept: boolean, proposalId: number) => void;
   onOpenAlliance: () => void;
   onOpenPoints?: () => void;
   onInspectCession?: (proposalId: number) => void;

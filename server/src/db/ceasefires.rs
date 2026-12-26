@@ -70,7 +70,7 @@ pub async fn advance_at_tick(
     rules: GameRulesConfig,
     ev_tick: i64,
 ) -> Result<Vec<Notice>, sqlx::Error> {
-    advance_at_tick_with_plans(tx, season, rules, ev_tick, &[]).await
+    advance_at_tick_with_plans(tx, season, rules, ev_tick, &[], &Default::default()).await
 }
 
 pub async fn advance_at_tick_with_plans(
@@ -79,6 +79,7 @@ pub async fn advance_at_tick_with_plans(
     rules: GameRulesConfig,
     ev_tick: i64,
     plans: &[super::ceasefire_terms::PlannedConditionalCeasefire],
+    provisional: &std::collections::HashSet<(i64, i64, i64)>,
 ) -> Result<Vec<Notice>, sqlx::Error> {
     let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
         .fetch_one(&mut **tx)
@@ -790,7 +791,7 @@ pub async fn advance_at_tick_with_plans(
             let duration = i64::from(rules.ceasefire_duration_ticks);
             let now = super::now_rfc3339();
             if war > 0 {
-                if !end_joint_scope(tx, season, war, duration, &now, ev_tick, Some((log_a,log_b)), signed_pairs.as_deref()).await? {
+                if !end_joint_scope(tx, season, war, duration, &now, ev_tick, Some((log_a,log_b)), signed_pairs.as_deref(), provisional).await? {
                     continue;
                 }
                 "一括停戦発効"
@@ -922,7 +923,7 @@ pub(crate) async fn end_joint_at_tick(
     now: &str,
     ev_tick: i64,
 ) -> Result<bool, sqlx::Error> {
-    end_joint_scope(db, season, war, ticks, now, ev_tick, None, None).await
+    end_joint_scope(db, season, war, ticks, now, ev_tick, None, None, &Default::default()).await
 }
 
 async fn end_joint_scope(
@@ -934,6 +935,7 @@ async fn end_joint_scope(
     ev_tick: i64,
     pair: Option<(i64,i64)>,
     signed_pairs: Option<&str>,
+    provisional: &std::collections::HashSet<(i64, i64, i64)>,
 ) -> Result<bool, sqlx::Error> {
     let (a,b) = pair.unzip();
     // 脱退済み勢力との交戦を残し、参加者の侵攻指定だけを再評価する。
@@ -1039,6 +1041,8 @@ async fn end_joint_scope(
     .await?;
     if !ended_rows.is_empty() {
         for (ea, eb, attacker, a_cap, b_cap, wid) in ended_rows {
+            // 同一TX内で消えた仮参戦は不可侵再付与だけを残し、開始のない終戦を録画しない。
+            if provisional.contains(&(war, ea, eb)) { continue; }
             let payload = serde_json::json!({
                 "a": ea,
                 "b": eb,

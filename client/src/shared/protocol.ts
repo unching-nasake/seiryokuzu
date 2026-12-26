@@ -286,6 +286,7 @@ export interface NotificationItem {
   actionKind?: 'join_request' | 'ceasefire_offer' | 'cession_offer' | 'point_request';
   /** join_request は申請者 user_id、ceasefire_offer は提案元 faction_id、cession_offer は proposal_id */
   actionTargetId?: number;
+  ceasefireProposalId?: number;
   highlightCells?: Array<[number, number]>;
 }
 
@@ -563,6 +564,7 @@ export interface TimelapseWarSnapshotEntry {
 }
 
 export interface TimelapseCampaignMemberEntry {
+  name?: string;
   fid: number;
   attacking: boolean;
   joined: boolean;
@@ -572,6 +574,10 @@ export interface TimelapseCampaignMemberEntry {
 }
 
 export interface TimelapseCampaignSnapshotEntry {
+  parent_id?: number;
+  parent_attack_name?: string;
+  parent_defense_name?: string;
+  archived?: boolean;
   id: number;
   origin?: number;
   target?: number;

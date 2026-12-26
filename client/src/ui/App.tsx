@@ -952,6 +952,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     ceasefirePreviewRef,
     ceasefireTermsBusy,
     ceasefireTermsBusyRef,
+    capturePreviewAction,
+    previewSession,
     openProposeModal: openCeasefireModal,
     openCounterModal: openCeasefireCounterModal,
     updateDraft: updateCeasefireDraft,
@@ -972,7 +974,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     resetCessionState();
     resetCeasefireTermsState();
   };
-  const ceasefirePreviewBusyRef = useRef(false);
   const ceasefirePreviewMountedRef = useRef(true);
   useEffect(() => {
     ceasefirePreviewMountedRef.current = true;
@@ -980,7 +981,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       ceasefirePreviewMountedRef.current = false;
     };
   }, []);
-  const [ceasefirePreviewActionBusy, setCeasefirePreviewActionBusy] = useState(false);
+  const [, redrawPreviewBusy] = useState(0);
+  const setCeasefirePreviewActionBusy = (_busy: boolean) => redrawPreviewBusy(n => n + 1);
 
   const canPollCampaignWar = useMemo(() => {
     const fid = user?.faction_id ?? 0;
@@ -2424,7 +2426,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         }}
         ceasefire={{
           preview: ceasefirePreview,
-          busy: ceasefireTermsBusy || ceasefirePreviewActionBusy,
+          busy: ceasefireTermsBusy || previewSession.current.current,
           onFocusRange: handleFocusCeasefirePreview,
           onAccept: () => {
             if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
@@ -2436,6 +2438,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               return;
             }
             const targetId = ceasefirePreview.id;
+            const action = capturePreviewAction(targetId);
             const targetFrom = ceasefirePreview.from_faction_id;
             const targetTo = ceasefirePreview.to_faction_id;
             const targetCreated = ceasefirePreview.created_at ?? '';
@@ -2449,17 +2452,18 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               isPhaseLocked: season.phase !== 'active',
               wsConnected,
               acceptedMessage: '停戦を承認しました。発効まで交戦は続きます',
-              busyRef: ceasefirePreviewBusyRef,
+              busyRef: action.busyRef,
               mountedRef: ceasefirePreviewMountedRef,
-              setBusy: setCeasefirePreviewActionBusy,
+              setBusy: busy => { if (action.current()) setCeasefirePreviewActionBusy(busy); },
               onRefresh: forceRefreshMetadata,
               onToast: addToast,
               onCeasefireAcceptStart: beginSelfAcceptCeasefire,
               onCeasefireAcceptConfirmed: confirmSelfAcceptCeasefire,
               onCeasefireAcceptCancel: cancelSelfAcceptCeasefire,
-              onCeasefireResponded: (fromFid, accepted) => {
-                handleCeasefireResponded(fromFid, accepted);
-                closeCeasefirePreview();
+              onPendingDetail: action.refresh,
+              onCeasefireResponded: (fromFid, accepted, id) => {
+                handleCeasefireResponded(fromFid, accepted, id);
+                action.close();
               },
             });
           },
@@ -2477,6 +2481,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           onReject: () => {
             if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
             const targetId = ceasefirePreview.id;
+            const action = capturePreviewAction(targetId);
             const targetFrom = ceasefirePreview.from_faction_id;
             const targetTo = ceasefirePreview.to_faction_id;
             const targetCreated = ceasefirePreview.created_at ?? '';
@@ -2488,27 +2493,29 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               isPhaseLocked: season.phase !== 'active',
               wsConnected,
               acceptedMessage: '停戦提案を却下しました',
-              busyRef: ceasefirePreviewBusyRef,
+              busyRef: action.busyRef,
               mountedRef: ceasefirePreviewMountedRef,
-              setBusy: setCeasefirePreviewActionBusy,
+              setBusy: busy => { if (action.current()) setCeasefirePreviewActionBusy(busy); },
               onRefresh: forceRefreshMetadata,
               onToast: addToast,
-              onCeasefireResponded: (fromFid, accepted) => {
-                handleCeasefireResponded(fromFid, accepted);
-                closeCeasefirePreview();
+              onPendingDetail: action.refresh,
+              onCeasefireResponded: (fromFid, accepted, id) => {
+                handleCeasefireResponded(fromFid, accepted, id);
+                action.close();
               },
             });
           },
           onCancel: () => {
-            if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled || ceasefirePreviewBusyRef.current) return;
+            if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled || previewSession.current.current) return;
             const targetId = ceasefirePreview.id;
-            ceasefirePreviewBusyRef.current = true;
+            const action = capturePreviewAction(targetId);
+            action.busyRef.current = true;
             setCeasefirePreviewActionBusy(true);
             void api
               .cancelCeasefire(targetId, user)
               .then(async () => {
                 addToast('停戦提案を取り下げました', 'info');
-                closeCeasefirePreview();
+                action.close();
                 await forceRefreshMetadata();
               })
               .catch((err) => {
@@ -2516,8 +2523,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
                 void forceRefreshMetadata().catch(() => {});
               })
               .finally(() => {
-                ceasefirePreviewBusyRef.current = false;
-                if (!unmountedRef.current) setCeasefirePreviewActionBusy(false);
+                action.busyRef.current = false;
+                if (action.current()) setCeasefirePreviewActionBusy(false);
               });
           },
           onBackToFaction: () => {

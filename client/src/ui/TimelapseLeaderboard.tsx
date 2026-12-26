@@ -1,3 +1,4 @@
+import { recordedCampaigns } from '../shared/timelapse/leaderboard';
 import { memo } from 'preact/compat';
 import { upperBoundEventId } from '../shared/timelapse/events';
 import { useMemo, useState, useRef } from 'preact/hooks';
@@ -493,14 +494,24 @@ export function TimelapseLeaderboard({
               <div class="tl-dip-empty">進行中の戦争はありません</div>
             ) : (
               <div class="tl-dip-list">
-                {campaigns.map((camp) => {
-                  const campWars = warsByCampaign.get(camp.id) ?? [];
-                  if (campWars.length === 0) return null;
-                  const title = `${camp.attack_name ?? '攻撃側'} vs ${camp.defense_name ?? '防衛側'}`;
+                {recordedCampaigns(campaigns, warsByCampaign).map(({ id, sources, scores }) => {
+                  if (!sources.some(s => warsByCampaign.has(s.id))) return null;
+                  const c = sources[0];
+                  const name = (s: typeof c, id: number) => s.members?.find(m => m.fid === id)?.name ?? getFactionName(id);
+                  const attack = c.parent_attack_name ?? c.attack_name ?? (c.origin ? name(c, c.origin) : '攻撃側');
+                  const defense = c.parent_defense_name ?? c.defense_name ?? (c.target ? name(c, c.target) : '防衛側');
                   return (
-                    <div key={`camp-${camp.id}`} class="tl-campaign-group">
-                      <div class="tl-campaign-title">{title}</div>
-                      {campWars.map((w) => renderWarPair(w, `c-${camp.id}-${w.a}-${w.b}`))}
+                    <div key={id} class="tl-campaign-group">
+                      <div class="tl-campaign-title">{attack} vs {defense}</div>
+                      {sources.map(s => (
+                        <div key={s.id}>
+                          {sources.length > 1 && <strong>戦線 #{s.id} {s.origin && name(s, s.origin)} vs {s.target && name(s, s.target)}{s.archived ? '（終戦）' : ''}</strong>}
+                          {warsByCampaign.get(s.id)?.map(w => renderWarPair(w, `c-${s.id}-${w.a}-${w.b}`))}
+                        </div>
+                      ))}
+                      {Array.from(scores, ([fid, score]) => (
+                        <div key={fid}>{getFactionName(fid)}　奪取 {score.captured.toLocaleString()} ／ 被奪取 {score.lost.toLocaleString()}</div>
+                      ))}
                     </div>
                   );
                 })}

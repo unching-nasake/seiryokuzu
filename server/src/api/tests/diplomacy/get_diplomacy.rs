@@ -154,6 +154,7 @@ async fn get_diplomacy_caches_public_data_and_invalidates_on_ceasefire_mutation(
         State(state.clone()),
         auth_headers("tok_dip_a"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
+            expected_war: Some((None, now.clone())),
             target_faction_id: 2,
             terms: Vec::new(),
             counter_proposal_id: None,

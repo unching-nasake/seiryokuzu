@@ -70,7 +70,10 @@ async fn change(
         ref expected_waiting,
     } = action
     {
-        if expected_immediate.is_some() || expected_waiting.is_some() {
+        if expected_immediate.is_none() || expected_waiting.is_none() {
+            return Err(api_err(StatusCode::CONFLICT, "画面を更新し、即時参戦・待機の相手を再確認してください"));
+        }
+        {
             let eligible = crate::db::wars::has_invitation(&mut *tx, season, fid, Some(war), None)
                 .await
                 .map_err(db)?;
@@ -275,7 +278,32 @@ async fn change(
     crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices)
         .await
         .map_err(db)?;
+    // action_mutex 下で確定盤面と参戦後の外交を突き合わせ、コミット後だけ公開する。
+    let sync = if joining && !state.board.read().cell_encirclement.is_empty() {
+        let (wars, support) = super::abandon::load_supply_diplomacy_in_tx(&mut tx, season).await.map_err(db)?;
+        let support = support.unwrap_or_default();
+        let mut owners = std::collections::HashSet::new();
+        if let WarAction::Join { expected_immediate: Some(ref enemies), .. } = action {
+            for &enemy in enemies {
+                crate::db::support::include_join_owners(&mut owners, &support, fid as u16, enemy as u16);
+            }
+        }
+        let plan = crate::board::plan_supply_after_diplomacy(
+            &state.board.read(), Some(&owners), &wars, &support,
+            state.current_game_rules().supply_cut_abandon_ticks > 0,
+        );
+        crate::db::delete_encirclement_cells_in_tx(&mut tx, season, &plan.removed).await.map_err(db)?;
+        crate::db::upsert_encirclement_cells_in_tx(&mut tx, season, &plan.upserts).await.map_err(db)?;
+        Some(plan)
+    } else {
+        None
+    };
     tx.commit().await.map_err(db)?;
+    if let Some(plan) = sync {
+        if state.board.write().apply_supply_tick_sync_in_place(&plan) {
+            state.invalidate_encirclement_cache();
+        }
+    }
     if let Some(key) = cancel_cd_key {
         state
             .campaign_ceasefire_cancel_cooldown

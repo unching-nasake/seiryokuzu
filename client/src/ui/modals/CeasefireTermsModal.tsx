@@ -175,7 +175,10 @@ export function CeasefireTermsModal({
   const protSelectionInvalid =
     (draft.protectorateChoice === 'demand_target' && !demandProtCheck.eligible) ||
     (draft.protectorateChoice === 'offer_self' && !offerProtCheck.eligible);
+  const emptyCession = [draft.offerCession, draft.requestCession]
+    .some(c => c && (!c.cellCount || !c.spans.length));
   const canSubmit =
+    !emptyCession &&
     !busy &&
     !spansOver &&
     !protSelectionInvalid &&
@@ -273,7 +276,8 @@ export function CeasefireTermsModal({
               </div>
               <div class="muted-note" style={{ marginBottom: '6px' }}>
                 {draft.requestCession
-                  ? `${targetName} → ${myName}: ${draft.requestCession.cellCount.toLocaleString()}マス` +
+                  ? `${targetName} → ${myName}: 有効${draft.requestCession.cellCount.toLocaleString()}マス` +
+                    (draft.requestCession.lostCount ? `／失効${draft.requestCession.lostCount}マス` : '') +
                     (draft.requestCession.coreCount > 0
                       ? `（うち中核 ${draft.requestCession.coreCount.toLocaleString()}マス）`
                       : '')
@@ -308,7 +312,8 @@ export function CeasefireTermsModal({
               </div>
               <div class="muted-note" style={{ marginBottom: '6px' }}>
                 {draft.offerCession
-                  ? `${myName} → ${targetName}: ${draft.offerCession.cellCount.toLocaleString()}マス` +
+                  ? `${myName} → ${targetName}: 有効${draft.offerCession.cellCount.toLocaleString()}マス` +
+                    (draft.offerCession.lostCount ? `／失効${draft.offerCession.lostCount}マス` : '') +
                     (draft.offerCession.coreCount > 0
                       ? `（うち中核 ${draft.offerCession.coreCount.toLocaleString()}マス）`
                       : '')
@@ -573,6 +578,7 @@ export function CeasefireTermsModal({
             {isCounter && '（送信すると元提案は削除され却下クールダウンなしで置き換わります）'}
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
+            {emptyCession && <span role="alert">有効0マスの割譲条件を削除するか再選択してください</span>}
             <button type="button" class="btn" disabled={busy} onClick={onClose}>
               キャンセル
             </button>

@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 pub(crate) struct DeclarationRecipients {
     // 0:当事国, 1:攻撃側同盟国(任意参戦), 2:防衛側同盟国(自動参戦),
     // 3:防衛側宗主国(自動参戦), 4:防衛側宗主国の同盟国(防衛任意参戦)
-    pub users: [Vec<i64>; 5],
+    // 5: 名簿に残るが即時参戦できない同盟国
+    pub users: [Vec<i64>; 6],
+    pub unavailable_allies: BTreeSet<i64>,
     pub attacker_allies: BTreeSet<i64>,
     pub defender_allies: BTreeSet<i64>,
     pub defender_suzerain: Option<i64>,
@@ -606,7 +608,7 @@ pub async fn resume_at_tick(
 
 #[derive(Clone,Copy)]
 pub struct Resumption {
-    war: i64,
+    pub(crate) war: i64,
     pub defender: i64,
     pub attacker: i64,
     pub joining: bool,
@@ -653,9 +655,6 @@ pub async fn resume_detail(
               .bind(season).bind(a).bind(b).execute(&mut *db).await?;
             let after = active_factions(db, war).await?;
             let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
-            if !entrants.is_empty() {
-                record_participation(db, war, &now, &entrants).await?;
-            }
             // 再開ペアが実際に現同盟同士の一括停戦対象と代表を変える場合だけ該当提案を失効させる
             sqlx::query(
                 "DELETE FROM war_offers
@@ -685,6 +684,9 @@ pub async fn resume_detail(
 impl Resumption {
     // Tick 内の一括停戦で取り消されなかった交戦だけを録画する。
     pub async fn record_event(self, db: &mut SqliteConnection, season: i64, tick: i64) -> Result<(), sqlx::Error> {
+        if self.joining {
+            record_participation(db, self.war, &super::now_rfc3339(), &[self.defender]).await?;
+        }
         let payload = serde_json::json!({
             "faction_id": self.defender,
             "war_id": self.war,

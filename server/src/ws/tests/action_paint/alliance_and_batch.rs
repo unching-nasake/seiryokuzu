@@ -1,6 +1,49 @@
 use super::*;
 
 #[tokio::test]
+async fn successive_declarations_share_only_the_first_suzerain_front() {
+    let state = setup_alliance_paint().await;
+    for sql in [
+        "DELETE FROM alliance_members",
+        "UPDATE factions SET territory_count=2, core_count=2 WHERE id IN (2,4)",
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+            VALUES(1,5,2,'2026'),(1,5,4,'2026')",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    {
+        let mut b = state.board.write();
+        for x in [11, 20] {
+            let i = b.idx(x, 10);
+            b.cells[i + 1] = b.cells[i];
+            b.mark_chunk_dirty(x + 1, 10);
+        }
+    }
+    let strike = |x, target, opponents: &[i64]| process_cell_action_for_user(
+        &state, "127.0.0.1", 1, ClientActionMsg {
+            x, y: 10, mode: ActionMode::Paint, color_id: 1, expected_faction_id: Some(1),
+            confirm_war: Some(WarConfirm::new(target, 1, 100).with_scope(
+                crate::db::wars::compute_war_scope_version(opponents, &[]))),
+            condition: None,
+        },
+    );
+    let first = strike(11, 2, &[2, 5]).await;
+    assert_eq!(first[1], STATUS_OK);
+    assert_eq!(strike(20, 4, &[4, 5]).await[1], STATUS_WAR_CONFIRM);
+    let second = strike(20, 4, &[4]).await;
+    assert_eq!(second[1], STATUS_OK);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+    let cost = |r: &[u8]| i64::from(u16::from_le_bytes([r[8], r[9]]));
+    assert_eq!(ap, 100 - cost(&first) - cost(&second));
+    let rows: Vec<(i64,i64)> = sqlx::query_as("SELECT faction_b,war_id FROM diplomacy_wars WHERE faction_a=1 ORDER BY faction_b")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(rows, [(2,1), (4,2), (5,1)]);
+    let b = state.board.read();
+    for x in [11, 20] { assert_eq!(b.cells[b.idx(x,10)].faction_id, 1); }
+}
+
+
+#[tokio::test]
 async fn alliance_paint_assigns_the_cell_to_the_route_owner_and_charges_the_player() {
     let state = setup_alliance_paint().await;
     let now = crate::db::now_rfc3339();
@@ -135,6 +178,61 @@ async fn ally_expected_owner_mismatch_takes_precedence_over_target_layers_reache
         text_skip.contains("目標1層に到達済みです"),
         "expected target layers reached error, got: {text_skip}"
     );
+}
+
+#[tokio::test]
+async fn optional_invitation_requires_an_immediate_opponent() {
+    for blocked in ["truce", "war", "open"] {
+        let state = setup_alliance_paint().await;
+        sqlx::query("UPDATE factions SET territory_count=2,core_count=2 WHERE id=2")
+            .execute(&state.pool).await.unwrap();
+        {
+            let mut board = state.board.write();
+            let i = board.idx(12, 10);
+            board.cells[i] = board.cells[board.idx(11, 10)];
+            board.cells[i].set_core(true);
+            board.mark_chunk_dirty(12, 10);
+        }
+        if blocked == "truce" {
+            sqlx::query("INSERT INTO diplomacy_truces VALUES(1,2,3,5,'2026')").execute(&state.pool).await.unwrap();
+        } else if blocked == "war" {
+            sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+                VALUES(1,2,3,'2026',99)").execute(&state.pool).await.unwrap();
+        }
+        let mut rx = state.broadcast_tx.subscribe();
+        state.init_vapid_keys().await.unwrap();
+        let mut pushes = state.take_push_receiver().unwrap();
+        let res = process_cell_action_for_user(&state, "127.0.0.1", 1, ClientActionMsg {
+            x: 11, y: 10, mode: ActionMode::Paint, color_id: 1,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(
+                crate::db::wars::compute_war_scope_version(&[2], &[]))),
+            expected_faction_id: None, condition: None,
+        }).await;
+        assert_eq!(res[1], STATUS_OK);
+        let title = if blocked == "open" { "参戦要請" } else { "開戦のお知らせ" };
+        let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM user_notifications WHERE user_id=3 AND kind='war'")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(titles, [title]);
+        let mut sent = Vec::new();
+        while let Ok(job) = pushes.try_recv() {
+            if job.user_ids.contains(&3) { sent.push(job.payload.title); }
+        }
+        assert_eq!(sent, [title]);
+        let mut seen = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() != Some(&crate::protocol::OP_SERVER_EVENT_JSON) { continue; }
+            let e: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if e["type"] == "war_declared" {
+                assert_eq!(e[if blocked == "open" { "attacker_allies" } else { "unavailable_allies" }], serde_json::json!([3]));
+                seen = true;
+            }
+        }
+        assert!(seen);
+        if blocked == "truce" {
+            sqlx::query("DELETE FROM diplomacy_truces").execute(&state.pool).await.unwrap();
+            assert!(crate::db::wars::join_invited(&mut *state.pool.acquire().await.unwrap(), 1, 1, 3, "2027").await.unwrap());
+        }
+    }
 }
 
 #[tokio::test]
@@ -836,8 +934,8 @@ async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war
                     h,
                     Path(1),
                     Json(crate::api::WarAction::Join {
-                        expected_immediate: None,
-                        expected_waiting: None,
+                        expected_immediate: Some(vec![1]),
+                        expected_waiting: Some(vec![]),
                     }),
                 )
                 .await;

@@ -26,7 +26,7 @@ import {
   UserProfile,
 } from '../shared/protocol';
 import { SharedBoardBuffers } from '../shared/sab';
-import { buildDeclareWarScope, computeWarScopeVersion, singleWarScopeVersion, warWarning } from '../shared/diplomacy';
+import { buildDeclareWarScope, type WarScope, singleWarScopeVersion, warWarning } from '../shared/diplomacy';
 import { PendingWarAction } from './appHelpers';
 import { AbandonConfirmModal, BatchWarConfirmModal, CessionConfirmModal } from './lazyControls';
 import type { AbandonPreviewSummary } from '../shared/protocol';
@@ -220,7 +220,7 @@ export interface GameModalsHostProps {
     fallbackMessage?: string,
     immediate?: boolean
   ) => void;
-  handleCeasefireResponded: (fromFactionId: number, accept: boolean) => void;
+  handleCeasefireResponded: (fromFactionId: number, accept: boolean, proposalId: number) => void;
   setPinnedFactionId: Dispatch<StateUpdater<number>>;
   focusFaction: (fid: number) => void;
   setHighlightedLogArea: Dispatch<StateUpdater<HighlightedLogArea | null>>;
@@ -237,7 +237,7 @@ export interface GameModalsHostProps {
       colorId: number;
       approvedWarFactionIds: ReadonlySet<number>;
       expectedActor?: BatchWarActor;
-      approvedWarScopeVersions?: ReadonlyMap<number, bigint>;
+      approvedWarScopes?: ReadonlyMap<number, import('../shared/diplomacy').WarScope>;
     }
   ) => Promise<void>;
 }
@@ -944,15 +944,12 @@ export function GameModalsHost({
               const latestPlan = multiSelectPlanRef.current;
               if (multiSelectPlanPendingRef.current || !latestPlan ||
                   !sameBatchWarTargets(target.factionIds, latestPlan.warTargets)) return;
-              const approvedWarScopeVersions = new Map<number, bigint>();
+              const approvedWarScopes = new Map<number, WarScope>();
               const myFid = user?.faction_id ?? 0;
               if (myFid > 0) {
                 for (const targetFid of target.factionIds) {
                   const scope = buildDeclareWarScope(diplomacy, myFid, [targetFid]);
-                  approvedWarScopeVersions.set(
-                    targetFid,
-                    computeWarScopeVersion(scope.immediate, scope.waiting)
-                  );
+                  approvedWarScopes.set(targetFid, scope);
                 }
               }
               setPendingBatchWar(null);
@@ -965,7 +962,7 @@ export function GameModalsHost({
                   logoutId: target.logoutId,
                   factionId: target.factionId,
                 },
-                approvedWarScopeVersions,
+                approvedWarScopes,
               });
             }}
             onConfirmWithoutWar={() => {

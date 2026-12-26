@@ -50,7 +50,7 @@ export interface FactionWarTabProps {
     fallbackMessage?: string,
     immediate?: boolean
   ) => void;
-  onCeasefireResponded?: (fromFactionId: number, accept: boolean) => void;
+  onCeasefireResponded?: (fromFactionId: number, accept: boolean, proposalId: number) => void;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
@@ -112,7 +112,11 @@ export function FactionWarTab({
     }
     const target = factionMap.get(targetFid)?.name ?? '#' + targetFid;
     if (!window.confirm(`「${myFactionSummary?.name ?? '#' + myFactionId}」から「${target}」に個別停戦を提案しますか？`)) return;
-    return runCeasefireAction(() => api.proposeCeasefire(targetFid, actor), '停戦提案を送信しました');
+    const war = myWars.find(w => w.faction_a === targetFid || w.faction_b === targetFid);
+    if (!war) return;
+    return runCeasefireAction(() => api.proposeCeasefire(targetFid, actor, {
+      expected_war: [war.war_id ?? null, war.started_at],
+    }), '停戦提案を送信しました');
   };
 
   const handleCancelCeasefire = (proposalId: number) =>

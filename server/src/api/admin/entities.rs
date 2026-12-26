@@ -499,7 +499,13 @@ pub(in crate::api) async fn dissolve_and_sync(
     } else {
         None
     };
-    crate::db::dissolve_faction_in_tx_at_tick(&mut tx, season_id, faction_id, ev_tick).await
+    use crate::db::RemovalReason;
+    let reason = match cause {
+        Dissolution::Leader(..) => RemovalReason::Dissolved,
+        Dissolution::Admin(_) => RemovalReason::AdminDeleted,
+        Dissolution::DeleteLeader(..) => RemovalReason::LeaderDeleted,
+    };
+    crate::db::remove_faction_at_tick(&mut tx, season_id, faction_id, ev_tick, reason).await
         .map_err(|e| api_internal_err("勢力解散処理失敗", e))?;
     let (actor, username, log, dissolve_reason) = match cause {
         Dissolution::Leader(uid, username, _) => {
