@@ -14,6 +14,68 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::test]
+async fn joint_discount_without_deadlines_matches_map_cell_and_charged_ap() {
+    use axum::extract::{ConnectInfo, Query, State};
+    let pool = init_memory_db().await.unwrap();
+    let mut board = Board::from_terrain(100, 100, &[1; 10000]);
+    let target = board.idx(12, 10);
+    for (i, owner) in [(1010, 1), (4040, 2), (1014, 3)] {
+        board.cells[i].faction_id = owner;
+        board.cells[i].layers = 1;
+        board.cells[i].color_id = owner as u8;
+        board.cells[i].set_core(true);
+    }
+    for i in [911, 912, 913, 1011, 1013, 1111, 1112, 1113] {
+        let owner = if i % 100 == 13 { 3 } else { 1 };
+        board.cells[i].faction_id = owner;
+        board.cells[i].layers = 1;
+        board.cells[i].color_id = owner as u8;
+    }
+    board.cells[target].faction_id = 2;
+    board.cells[target].color_id = 2;
+    board.cells[target].layers = 10;
+    board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+    let params = MapGenParams::default_with_seed(1);
+    let mut tx = begin_immediate(&pool).await.unwrap();
+    crate::db::persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(1,'joint','h',7,1,?)")
+        .bind(&now).execute(&mut *tx).await.unwrap();
+    for (id, size) in [(1, 6), (2, 2), (3, 4)] {
+        sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,territory_count,core_count,ever_had_territory,created_at)
+                     VALUES(?1,1,?2,?1,?1,?3,1,1,?4)")
+            .bind(id).bind(format!("F{id}")).bind(size).bind(&now).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,1,3,?)")
+        .bind(&now).execute(&mut *tx).await.unwrap();
+    crate::db::wars::declare_at_tick(&mut tx, 1, 2, 3, &now, 1).await.unwrap();
+    tx.commit().await.unwrap();
+    let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    state.game_rules.write().encirclement_capture_ticks = 0;
+    state.game_rules.write().supply_cut_abandon_ticks = 0;
+    state.cost_config.write().encirclement_attack_discount_pct = 30;
+    let ip = "127.0.0.1:4242".parse().unwrap();
+    let map = crate::api::get_board_encirclement(ConnectInfo(ip), State(state.clone()), Default::default()).await;
+    let cell = crate::api::get_board_cell(ConnectInfo(ip), State(state.clone()), Default::default(),
+        Query(crate::api::BoardCellQuery { x: 12, y: 10 })).await;
+    let decode = |response: axum::response::Response| async move {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    assert_eq!(decode(map).await["active_cells"], serde_json::json!([[target, 2]]));
+    let detail = decode(cell).await;
+    assert_eq!(detail["encirclement"]["is_encircled"], true, "{detail}");
+    assert_eq!(detail["encirclement"]["ticks"], 0);
+    assert_eq!(detail["encirclement"]["required_ticks"], 0);
+    let reply = process_cell_action_for_user(&state, "127.0.0.1", 1, ClientActionMsg {
+        x: 12, y: 10, mode: ActionMode::Paint, color_id: 1, confirm_war: None, expected_faction_id: None, condition: None,
+    }).await;
+    assert_eq!(reply[1], STATUS_OK);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn paint_action_applies_realtime_encirclement_attack_discount() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
