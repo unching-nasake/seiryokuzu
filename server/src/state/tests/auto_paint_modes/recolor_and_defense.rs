@@ -1108,10 +1108,16 @@ async fn auto_paint_default_prioritizes_expansion_until_touching_another_faction
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
-        let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+        // 他勢力の上下左右は海で固定し、どこへ拡張しても直交接触できないようにする。
+        let mut terrain = vec![1u8; 50 * 50];
+        for (x, y) in [(18, 19), (20, 19), (19, 18), (19, 20)] {
+            terrain[y * 50 + x] = 0;
+        }
+        let mut board = Board::from_terrain(50, 50, &terrain);
         // 3x3 自勢力領土 (20..=22, 20..=22)、中央 (21,21) のみ内陸（深さ1・中核）、外周8マスが深さ0
         let neighbor = board.idx(19, 19);
         board.cells[neighbor].faction_id = 2;
+        board.cells[neighbor].color_id = 8;
         board.cells[neighbor].layers = 1;
         board.cells[neighbor].set_core(true);
         for y in 20usize..=22 {
@@ -1134,8 +1140,9 @@ async fn auto_paint_default_prioritizes_expansion_until_touching_another_faction
         }
         let now = Utc::now().to_rfc3339();
         sqlx::query(
-            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, allow_auto_paint, ever_had_territory, created_at) VALUES (1, 1, 'BalF', 4, 1, 100, 9, 1, 1, 1, ?)",
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, allow_auto_paint, ever_had_territory, created_at) VALUES (1, 1, 'BalF', 4, 1, 100, 9, 1, 1, 1, ?), (2, 1, 'Diagonal', 8, 0, 100, 1, 1, 0, 1, ?)",
         )
+        .bind(&now)
         .bind(&now)
         .execute(&state.pool)
         .await
@@ -1151,6 +1158,8 @@ async fn auto_paint_default_prioritizes_expansion_until_touching_another_faction
         state.run_auto_paint_tick(1).await.unwrap();
         {
             let b = state.board.read();
+            assert_eq!(b.cells[neighbor].faction_id, 2);
+            assert_eq!(b.cells[b.idx(20, 20)].faction_id, 1);
             let owned: Vec<_> = b.cells.iter().filter(|c| c.faction_id == 1).collect();
             let total_layers: u32 = owned.iter().map(|c| c.layers as u32).sum();
             assert_eq!(owned.len(), 9 + 5, "10APのうち5APが拡張(5マス)に使われるべき");
