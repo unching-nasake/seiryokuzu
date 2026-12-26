@@ -39,8 +39,8 @@ function setup(max = 10) {
 }
 
 describe('複数選択のマスを指でなぞる', () => {
-  const touch = (x: number) =>
-    ({ pointerId: 1, pointerType: 'touch', clientX: x, clientY: 0 }) as PointerEvent;
+  const touch = (x: number, y = 0) =>
+    ({ pointerId: 1, pointerType: 'touch', clientX: x, clientY: y }) as PointerEvent;
 
   function setupStroke(width = 5, height = 1) {
     const deps = setup();
@@ -84,6 +84,24 @@ describe('複数選択のマスを指でなぞる', () => {
       return changed;
     };
     return { deps, gen, cells, renderer, buf };
+  }
+
+  for (const removing of [false, true]) {
+    it.each([
+      { name: '上辺の外を迂回', path: [[1, 0], [1, -1], [5, -1], [5, 0]], keys: [1, 5] },
+      { name: '右辺から再入', path: [[1, 0], [1, -2], [8, -2], [8, 2], [4, 2]], keys: [1, 16, 17] },
+      { name: '外で解放', path: [[2, 1], [1e9, 1]], keys: [8, 9, 10, 11] },
+      { name: '盤外同士の区間で横断', path: [[0, 0], [-1, 0], [-1, 2], [7, 2]], keys: [0, 12, 13, 14, 15, 16, 17] },
+    ])(`$name (解除=${removing})`, ({ path, keys }) => {
+      const { deps, cells, renderer } = setupStroke(6, 3);
+      const all = Array.from({ length: 18 }, (_, key) => key);
+      if (removing) for (const key of all) cells.set(key, { x: key % 6, y: Math.floor(key / 6), colorId: 12 });
+      const events = path.map(([x, y]) => touch(x, y));
+      handleMultiSelectPointerDown(deps, events[0], false);
+      for (const event of events.slice(1, -1)) handleMultiSelectPointerMove(deps, event, renderer);
+      handleMultiSelectPointerUp(deps, events[events.length - 1]);
+      expect(all.filter(key => cells.has(key) !== removing)).toEqual(keys);
+    });
   }
 
   it.each([false, true])('変更のないマスと海を通過して次の陸まで継続する (解除=%s)', removing => {
