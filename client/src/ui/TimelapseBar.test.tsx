@@ -98,6 +98,15 @@ describe('TimelapseBar 折りたたみ操作', () => {
   const findButtonByText = (text: string): FakeHTMLElement | undefined =>
     container.findAll((el) => el.tagName === 'BUTTON' && el.textContent.includes(text))[0];
 
+  it('保存失敗をトーストに依存せず操作バーに表示し解除できる', () => {
+    const root = container as unknown as Element;
+    const props = makeProps();
+    render(<TimelapseBar {...props} downloadError="容量上限" />, root);
+    expect(container.textContent).toContain('容量上限');
+    render(<TimelapseBar {...props} downloadError={null} />, root);
+    expect(container.textContent).not.toContain('容量上限');
+  });
+
   it('先頭の読み込みに失敗した場合は架空のTickや撮影日時を表示しない', () => {
     const props = makeProps({
       standaloneMode: true, hasDisplayedFrame: false, timelapseLoadFailed: true, onRetryFrame: vi.fn(),
