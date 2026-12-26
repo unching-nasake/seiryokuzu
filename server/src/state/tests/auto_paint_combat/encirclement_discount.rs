@@ -660,7 +660,7 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
         }
     }
 
-    // ケース2: 防衛で余った予算は Phase 3 で再拡張へ自動融通される
+    // ケース2: 他勢力に接している場合、防衛で余った予算は Phase 3 で再拡張へ自動融通される
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
@@ -670,6 +670,10 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
         board.cells[base].color_id = 4;
         board.cells[base].layers = 2; // 既に目標2層到達済み
         board.cells[base].set_core(true);
+        let neighbor = board.idx(26, 25);
+        board.cells[neighbor].faction_id = 2;
+        board.cells[neighbor].layers = 1;
+        board.cells[neighbor].set_core(true);
 
         let state = AppState::new(test_config(), pool, board, params, 1);
         *state.phase_override.write() = Some(SeasonPhase::Active);

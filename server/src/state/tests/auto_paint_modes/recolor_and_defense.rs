@@ -1103,13 +1103,17 @@ async fn auto_paint_reinforces_up_to_max_layers_limit_in_default_and_defend_mode
 }
 
 #[tokio::test]
-async fn auto_paint_default_balances_expansion_and_outer_shell_defense() {
-    // ケースA: 中予算 (10AP) で拡張5マス・外周優先重ね塗り5回に50:50配分され、内陸マスより外周が優先される
+async fn auto_paint_default_prioritizes_expansion_until_touching_another_faction() {
+    // ケースA: 未交戦の他勢力に斜めで接していれば、拡張5マス・外周優先重ね塗り5回に配分する
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
         let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
         // 3x3 自勢力領土 (20..=22, 20..=22)、中央 (21,21) のみ内陸（深さ1・中核）、外周8マスが深さ0
+        let neighbor = board.idx(19, 19);
+        board.cells[neighbor].faction_id = 2;
+        board.cells[neighbor].layers = 1;
+        board.cells[neighbor].set_core(true);
         for y in 20usize..=22 {
             for x in 20usize..=22 {
                 let idx = board.idx(x, y);
@@ -1163,7 +1167,7 @@ async fn auto_paint_default_balances_expansion_and_outer_shell_defense() {
         assert_eq!(rem_ap, 0);
     }
 
-    // ケースB: AP潤沢 (200AP) 時も保有AP全額が 拡張100AP : 防衛100AP にバランス配分される
+    // ケースB: 周囲が空き地だけなら、上限5層でも全額を拡張に使う
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
@@ -1185,6 +1189,7 @@ async fn auto_paint_default_balances_expansion_and_outer_shell_defense() {
             let mut rules = state.game_rules.write();
             rules.max_layers = 5;
         }
+        state.cost_config.write().core_distance_rate = 0.0;
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count, allow_auto_paint, ever_had_territory, created_at) VALUES (1, 1, 'CapF', 4, 1, 100, 25, 1, 1, 1, ?)",
@@ -1206,18 +1211,14 @@ async fn auto_paint_default_balances_expansion_and_outer_shell_defense() {
             let b = state.board.read();
             let owned: Vec<_> = b.cells.iter().filter(|c| c.faction_id == 1).collect();
             let total_layers: u32 = owned.iter().map(|c| c.layers as u32).sum();
-            assert_eq!(owned.len(), 25 + 100, "200APのうち100APが拡張に使われるべき");
-            assert_eq!(
-                total_layers,
-                (25 + 100) + 100,
-                "残り100APが重ね塗りに使われるべき"
-            );
+            assert_eq!(owned.len(), 25 + 200);
+            assert_eq!(total_layers, 25 + 200, "重ね塗りせず全マスが1層のまま");
         }
         let rem_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-        assert_eq!(rem_ap, 0, "拡張100AP + 防衛100AP = 計200APすべて消費されるべき");
+        assert_eq!(rem_ap, 0, "拡張だけで200APを消費する");
     }
 }
 
