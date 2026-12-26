@@ -435,6 +435,38 @@ async fn diagnostic_api_and_ws_port_work_is_independent_of_border_length() {
             assert_eq!(response[1], if port { STATUS_ERROR } else { STATUS_OK }, "{response:?}");
             assert!(api > 0 && ws > 0);
             assert_eq!(*baseline.get_or_insert((api, ws)), (api, ws));
+            if port && n == 1000 {
+                // 同じ共同参戦関係で内陸の1万マスを独立した敵2国で囲む。
+                let pool = state.pool.clone();
+                sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+                    VALUES(1,4,60003,'2026',2)").execute(&pool).await.unwrap();
+                let mut inland = Board::from_terrain(1000,500,&vec![1;500000]);
+                for y in 0..102 {
+                    for x in 0..102 {
+                        let c = &mut inland.cells[y*1000+x];
+                        c.faction_id = if x == 101 { 4 } else if x == 0 || y == 0 || y == 101 { 1 } else { 60003 };
+                        c.layers = 1;
+                        inland.mark_chunk_dirty(x,y);
+                    }
+                }
+                inland.cells[450450].faction_id = 60003;
+                inland.cells[450450].layers = 1;
+                inland.cells[450450].set_core(true);
+                inland.mark_chunk_dirty(450,450);
+                let state = Arc::new(AppState::new(test_config(),pool,inland,MapGenParams::default_with_seed(1),1));
+                state.game_rules.write().encirclement_capture_ticks = 5;
+                crate::board::REQUEST_SCANS.store(0,Ordering::Relaxed);
+                let resp = crate::api::get_board_cell(
+                    ConnectInfo("127.0.0.1:41112".parse().unwrap()), State(state),
+                    HeaderMap::new(), Query(crate::api::BoardCellQuery { x: 50, y: 50 }),
+                ).await;
+                assert_eq!(resp.status(),axum::http::StatusCode::OK);
+                let json:serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(),65536).await.unwrap()).unwrap();
+                assert!(json["encirclement"].is_null(),"{json}");
+                assert_eq!(crate::board::REQUEST_SCANS.load(Ordering::Relaxed),1);
+                assert_eq!(REQUEST_PORT_CHECKS.load(Ordering::Relaxed),0);
+            }
         }
     }
 }
