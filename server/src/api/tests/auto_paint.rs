@@ -4,6 +4,51 @@ use crate::board::Board;
 use crate::db::init_memory_db;
 
 #[tokio::test]
+async fn migrate_schema_v39_rejects_only_stale_converted_fields() {
+    let pool = init_memory_db().await.unwrap();
+    let state = Arc::new(AppState::new(test_config(), pool,
+        Board::from_terrain(50, 50, &vec![1; 2500]), MapGenParams::default_with_seed(1), 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr = SocketAddr::from(([127, 0, 0, 32], 10000));
+    for token in ["legacy", "reserved"] {
+        insert_test_user(&state.pool, token, token).await;
+    }
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(1,1,'A',1,1,'x')",
+        "INSERT INTO faction_members(faction_id,user_id,joined_at) SELECT 1,id,'x' FROM users",
+        r#"UPDATE users SET faction_id=1, auto_paint_reserve_ap=45,
+           auto_paint_ap_mode=CASE username WHEN 'legacy' THEN 'ratio' ELSE 'reserve' END,
+           auto_paint_versions='{"version":7,"target_layers":3,"reserve_ap":5,"membership_reset":true}'"#,
+        "PRAGMA user_version=38",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    crate::db::migrate_test_db(&state.pool).await.unwrap();
+    let patch = |token, version, reserve_ap, target_layers| update_auto_paint(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token),
+        Json(AutoPaintConfigPayload {
+            expected_faction_id: Some(1), base_version: Some(version), reserve_ap, target_layers,
+            ..Default::default()
+        }),
+    );
+    let versions: String = sqlx::query_scalar("SELECT auto_paint_versions FROM users WHERE username='legacy'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&versions).unwrap(), serde_json::json!({
+        "version":8,"ap_mode":8,"reserve_ap":8,"target_layers":3,"membership_reset":true
+    }));
+    assert_eq!(patch("legacy", 7, Some(0), None).await.status(), StatusCode::CONFLICT);
+    assert_eq!(patch("legacy", 7, None, Some(2)).await.status(), StatusCode::OK);
+    for (token, version, amount) in [("legacy", 9, 100), ("reserved", 7, 45)] {
+        let me = body_2000_check(get_me(ConnectInfo(addr), State(state.clone()), auth_headers(token)).await).await;
+        assert_eq!(me["auto_paint_version"], version);
+        assert_eq!(me["auto_paint_reserve_ap"], amount);
+        let saved = patch(token, version, Some(0), None).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(body_2000_check(saved).await["auto_paint_reserve_ap"], 0);
+    }
+}
+
+#[tokio::test]
 async fn update_auto_paint_targeted_normalizes_and_validates() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);

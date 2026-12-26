@@ -128,6 +128,11 @@ pub use settings::load_setting;
 use chrono::Utc;
 pub(crate) use schema::{has_persistent_db_data_readonly, PERSISTENT_DATA_TABLES};
 use schema::create_schema;
+
+#[cfg(test)]
+pub(crate) async fn migrate_test_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    create_schema(pool).await
+}
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
 };
