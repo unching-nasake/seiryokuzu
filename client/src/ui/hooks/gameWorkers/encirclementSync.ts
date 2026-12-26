@@ -149,7 +149,7 @@ const MAX_TRACKED_INVALIDATED_CELLS = 4096;
 
 /** `/api/board/encirclement` の再取得およびジッター付き統合スケジュール管理を生成する */
 export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
-  let timerId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
   let gen = 0;
   let lastAcceptedWsConnSeq: number | null = null;
   let lastAcceptedBufferGen: number | null = null;
@@ -158,7 +158,17 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   const cellInvalidatedBoardVersion = new Map<number, number>();
   const inFlightInvalidatedCells = new Set<number>();
   let inFlightOverflow = false;
+  let unknownDiff = false;
   let hasInFlight = false;
+  let followUp = false;
+  let activeRequest: AbortController | null = null;
+  const invalidateRequest = () => {
+    gen++;
+    activeRequest?.abort();
+    activeRequest = null;
+    hasInFlight = false;
+    followUp = false;
+  };
   // 初回同期・全量再同期・再接続の基準HTTP応答では既存包囲を新規発生扱いしない
   let awaitingBaseline = true;
 
@@ -204,7 +214,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
 
   const clearScheduledEncirclementRefresh = () => {
     if (timerId !== null) {
-      window.clearTimeout(timerId);
+      clearTimeout(timerId);
       timerId = null;
     }
   };
@@ -217,8 +227,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     forgetTicks();
     adoptedHttpBoardVersion = null;
     awaitingBaseline = true;
-    gen += 1;
-    hasInFlight = false;
+    invalidateRequest();
     inFlightOverflow = false;
     inFlightInvalidatedCells.clear();
     cellInvalidatedBoardVersion.clear();
@@ -233,6 +242,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
 
   /** WS 切断時に採用済み HTTP 基準版を初期化する */
   const resetAdoptedBoardVersion = () => {
+    invalidateRequest();
     forgetTicks();
     adoptedHttpBoardVersion = null;
   };
@@ -280,8 +290,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     awaitingBaseline = true;
     if (isNewPhysicalConn || isNewBufferGen || isVersionRollback) {
       // 新しい物理接続・盤面世代で受理された初回フル盤面、または版が下がる復元時は旧HTTP要求と旧版情報を失効させる
-      gen += 1;
-      hasInFlight = false;
+      invalidateRequest();
       inFlightOverflow = false;
       inFlightInvalidatedCells.clear();
       cellInvalidatedBoardVersion.clear();
@@ -304,6 +313,10 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     invalidatedCells?: number[],
     overflow = false
   ) => {
+    if (hasInFlight && (overflow || invalidatedCells?.length) &&
+        (typeof boardVersion !== 'number' || !Number.isFinite(boardVersion))) {
+      unknownDiff = true;
+    }
     if (overflow) {
       forgetTicks();
       if (typeof boardVersion === 'number' && Number.isFinite(boardVersion)) {
@@ -343,12 +356,19 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
 
   const refreshEncirclementTicks = async () => {
     clearScheduledEncirclementRefresh();
+    if (hasInFlight) {
+      followUp = true;
+      return;
+    }
     const myGen = ++gen;
+    const request = new AbortController();
+    activeRequest = request;
     hasInFlight = true;
+    unknownDiff = false;
     inFlightOverflow = false;
     inFlightInvalidatedCells.clear();
     try {
-      const res = await fetch('/api/board/encirclement', { cache: 'no-store' });
+      const res = await fetch('/api/board/encirclement', { cache: 'no-store', signal: request.signal });
       if (deps.unmountedRef.current || myGen !== gen) return;
       if (!res.ok) {
         if (res.status === 503) scheduleJitteredEncirclementTicksRefresh();
@@ -378,6 +398,11 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       let cells: Array<[number, number, number]>;
       let supplyCutCells: Array<[number, number, number]>;
       let activeCells: Array<[number, number]>;
+      if (unknownDiff || (inFlightOverflow && (respVer === null || fullInvalidatedBoardVersion < 0)) ||
+          (respVer === null && (adoptedHttpBoardVersion !== null || fullInvalidatedBoardVersion >= 0))) {
+        followUp = true;
+        return;
+      }
       if (respVer !== null) {
         // WS で受領済みの全盤面無効化・スナップショット・既採用HTTP応答より古い応答は破棄し再取得する
         if (
@@ -531,7 +556,12 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       // ネットワーク一時エラー時は次回リシンクまたは定期Tickで再同期される
     } finally {
       if (myGen === gen) {
+        activeRequest = null;
         hasInFlight = false;
+        if (followUp && !deps.unmountedRef.current) {
+          followUp = false;
+          scheduleJitteredEncirclementTicksRefresh();
+        }
         inFlightOverflow = false;
         inFlightInvalidatedCells.clear();
       }
@@ -540,10 +570,14 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
 
   // 定期 Tick 時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
   const scheduleJitteredEncirclementTicksRefresh = (reset = false) => {
-    if (reset) gen++;
+    if (reset) invalidateRequest();
+    if (hasInFlight) {
+      followUp = true;
+      return;
+    }
     if (timerId !== null) return;
     const delay = Math.floor(Math.random() * 2000);
-    timerId = window.setTimeout(() => {
+    timerId = setTimeout(() => {
       timerId = null;
       if (deps.unmountedRef.current) return;
       void refreshEncirclementTicks();

@@ -14,6 +14,40 @@ describe('createEncirclementSyncController', () => {
     vi.unstubAllGlobals();
   });
 
+  it('領有変更の連続受信では実行中の一件を枝刈りし一回だけ追従する', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('window', globalThis);
+      let release!: (r: Response) => void;
+      const fetchMock = vi.fn()
+        .mockReturnValueOnce(new Promise<Response>(resolve => { release = resolve; }))
+        .mockResolvedValueOnce(makeJsonResponse({ board_version: 31, active_cells: [[9,3]] }));
+      vi.stubGlobal('fetch', fetchMock);
+      const active = { current: new Map<number,number>() };
+      const ctrl = createEncirclementSyncController({
+        encirclementTicksMapRef: { current: new Map() },
+        encirclementActiveMapRef: active,
+        logicWorkerRef: { current: null },
+        refreshActiveInspectRef: { current: vi.fn() },
+        scheduleMultiSelectPlanRef: { current: vi.fn() },
+        unmountedRef: { current: false },
+      });
+      const first = ctrl.refreshEncirclementTicks();
+      for (let v=2; v<=31; v++) {
+        ctrl.noteDiffBoardVersion(v,[v]);
+        ctrl.scheduleJitteredEncirclementTicksRefresh();
+        await vi.advanceTimersByTimeAsync(2100);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      release(makeJsonResponse({ board_version: 1, active_cells: [[2,1],[99,2]] }));
+      await first;
+      expect([...active.current]).toEqual([[99,2]]);
+      await vi.runAllTimersAsync();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([...active.current]).toEqual([[9,3]]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('集計中の503では再取得後にだけ反映する', async () => {
     vi.useFakeTimers();
     try {
