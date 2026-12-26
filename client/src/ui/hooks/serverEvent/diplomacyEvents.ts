@@ -128,12 +128,15 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const isMySuzerainDefense = Boolean(mine && defenderSuzerainId > 0 && mine === defenderSuzerainId);
     const isMySuzerainAllyInvite = Boolean(mine && defenderSuzerainAllies.includes(mine));
     if (d?.alliances?.length || (hasRoster && e.defender_allies.length) || defenderSuzerainId > 0) deps.scheduleListFactions();
+    const unavailable = Array.isArray(e.unavailable_allies) && e.unavailable_allies.includes(mine);
     const isMyAllianceInvolved = Boolean(
-      mine && mine !== attackerFid && mine !== defenderFid && (attackAlly || defenseAlly || isMySuzerainDefense || isMySuzerainAllyInvite)
+      mine && mine !== attackerFid && mine !== defenderFid && (unavailable || attackAlly || defenseAlly || isMySuzerainDefense || isMySuzerainAllyInvite)
     );
     const campaignEnded = Boolean(e.campaign_ended);
     if (!campaignEnded && isMyAllianceInvolved) {
-      if (attackAlly) {
+      if (unavailable) {
+        deps.pushNotification('war', '開戦のお知らせ', `「${e.attacker_name}」と「${e.defender_name}」が開戦しました。現在は任意参戦できません。`, 'info', { pushTarget: true });
+      } else if (attackAlly) {
         deps.pushNotification('war', '参戦要請', `${e.attacker_name} が開戦しました。勢力主・副主が任意参戦できます。`, 'info', { pushTarget: !e.from_secession });
       } else if (isMySuzerainDefense) {
         deps.pushNotification(

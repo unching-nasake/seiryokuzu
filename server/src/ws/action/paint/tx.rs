@@ -389,49 +389,56 @@ pub(super) async fn apply_paint_in_tx<'a>(
 
     // 初撃で相手勢力が滅亡した結果、参加対象の戦役が消滅していれば同盟向け参戦案内を抑止する
     let declared_war_campaign_active = if let Some(war_id) = declared_war_id {
-        if defender_extinct {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM campaigns WHERE id = ?)")
-                    .bind(war_id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .unwrap_or(false);
-            if exists {
-                // 滅亡で保護関係が消えると、戦役が存続しても任意参戦先がなくなる場合がある。
-                for group in [1, 4] {
-                    let allies = if group == 1 {
-                        &mut war_push_recipients.attacker_allies
-                    } else {
-                        &mut war_push_recipients.defender_suzerain_allies
-                    };
-                    let mut eligible = Vec::new();
-                    for &fid in allies.iter() {
-                        if crate::db::wars::has_invitation(&mut *tx, season_id, fid, Some(war_id), None)
-                            .await.map_err(|_| internal_error(current_ap_wire))?
-                            && !crate::db::wars::preview_join_opponents(&mut tx, season_id, war_id, fid)
-                                .await.map_err(|_| internal_error(current_ap_wire))?.0.is_empty()
-                        {
-                            eligible.push(fid);
-                        }
-                    }
-                    if eligible.len() != allies.len() {
-                        allies.retain(|id| eligible.contains(id));
-                        war_push_recipients.users[group] = sqlx::query_scalar(
-                            "SELECT user_id FROM faction_members WHERE faction_id IN (SELECT value FROM json_each(?))")
-                            .bind(serde_json::json!(eligible).to_string()).fetch_all(&mut *tx)
-                            .await.map_err(|_| internal_error(current_ap_wire))?;
+        let exists = !defender_extinct ||
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM campaigns WHERE id = ?)")
+                .bind(war_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| internal_error(current_ap_wire))?;
+        if exists {
+            // 招待名簿と、現時点で即時参戦できる相手の有無は別に扱う。
+            for group in [1, 4] {
+                let allies = if group == 1 {
+                    &mut war_push_recipients.attacker_allies
+                } else {
+                    &mut war_push_recipients.defender_suzerain_allies
+                };
+                let mut eligible = Vec::new();
+                for &fid in allies.iter() {
+                    if crate::db::wars::has_invitation(&mut *tx, season_id, fid, Some(war_id), None)
+                        .await.map_err(|_| internal_error(current_ap_wire))?
+                        && !crate::db::wars::preview_join_opponents(&mut tx, season_id, war_id, fid)
+                            .await.map_err(|_| internal_error(current_ap_wire))?.0.is_empty()
+                    {
+                        eligible.push(fid);
                     }
                 }
-            } else {
-                // 当事者の開戦通知だけを残す。宗主国・任意参加国を含む参戦案内は全経路で抑止。
-                let parties = std::mem::take(&mut war_push_recipients.users[0]);
-                war_push_recipients = Default::default();
-                war_push_recipients.users[0] = parties;
+                if eligible.len() != allies.len() {
+                    if !defender_extinct {
+                        war_push_recipients.unavailable_allies.extend(
+                            allies.iter().filter(|id| !eligible.contains(id)).copied(),
+                        );
+                    }
+                    allies.retain(|id| eligible.contains(id));
+                    war_push_recipients.users[group] = sqlx::query_scalar(
+                        "SELECT user_id FROM faction_members WHERE faction_id IN (SELECT value FROM json_each(?))")
+                        .bind(serde_json::json!(eligible).to_string()).fetch_all(&mut *tx)
+                        .await.map_err(|_| internal_error(current_ap_wire))?;
+                }
             }
-            exists
+            if !war_push_recipients.unavailable_allies.is_empty() {
+                war_push_recipients.users[5] = sqlx::query_scalar(
+                    "SELECT user_id FROM faction_members WHERE faction_id IN (SELECT value FROM json_each(?))")
+                    .bind(serde_json::json!(war_push_recipients.unavailable_allies).to_string())
+                    .fetch_all(&mut *tx).await.map_err(|_| internal_error(current_ap_wire))?;
+            }
         } else {
-            true
+            // 当事者の開戦通知だけを残す。宗主国・任意参加国を含む参戦案内は全経路で抑止。
+            let parties = std::mem::take(&mut war_push_recipients.users[0]);
+            war_push_recipients = Default::default();
+            war_push_recipients.users[0] = parties;
         }
+        exists
     } else {
         true
     };

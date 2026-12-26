@@ -1159,7 +1159,7 @@ pub(super) async fn commit_standard_action(
 
 struct WarNotice {
     event: Vec<u8>,
-    messages: [(&'static str, String); 5],
+    messages: [(&'static str, String); 6],
     tag: String,
 }
 
@@ -1200,6 +1200,7 @@ fn prepare_war_notice(
     let mut war_event = serde_json::json!({
         "type": "war_declared",
         "attacker_allies": war_push_recipients.attacker_allies,
+        "unavailable_allies": war_push_recipients.unavailable_allies,
         "defender_allies": war_push_recipients.defender_allies,
         "defender_suzerain_id": war_push_recipients.defender_suzerain,
         "defender_suzerain_name": war_push_recipients.defender_suzerain_name,
@@ -1241,6 +1242,7 @@ fn prepare_war_notice(
         ("同盟国の防衛", format!("{defender_name} が侵略されました。停戦中の相手を除き自動参戦します。")),
         ("保護国の防衛", format!("保護国「{defender_name}」が「{faction_name}」から侵略されました。停戦中の場合を除き宗主国として自動参戦します。")),
         ("防衛参戦要請", format!("同盟国「{suz_name_label}」の保護国「{defender_name}」が「{faction_name}」から侵略されました。勢力主・副主が任意参戦できます。")),
+        ("開戦のお知らせ", format!("「{faction_name}」と「{defender_name}」が開戦しました。現在は任意参戦できません。")),
     ];
     for (index, (users, (title, body))) in war_push_recipients.users.iter().zip(&messages).enumerate() {
         if users.is_empty() && index != 0 {

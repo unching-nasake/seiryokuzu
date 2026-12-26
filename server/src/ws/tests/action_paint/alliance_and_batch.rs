@@ -181,6 +181,61 @@ async fn ally_expected_owner_mismatch_takes_precedence_over_target_layers_reache
 }
 
 #[tokio::test]
+async fn optional_invitation_requires_an_immediate_opponent() {
+    for blocked in ["truce", "war", "open"] {
+        let state = setup_alliance_paint().await;
+        sqlx::query("UPDATE factions SET territory_count=2,core_count=2 WHERE id=2")
+            .execute(&state.pool).await.unwrap();
+        {
+            let mut board = state.board.write();
+            let i = board.idx(12, 10);
+            board.cells[i] = board.cells[board.idx(11, 10)];
+            board.cells[i].set_core(true);
+            board.mark_chunk_dirty(12, 10);
+        }
+        if blocked == "truce" {
+            sqlx::query("INSERT INTO diplomacy_truces VALUES(1,2,3,5,'2026')").execute(&state.pool).await.unwrap();
+        } else if blocked == "war" {
+            sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+                VALUES(1,2,3,'2026',99)").execute(&state.pool).await.unwrap();
+        }
+        let mut rx = state.broadcast_tx.subscribe();
+        state.init_vapid_keys().await.unwrap();
+        let mut pushes = state.take_push_receiver().unwrap();
+        let res = process_cell_action_for_user(&state, "127.0.0.1", 1, ClientActionMsg {
+            x: 11, y: 10, mode: ActionMode::Paint, color_id: 1,
+            confirm_war: Some(WarConfirm::new(2, 1, u16::MAX).with_scope(
+                crate::db::wars::compute_war_scope_version(&[2], &[]))),
+            expected_faction_id: None, condition: None,
+        }).await;
+        assert_eq!(res[1], STATUS_OK);
+        let title = if blocked == "open" { "参戦要請" } else { "開戦のお知らせ" };
+        let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM user_notifications WHERE user_id=3 AND kind='war'")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(titles, [title]);
+        let mut sent = Vec::new();
+        while let Ok(job) = pushes.try_recv() {
+            if job.user_ids.contains(&3) { sent.push(job.payload.title); }
+        }
+        assert_eq!(sent, [title]);
+        let mut seen = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() != Some(&crate::protocol::OP_SERVER_EVENT_JSON) { continue; }
+            let e: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if e["type"] == "war_declared" {
+                assert_eq!(e[if blocked == "open" { "attacker_allies" } else { "unavailable_allies" }], serde_json::json!([3]));
+                seen = true;
+            }
+        }
+        assert!(seen);
+        if blocked == "truce" {
+            sqlx::query("DELETE FROM diplomacy_truces").execute(&state.pool).await.unwrap();
+            assert!(crate::db::wars::join_invited(&mut *state.pool.acquire().await.unwrap(), 1, 1, 3, "2027").await.unwrap());
+        }
+    }
+}
+
+#[tokio::test]
 async fn first_strike_extinction_suppresses_call_to_arms_only_when_campaign_ends() {
     let state = setup_alliance_paint().await;
     // ケース1: 勢力1 -> 勢力2（防衛同盟なし）を初撃滅亡 -> 戦役は終了するため参戦要請は出ない

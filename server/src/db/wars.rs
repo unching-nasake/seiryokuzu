@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 pub(crate) struct DeclarationRecipients {
     // 0:当事国, 1:攻撃側同盟国(任意参戦), 2:防衛側同盟国(自動参戦),
     // 3:防衛側宗主国(自動参戦), 4:防衛側宗主国の同盟国(防衛任意参戦)
-    pub users: [Vec<i64>; 5],
+    // 5: 名簿に残るが即時参戦できない同盟国
+    pub users: [Vec<i64>; 6],
+    pub unavailable_allies: BTreeSet<i64>,
     pub attacker_allies: BTreeSet<i64>,
     pub defender_allies: BTreeSet<i64>,
     pub defender_suzerain: Option<i64>,

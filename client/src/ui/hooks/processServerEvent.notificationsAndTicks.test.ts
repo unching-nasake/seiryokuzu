@@ -636,6 +636,18 @@ describe('processServerEvent (notifications & ticks)', () => {
     }
   });
 
+  it('即時参戦先のない同盟国には開戦のみ案内する', () => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = createMockUser({ id: 30, faction_id: 3 });
+    processServerEvent({
+      type: 'war_declared', attacker_faction_id: 1, defender_faction_id: 2,
+      attacker_name: 'A', defender_name: 'B', attacker_allies: [], defender_allies: [], unavailable_allies: [3],
+    }, deps);
+    expect(deps.pushNotification).toHaveBeenCalledWith(
+      'war', '開戦のお知らせ', '「A」と「B」が開戦しました。現在は任意参戦できません。', 'info', { pushTarget: true }
+    );
+  });
+
   it('脱退直後の古い同盟一覧から参戦要請を作らない', () => {
     const deps = createMockDeps();
     deps.stateRef.current.user = createMockUser({ id: 30, faction_id: 3 });
