@@ -1854,7 +1854,6 @@ pub async fn get_board_encirclement(
     struct EncirclementResp {
         board_version: u64,
         cells: Vec<[u32; 3]>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         supply_cut_cells: Vec<[u32; 3]>,
         supply_cut_abandon_ticks: u8,
         #[serde(skip_serializing_if = "Vec::is_empty")]

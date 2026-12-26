@@ -572,7 +572,16 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         }
         if (isTransition && prevSupplyCutMap && !supplyCutEqual &&
             Array.isArray(data?.supply_cut_cells) && supplyCutCells.length === rawSupplyCutCells.length &&
-            !thresholdChanged) deps.onSupplyRestored?.(prevSupplyCutMap, nextSupplyCutMap);
+            !thresholdChanged && deps.onSupplyRestored) {
+          // 包囲への移行では無補給が続く。実際に復旧した候補だけを演出に渡す。
+          const restored: EncirclementTicksMap = new Map();
+          for (const [idx, entry] of prevSupplyCutMap) {
+            if (!nextSupplyCutMap.has(idx) && !nextMap.has(idx) && !nextActiveMap.has(idx)) {
+              restored.set(idx, entry);
+            }
+          }
+          if (restored.size) deps.onSupplyRestored(restored, nextSupplyCutMap);
+        }
         deps.onEncirclementUpdated?.(
           prevMap,
           deps.encirclementTicksMapRef.current,

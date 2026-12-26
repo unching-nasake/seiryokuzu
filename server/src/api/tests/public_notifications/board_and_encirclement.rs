@@ -554,6 +554,7 @@ async fn get_board_cell_reports_encirclement_sea_supply_and_disabled_states() {
         .unwrap();
     let enc_json_both_off: serde_json::Value = serde_json::from_slice(&enc_body_both_off).unwrap();
     assert!(enc_json_both_off.get("active_cells").is_none());
+    assert_eq!(enc_json_both_off["supply_cut_cells"], serde_json::json!([]));
 }
 
 #[tokio::test]
