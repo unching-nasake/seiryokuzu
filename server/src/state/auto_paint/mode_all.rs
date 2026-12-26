@@ -43,16 +43,20 @@ pub(super) fn run_all_mode_for_user(
     if let Some((previous, blocked)) = caches.blocked_invasion.get_mut(&user.fid) {
         let ports = get_or_build_own_port_seas(&world.board, user.fid, &caches.faction_port_rev,
             caches.extinct_rev, &mut caches.port_seas_cache);
+        let mut interrupted = false;
         if !Arc::ptr_eq(previous, &ports) && !ports.is_subset(previous) {
             // 遠隔港の開設は取得地点の近傍更新だけでは内陸の敵候補へ伝わらない。
+            let mut retry = InvasionSupply::default();
             blocked.retain(|&(x,y)| {
-                if cfg.is_tick_budget_exceeded() { return true; }
+                if interrupted || cfg.is_tick_budget_exceeded() { interrupted = true; return true; }
                 let enemy = world.board.cells[world.board.idx(x,y)].faction_id;
                 if enemy == 0 || enemy == user.fid || !cfg.wars.contains(&war_pair(user.fid, enemy)) {
                     return false;
                 }
-                if !world.board.has_supplied_adjacent_faction(x,y,user.fid,Some(&ports)) {
-                    return true;
+                match retry.adjacent(&world.board, x, y, user.fid, &ports, || cfg.is_tick_budget_exceeded()) {
+                    Ok(true) => {}
+                    Ok(false) => return true,
+                    Err(()) => { interrupted = true; return true; }
                 }
                 if let Some((tier, adj)) = compute_adjacent_tier_and_count(
                     &world.board, &world.is_core_connected, x,y,user.fid, &cfg.cost_cfg,
@@ -63,6 +67,7 @@ pub(super) fn run_all_mode_for_user(
                 false
             });
         }
+        if interrupted { return; }
         *previous = ports;
         if blocked.is_empty() {
             caches.blocked_invasion.remove(&user.fid);
@@ -582,5 +587,74 @@ pub(super) fn run_all_mode_for_user(
                 rng,
             );
         }
+    }
+}
+
+/// 盤面・勢力・港が固定された再判定中だけ共有する。
+#[derive(Default)]
+struct InvasionSupply {
+    known: HashMap<usize, bool>,
+    visited: HashSet<usize>,
+    #[cfg(test)]
+    visits: usize,
+}
+
+impl InvasionSupply {
+    fn adjacent(&mut self, board: &Board, x: usize, y: usize, fid: u16,
+        ports: &HashSet<(u16, u32)>, mut expired: impl FnMut() -> bool,
+    ) -> Result<bool, ()> {
+        for ny in y.saturating_sub(1)..=(y+1).min(board.height-1) {
+            for nx in x.saturating_sub(1)..=(x+1).min(board.width-1) {
+                let i = board.idx(nx, ny);
+                let cell = board.cells[i];
+                if !cell.is_land() || cell.faction_id != fid { continue; }
+                if let Some(&known) = self.known.get(&i) {
+                    if known { return Ok(true); }
+                    continue;
+                }
+                self.visited.clear();
+                let result = board.search_supply(i, fid, Some(ports), None, &mut self.visited, |j| {
+                    #[cfg(test)]
+                    { self.visits += 1; }
+                    if expired() { Err(()) } else { Ok(self.known.get(&j).copied()) }
+                })?;
+                for j in self.visited.drain() {
+                    if expired() { return Err(()); }
+                    self.known.insert(j, result);
+                }
+                if result { return Ok(true); }
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[test]
+fn retry_component_visits() {
+    for terrain in [0, 1] {
+        let mut grid = vec![terrain; 500000];
+        for y in 0..100 { grid[y*1000..y*1000+101].fill(1); }
+        grid[103] = 1;
+        let mut b = Board::from_terrain(1000, 500, &grid);
+        b.cells[103].faction_id = 1;
+        b.cells[103].set_core(true);
+        b.mark_chunk_dirty(103, 0);
+        for y in 0..100 {
+            for x in 0..100 { b.cells[y*1000+x].faction_id = 1; }
+        }
+        let ports = HashSet::from([(1, u32::MAX)]);
+        let mut retry = InvasionSupply::default();
+        let mut n = 0;
+        assert_eq!(retry.adjacent(&b,100,0,1,&ports,|| { n+=1; n>50 }), Err(()));
+        assert!(retry.known.is_empty());
+        retry.visits = 0;
+        let mut before = 0;
+        for y in 0..100 {
+            let mut single = InvasionSupply::default();
+            assert_eq!(single.adjacent(&b,100,y,1,&ports,|| false), Ok(false));
+            before += single.visits;
+            assert_eq!(retry.adjacent(&b,100,y,1,&ports,|| false), Ok(false));
+        }
+        assert_eq!((before,retry.visits), (1000000,10000));
     }
 }
