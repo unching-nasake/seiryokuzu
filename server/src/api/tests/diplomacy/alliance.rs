@@ -151,7 +151,7 @@ async fn unsigned_late_wait_survives_until_truce_expiry() {
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
     assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![4]) }).await.status(), StatusCode::OK);
     let waits = || sqlx::query_as::<_,(i64,i64)>("SELECT attacker,defender FROM war_wait").fetch_all(&state.pool);
     assert_eq!(waits().await.unwrap(), vec![(3,4)]);
     assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
@@ -175,7 +175,7 @@ async fn campaign_countdown_lists_only_signed_fronts() {
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
     assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
     let wars = crate::db::wars::list(&state.pool, 1).await.unwrap();
     assert!(wars[0]["effective_in"].is_null());
     assert_eq!(wars[0]["schedules"][0]["pairs"], serde_json::json!([[1,2]]));
@@ -196,7 +196,7 @@ async fn replacement_front_needs_a_new_signature_and_effective_tick() {
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
     assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_x", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
     assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
         alliance_id: 1, expected_member_id: Some(2),
     }).await.status(), StatusCode::OK);
