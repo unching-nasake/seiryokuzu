@@ -3,7 +3,7 @@ import { FactionModal, type FactionModalProps } from '../../FactionModal';
 vi.mock('../../useModalFocusTrap', () => ({ useModalFocusTrap: () => {} }));
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { reserveOperation } from './pendingPoints';
+import { pendingOperations, reserveOperation } from './pendingPoints';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiplomacyState, FactionDetail, FactionSummary } from '../../../shared/protocol';
 import { handleDiplomacyServerEvent } from '../../hooks/serverEvent/diplomacyEvents';
@@ -1506,6 +1506,18 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     expect(root.textContent ?? '').toContain('12Tごと / 残6T');
   });
+});
+
+it.each(['send', 'ap'] as const)('旧%sは永続世代と本人・勢力が一致するときだけ照会する', async kind => {
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const scopeKey = '10:1:2:4:s2-b0123456789abcdef-m4-e7';
+  await reserveOperation(kind, { scopeKey, opId: 'original' }, () => true);
+  expect(pendingOperations(kind, '10:1:2:board:7')).toEqual([{ scopeKey, opId: 'original' }]);
+  for (const key of ['11:1:2:board:7', '10:2:2:board:7', '10:1:3:board:7', '10:1:2:board:8']) {
+    expect(pendingOperations(kind, key)).toEqual([]);
+  }
+  await expect(reserveOperation(kind, { scopeKey: '10:1:2:board:7', opId: 'new' },
+    ops => ops.length === 0)).rejects.toThrow('照会');
 });
 
 it('別タブの同じ送金意図を拒否し保存失敗時には送信に進まない', async ({ onTestFinished }) => {

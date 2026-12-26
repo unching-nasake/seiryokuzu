@@ -50,8 +50,8 @@ const notifyTransfers = () => transferListeners.forEach(listener => listener());
 
 const MAX_PENDING_SEND_OPS_PER_SCOPE = 10;
 const sending = new Set<string>();
-function storedTransfers(kind: 'send' | 'request', scope: string, legacy?: string) {
-  return pendingOperations<PendingSendOp>(kind, scope, legacy)
+function storedTransfers(kind: 'send' | 'request', scope: string) {
+  return pendingOperations<PendingSendOp>(kind, scope)
     .map(op => ({ ...op, inFlight: sending.has(op.opId) }));
 }
 
@@ -134,10 +134,8 @@ export function FactionPointsPanel({
   const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
   const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
   const oldScope = `${actor.id}:${myFactionId}:${seasonId ?? 0}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
-  // 旧形式は起動識別子まで一致する場合だけ照会する。
   const distScopeKey = diplomacy.points_generation == null ? oldScope
     : `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`;
-  const legacy = diplomacy.alliance_generation && distScopeKey !== oldScope ? oldScope : undefined;
   const sendScopeKey = distScopeKey;
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
@@ -149,13 +147,13 @@ export function FactionPointsPanel({
       globalThis.removeEventListener?.('storage', update);
     };
   }, []);
-  const savedDist = pendingOperations<PendingDistributionOp>('ap', distScopeKey, legacy)[0];
+  const savedDist = pendingOperations<PendingDistributionOp>('ap', distScopeKey)[0];
   const activePendingDist = savedDist ?? (
     pendingDistOpRef.current && pendingDistOpRef.current.scopeKey === distScopeKey
       ? pendingDistOpRef.current
       : null);
-  const activePendingSends = storedTransfers('send', sendScopeKey, legacy);
-  const activePendingRequests = storedTransfers('request', sendScopeKey, legacy);
+  const activePendingSends = storedTransfers('send', sendScopeKey);
+  const activePendingRequests = storedTransfers('request', sendScopeKey);
 
   const nextOpId = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -255,7 +253,7 @@ export function FactionPointsPanel({
     points >= distCost;
   const canCheckPendingDist = Boolean(canManage && !busy && activePendingDist);
   const canRetryPendingDist = Boolean(
-    canManage && !isPhaseLocked && !busy && activePendingDist
+    canManage && !isPhaseLocked && !busy && activePendingDist?.scopeKey === distScopeKey
   );
 
   const parsedTransferAmount = Number(transferAmountInput.trim());
@@ -376,7 +374,7 @@ export function FactionPointsPanel({
     };
     void runAction(
       async () => {
-        await reserveOperation('ap', op, pending => !pending.length, legacy);
+        await reserveOperation('ap', op, pending => !pending.length);
         pendingDistOpRef.current = op;
         notifyTransfers();
         return api.distributeFactionAp(myFactionId, actor, {
@@ -485,7 +483,7 @@ export function FactionPointsPanel({
   };
 
   const handleSend = () => {
-    if (!canSend || !canStartTransfer(storedTransfers('send', sendScopeKey, legacy))) return;
+    if (!canSend || !canStartTransfer(storedTransfers('send', sendScopeKey))) return;
     const targetId = selectedTargetId;
     const amount = parsedTransferAmount;
     const targetName =
@@ -499,7 +497,7 @@ export function FactionPointsPanel({
     };
     void runAction(
       async () => {
-        await reserveOperation('send', op, canStartTransfer, legacy);
+        await reserveOperation('send', op, canStartTransfer);
         sending.add(op.opId);
         notifyTransfers();
         return api.sendFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
@@ -562,7 +560,7 @@ export function FactionPointsPanel({
   };
 
   const handleRequest = () => {
-    if (!canRequest || !canStartTransfer(storedTransfers('request', sendScopeKey, legacy))) return;
+    if (!canRequest || !canStartTransfer(storedTransfers('request', sendScopeKey))) return;
     const targetId = selectedTargetId;
     const amount = parsedTransferAmount;
     const targetName =
@@ -576,7 +574,7 @@ export function FactionPointsPanel({
     };
     void runAction(
       async () => {
-        await reserveOperation('request', op, canStartTransfer, legacy);
+        await reserveOperation('request', op, canStartTransfer);
         sending.add(op.opId);
         notifyTransfers();
         return api.requestFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
