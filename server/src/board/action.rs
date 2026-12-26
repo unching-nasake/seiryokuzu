@@ -519,6 +519,27 @@ impl Board {
         (raw - 1e-9).ceil().max(1.0) as u16
     }
 
+    /// 自国中核の隣接で補給と距離1を同時に保証できる場合だけ、単発1APの候補を返す。
+    /// 候補が複数なら最初の勢力だけを使い、操作勢力と違えば通常の先読みに戻す。
+    pub(crate) fn adjacent_one_ap_attacker(&self, x: usize, y: usize, cfg: &CostConfig) -> Option<u16> {
+        let cell = self.cells[self.idx(x, y)];
+        if !cell.is_land() || cell.is_core() || cell.layers != 1
+            || Self::compute_enemy_capture_cost(1, cfg.claim_cost, cfg.enemy_normal_multiplier) != 1
+            || Self::compute_core_distance_added_ap_from_dist(1, cfg) != 0
+        {
+            return None;
+        }
+        for ny in y.saturating_sub(1)..=(y + 1).min(self.height - 1) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(self.width - 1) {
+                let c = self.cells[self.idx(nx, ny)];
+                if c.is_land() && c.is_core() && c.faction_id != 0 && c.faction_id != cell.faction_id {
+                    return Some(c.faction_id);
+                }
+            }
+        }
+        None
+    }
+
     /// 距離値から中核距離超過による加算 AP を計算する（ステップ切り上げ）
     fn compute_core_distance_added_ap_from_dist(dist: usize, cfg: &CostConfig) -> u16 {
         let rate = cfg.core_distance_rate.round().clamp(0.0, 10.0) as usize;
@@ -819,7 +840,7 @@ impl Board {
         visited_all: &mut std::collections::HashSet<usize>,
     ) -> bool {
         self.search_supply(start_idx, faction_id, own_port_seas, sea_supply_support,
-            visited_all, |_| Ok(None)).unwrap()
+            &mut Default::default(), visited_all, |_| Ok(None)).unwrap()
     }
 
     // 防衛では探索済みの成分に到達した時点で終了する。中断した探索結果は保存しない。
@@ -829,6 +850,8 @@ impl Board {
         faction_id: u16,
         own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
         sea_supply_support: Option<&super::SeaSupplySupport>,
+        // 領有・中核・港・外交の変わらない手番内だけ共有。支援資格は成分ごとに判定。
+        ports: &mut std::collections::HashMap<u16, std::collections::HashSet<(u16, u32)>>,
         visited_all: &mut std::collections::HashSet<usize>,
         mut probe: impl FnMut(usize) -> Result<Option<bool>, ()>,
     ) -> Result<bool, ()> {
@@ -849,7 +872,6 @@ impl Board {
         let mut queue = VecDeque::new();
         queue.push_back(start_idx);
         let mut lazy_topo: Option<std::sync::Arc<super::TerrainTopology>> = None;
-        let mut lazy_port_seas: Option<std::collections::HashSet<(u16, u32)>> = None;
         let mut touched_seas: std::collections::HashSet<u32> = std::collections::HashSet::new();
         let mut adjacent_enemies: std::collections::HashSet<u16> = std::collections::HashSet::new();
         let sup = sea_supply_support.unwrap_or(&self.support);
@@ -867,7 +889,7 @@ impl Board {
                     let ps = if let Some(ext) = own_port_seas {
                         ext
                     } else {
-                        lazy_port_seas.get_or_insert_with(|| {
+                        ports.entry(faction_id).or_insert_with(|| {
                             crate::board::collect_faction_port_seas_for_faction(
                                 self,
                                 &topo.sea_region_id,
@@ -937,11 +959,11 @@ impl Board {
                             if ally_fid == faction_id || !checked_allies.insert(ally_fid) {
                                 continue;
                             }
-                            let ally_ps = crate::board::collect_faction_port_seas_for_faction(
-                                self,
-                                &topo.sea_region_id,
-                                ally_fid,
-                            );
+                            let ally_ps = ports.entry(ally_fid).or_insert_with(|| {
+                                crate::board::collect_faction_port_seas_for_faction(
+                                    self, &topo.sea_region_id, ally_fid,
+                                )
+                            });
                             if touched_seas
                                 .iter()
                                 .any(|&sid| ally_ps.contains(&(ally_fid, sid)))

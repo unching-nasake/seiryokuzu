@@ -1557,9 +1557,9 @@ async fn send_check_only_replays_when_frozen_or_zero_balance_and_isolates_actor(
 async fn detail_economy_shared_across_sessions() {
     use super::super::factions::get_faction_detail_with_hook as detail;
     let (state, _, _, _, _) = setup_points_api_state().await;
-    let gate = Arc::new(tokio::sync::Barrier::new(10));
+    let gate = Arc::new(tokio::sync::Barrier::new(30));
     let mut requests = Vec::new();
-    for i in 0..10 {
+    for i in 0..30 {
         let token = format!("reader{i}");
         let uid = insert_test_user(&state.pool,&token,&token).await;
         sqlx::query("UPDATE users SET faction_id=1 WHERE id=?").bind(uid).execute(&state.pool).await.unwrap();
@@ -1569,9 +1569,21 @@ async fn detail_economy_shared_across_sessions() {
             async move { gate.wait().await; }
         }));
     }
-    for response in futures_util::future::join_all(requests).await {
-        assert_eq!(response.status(), StatusCode::OK);
-    }
+    use super::super::public::{ECON_SQL, load_active_economy_diplomacy};
+    // 旧経路では全員が収支キャッシュ参照前に外交を取得していた。
+    ECON_SQL.scope(Default::default(), async {
+        let loads = (0..30).map(|_| load_active_economy_diplomacy(&state.pool, state.current_season_id()));
+        futures_util::future::try_join_all(loads).await.unwrap();
+        assert_eq!(ECON_SQL.with(|n| n.get()), 90);
+    }).await;
+    ECON_SQL.scope(Default::default(), async {
+        for response in futures_util::future::join_all(requests).await {
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        assert_eq!(ECON_SQL.with(|n| n.get()), 3);
+        assert_eq!(detail(state.clone(),logout_headers("tok_la"),1,|_|async{}).await.status(),StatusCode::OK);
+        assert_eq!(ECON_SQL.with(|n| n.get()), 3);
+    }).await;
     let count = || state.economy_reads.load(Ordering::Relaxed);
     assert_eq!(count(),1);
     assert_eq!(detail(state.clone(),logout_headers("tok_gu"),1,|_|async{}).await.status(),StatusCode::FORBIDDEN);
@@ -1587,6 +1599,16 @@ async fn detail_economy_shared_across_sessions() {
         assert_eq!(detail(state.clone(),logout_headers(token),fid,|_|async{}).await.status(),StatusCode::OK);
         assert_eq!(count(),i+2);
     }
+    state.invalidate_diplomacy_cache();
+    sqlx::query("ALTER TABLE protectorates RENAME TO temporarily_unavailable")
+        .execute(&state.pool).await.unwrap();
+    let read = || detail(state.clone(), logout_headers("tok_la"), 1, |_| async {});
+    assert_eq!(read().await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(count(), 5);
+    sqlx::query("ALTER TABLE temporarily_unavailable RENAME TO protectorates")
+        .execute(&state.pool).await.unwrap();
+    assert_eq!(read().await.status(), StatusCode::OK);
+    assert_eq!(count(), 6);
 }
 
 #[tokio::test]

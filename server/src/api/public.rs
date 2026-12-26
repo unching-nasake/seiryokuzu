@@ -689,6 +689,9 @@ pub async fn board_development_snapshot(
     with_board_generation(resp, season, map)
 }
 
+#[cfg(test)]
+tokio::task_local! { pub(crate) static ECON_SQL: std::cell::Cell<usize>; }
+
 /// 勢力収支計算用の生存勢力間戦争ペア・保護国関係を一括取得する
 pub(crate) async fn load_active_economy_diplomacy(
     pool: &sqlx::SqlitePool,
@@ -704,7 +707,11 @@ pub(crate) async fn load_economy_diplomacy_in_tx(
     conn: &mut sqlx::SqliteConnection,
     season_id: i64,
 ) -> Result<(std::collections::HashSet<(u16, u16)>, Vec<(u16, u16)>), sqlx::Error> {
+    #[cfg(test)]
+    let _ = ECON_SQL.try_with(|n| n.set(n.get() + 1));
     let extinct = crate::db::wars::load_extinct_faction_ids(&mut *conn, season_id).await?;
+    #[cfg(test)]
+    let _ = ECON_SQL.try_with(|n| n.set(n.get() + 1));
     let war_rows = crate::db::wars::load_pairs(&mut *conn, season_id).await?;
     let mut wars = std::collections::HashSet::with_capacity(war_rows.len());
     for (a, b) in war_rows {
@@ -714,6 +721,8 @@ pub(crate) async fn load_economy_diplomacy_in_tx(
             }
         }
     }
+    #[cfg(test)]
+    let _ = ECON_SQL.try_with(|n| n.set(n.get() + 1));
     let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
     )
@@ -798,6 +807,73 @@ pub async fn list_faction_display(
         Ok(rows) => with_board_generation(Json(rows).into_response(), season, map),
         Err(e) => api_internal_err("勢力表示一覧取得失敗", e),
     }
+}
+
+/// 全勢力の領土（占有率の分母）と現役加盟勢力を単一の SQLite スナップショットで読む。
+pub async fn get_alliance_rankings(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let season_id = state.current_season_id();
+    let map_generation = state.map_generation.load(Ordering::Acquire);
+    let rows = sqlx::query(
+        "SELECT f.id, f.name, f.territory_count, m.alliance_id,
+                a.name AS alliance_name, a.color_id,
+                (SELECT COUNT(*) FROM faction_members WHERE faction_id=f.id) AS member_count
+         FROM factions f
+         LEFT JOIN live_alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+         LEFT JOIN alliances a ON a.id=m.alliance_id AND a.season_id=f.season_id
+         WHERE f.season_id=? ORDER BY m.alliance_id, m.designated DESC, m.id, f.id",
+    )
+    .bind(season_id)
+    .fetch_all(&state.pool)
+    .await;
+    drop(_lifecycle);
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => return api_internal_err("同盟順位取得失敗", e),
+    };
+    #[derive(Serialize)]
+    struct AllianceRow {
+        id: i64,
+        name: String,
+        color_id: i64,
+        members: Vec<i64>,
+    }
+    let mut alliances = std::collections::BTreeMap::new();
+    let mut factions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: i64 = row.get("id");
+        let alliance_id: Option<i64> = row.get("alliance_id");
+        if let Some(aid) = alliance_id {
+            let Some(name) = row.get::<Option<String>, _>("alliance_name") else {
+                return api_err(StatusCode::SERVICE_UNAVAILABLE, "同盟情報を再取得してください");
+            };
+            alliances.entry(aid).or_insert_with(|| AllianceRow {
+                id: aid,
+                name,
+                color_id: row.get("color_id"),
+                members: Vec::new(),
+            }).members.push(id);
+        }
+        factions.push(serde_json::json!({
+            "id": id, "name": row.get::<String, _>("name"),
+            "territory_count": row.get::<i64, _>("territory_count"),
+            "member_count": row.get::<i64, _>("member_count"),
+            "ranking_alliance_id": alliance_id,
+        }));
+    }
+    let result = serde_json::json!({
+        "season_id": season_id, "map_generation": map_generation,
+        "factions": factions, "alliances": alliances.into_values().collect::<Vec<_>>(),
+    });
+    with_board_generation(Json(result).into_response(), season_id, map_generation)
 }
 
 pub async fn list_factions(
@@ -1055,8 +1131,8 @@ pub async fn get_player_rankings(
         };
 
         let state_for_counts = Arc::clone(&state);
-        let counts = match tokio::task::spawn_blocking(move || {
-            state_for_counts.board.read().collect_painter_counts()
+        let (revision, counts) = match tokio::task::spawn_blocking(move || {
+            state_for_counts.board.painter_counts()
         })
         .await
         {
@@ -1134,7 +1210,7 @@ pub async fn get_player_rankings(
         if let Some(hook) = state.player_rankings_before_store_hook.lock().as_mut() {
             hook();
         }
-        if state.store_player_rankings_cache_if_fresh(season_id, epoch_before, json_bytes.clone()) {
+        if state.store_player_rankings_cache_if_fresh(revision, season_id, epoch_before, json_bytes.clone()) {
             return board_list_response(json_bytes, season_id, state.map_generation.load(Ordering::Acquire));
         }
         if attempt + 1 < MAX_RANKING_RETRIES {
@@ -1165,7 +1241,7 @@ pub async fn get_board_cell(
         return r;
     }
 
-    let versions = || (
+    let versions = |state: &crate::state::AppState| (
         state.snapshot_version.load(std::sync::atomic::Ordering::Acquire),
         state.dev_snapshot_version.load(std::sync::atomic::Ordering::Acquire),
         state.diplomacy_cache_epoch.load(std::sync::atomic::Ordering::Acquire),
@@ -1195,7 +1271,7 @@ pub async fn get_board_cell(
                 })
             });
         (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter, dev,
-            adjacent.then_some(cell), versions())
+            adjacent.then_some(cell), versions(&state))
     };
 
     let (painter_user_id, painter_username) = if is_land && faction_id != 0 && painter_uid != 0 {
@@ -1424,12 +1500,14 @@ pub async fn get_board_cell(
         serde_json::Value::Null
     };
 
+    #[cfg(test)]
+    let _ = DETAIL_BEFORE_READ.try_with(|hook| hook());
     // 非同期照会・包囲診断の途中で盤面・シーズン・マス所有者が変わった場合は不整合応答を返さない
     {
         let board = state.board.read();
         let cur_season = state.current_season_id();
         let cur_map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
-        let unchanged = cur_season == season_id
+        let unchanged = versions(&state) == detail_version && cur_season == season_id
             && cur_map_gen == map_gen
             && ux < board.width
             && uy < board.height
@@ -1478,7 +1556,7 @@ pub async fn get_board_cell(
                 let board = state.board.read();
                 if state.current_season_id() != season_id
                     || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
-                    || versions() != detail_version || ux >= board.width || uy >= board.height
+                    || versions(&state) != detail_version || ux >= board.width || uy >= board.height
                     || board.cells[board.idx(ux, uy)] != cell
                     || board.development_at(ux, uy) != development || board.painter_at(ux, uy) != painter_uid
                 {
@@ -1521,6 +1599,8 @@ pub async fn get_board_cell(
                 let cost_bg = cost_cfg;
                 #[cfg(test)]
                 let gate = DETAIL_GATE.try_with(Arc::clone).ok();
+                #[cfg(test)]
+                let _ = DETAIL_BEFORE_COPY.try_with(|hook| hook());
                 let detail_res = tokio::task::spawn_blocking(move || {
                     // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給・港計算はロック外で実行する
                     let (cell_idx, cells_snap, dev_snap, width, height, topo, enc_snap) = {
@@ -1541,13 +1621,14 @@ pub async fn get_board_cell(
                                     && board.painter_at(ux, uy) == painter_uid
                                     && board.development_at(ux, uy) == development
                             };
-                        if !still_same {
+                        if !still_same || versions(&state_bg) != detail_version {
                             return None;
                         }
                         let cell_idx = board.idx(ux, uy);
+                        let topo = board.get_or_build_terrain_topology();
+                        if versions(&state_bg) != detail_version { return None; }
                         #[cfg(test)]
                         state_bg.detail_snapshots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let topo = board.get_or_build_terrain_topology();
                         let enc_snap = board.cell_encirclement.clone();
                         (
                             cell_idx,
@@ -1575,7 +1656,11 @@ pub async fn get_board_cell(
                         &rules_bg,
                         None,
                         Some(&targets),
-                        crate::board::UpkeepDetails::Cell(cell_idx),
+                        if cost_bg.core_distance_rate == 0.0 {
+                            crate::board::UpkeepDetails::CellAmount(cell_idx)
+                        } else {
+                            crate::board::UpkeepDetails::Cell(cell_idx)
+                        },
                     );
                     let upkeep_detail = econ.cell_upkeeps.get(&cell_idx).copied().unwrap_or_default();
                     let status = crate::board::inspect_cell_supply_status_on_snapshot(
@@ -1657,7 +1742,7 @@ pub async fn get_board_cell(
                 match detail_res {
                     Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
                         // 港キャッシュは現盤面を参照する。外交取得前から診断完了まで同じ版だけを返す。
-                        if versions() != detail_version || state.current_season_id() != season_id
+                        if versions(&state) != detail_version || state.current_season_id() != season_id
                             || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
                         {
                             return api_err(StatusCode::CONFLICT, "マスの状態が更新されました。再取得してください");
@@ -1727,6 +1812,8 @@ pub async fn get_board_cell(
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static DETAIL_BEFORE_READ: Arc<dyn Fn() + Send + Sync>;
+    pub(crate) static DETAIL_BEFORE_COPY: Arc<dyn Fn() + Send + Sync>;
     pub(crate) static DETAIL_GATE: Arc<dyn Fn() + Send + Sync>;
     pub(crate) static ENCIRCLEMENT_READ_GATE: Arc<tokio::sync::Barrier>;
 }

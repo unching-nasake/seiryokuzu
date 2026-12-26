@@ -36,6 +36,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/board/development", get(api::board_development_snapshot))
         .route("/api/board/encirclement", get(api::get_board_encirclement))
         .route("/api/board/cell", get(api::get_board_cell))
+        .route("/api/rankings/alliances", get(api::get_alliance_rankings))
         .route("/api/rankings/players", get(api::get_player_rankings))
         .route("/api/logs", get(api::get_player_logs))
         .route("/api/timelapse/seasons", get(api::list_timelapse_seasons))

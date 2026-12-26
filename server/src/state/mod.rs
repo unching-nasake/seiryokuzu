@@ -39,6 +39,7 @@ use tokio::sync::{broadcast, mpsc, watch, Notify};
 
 mod auto_paint;
 mod cache;
+use cache::LiveBoard;
 mod client_meta;
 mod notifications;
 pub use notifications::{CoreAttackBatchNotifyReservation, CoreAttackDbNotifyReservation};
@@ -175,7 +176,7 @@ pub const MAX_PENDING_RECOLOR_LOGS: usize = 4096;
 pub struct AppState {
     pub config: Config,
     pub pool: SqlitePool,
-    pub board: Arc<RwLock<Board>>,
+    pub board: Arc<LiveBoard>,
     pub map_params: RwLock<MapGenParams>,
     pub ap_config: RwLock<ApConfig>,
     pub cost_config: RwLock<CostConfig>,
@@ -296,6 +297,7 @@ pub struct AppState {
     pub active_discount_batch_ids: DashMap<(i64, u64, u32), usize>,
     /// 割譲元ごとに、提案が0件と確認済みのシーズンだけを保持する。
     pub empty_cession_seasons: DashMap<u16, i64>,
+    pub(crate) cession_hints: Mutex<HashMap<i64, crate::api::CessionHint>>,
     pub session_cache: DashMap<String, (i64, i64)>,
     pub admin_session_cache: DashMap<String, (String, i64)>,
     pub session_cache_epoch: AtomicU64,
@@ -546,7 +548,7 @@ impl AppState {
         Self {
             config,
             pool,
-            board: Arc::new(RwLock::new(board)),
+            board: Arc::new(LiveBoard::new(board)),
             map_params: RwLock::new(map_params),
             ap_config: RwLock::new(ApConfig::default()),
             cost_config: RwLock::new(CostConfig::default()),
@@ -668,6 +670,7 @@ impl AppState {
             user_ap_sync_versions: DashMap::new(),
             active_discount_batch_ids: DashMap::new(),
             empty_cession_seasons: DashMap::new(),
+            cession_hints: Mutex::default(),
             session_cache: DashMap::new(),
             admin_session_cache: DashMap::new(),
             session_cache_epoch: AtomicU64::new(0),

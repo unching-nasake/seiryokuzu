@@ -898,11 +898,15 @@ async fn large_diplomacy_history_rejects_only_bundle() {
     let addr:SocketAddr = "127.0.0.1:12363".parse().unwrap();
     sqlx::query("INSERT INTO timelapse_frames (season_id,tick_number,board_width,board_height,snapshot_gz,created_at) VALUES (10,1,50,50,X'1f8b0800','2026')")
         .execute(&state.pool).await.unwrap();
-    // 1フレーム・1024イベント。件数だけでは軽量扱いになる。
+    // 1フレーム・1000イベントに旧同盟24行を加えて初めて64 MiBを超える。
     let json = serde_json::to_string(&"a".repeat(65536)).unwrap();
-    sqlx::query("WITH RECURSIVE t(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM t WHERE i<1024)
+    sqlx::query("WITH RECURSIVE t(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM t WHERE i<1000)
         INSERT INTO timelapse_events(season_id,tick_number,kind,payload_json,created_at)
-        SELECT 10,i,'large',?,'2026' FROM t").bind(json).execute(&state.pool).await.unwrap();
+        SELECT 10,i,'large',?,'2026' FROM t").bind(&json).execute(&state.pool).await.unwrap();
+    let legacy = format!(r#"[{{"id":1,"name":{json},"color_id":2,"members":[]}}]"#);
+    sqlx::query("WITH RECURSIVE t(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM t WHERE i<24)
+        INSERT INTO timelapse_alliances SELECT 10,i,? FROM t")
+        .bind(legacy).execute(&state.pool).await.unwrap();
     let query = || axum::extract::Query(TimelapseQuery::default());
     let bundle = export_timelapse_bundle(query(),ConnectInfo(addr),State(state.clone()),HeaderMap::new()).await;
     assert_eq!(bundle.status(),StatusCode::PAYLOAD_TOO_LARGE);
@@ -1973,4 +1977,85 @@ async fn timelapse_events_record_faction_created_seceded_and_dissolved() {
     assert!(events[1]["payload"]["seceded_cells"].as_i64().unwrap() > 0);
     assert_eq!(events[4]["payload"]["name"], "独立新国");
     assert_eq!(events[4]["payload"]["reason"], "leader");
+}
+
+#[tokio::test]
+async fn legacy_alliance_parse_after_snapshot() {
+    use crate::db::timelapse_diplomacy::ALLIANCE_PARSE;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let state = Arc::new(AppState::new(test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(1000, 500, &vec![1; 500000]), MapGenParams::default_with_seed(1), 10));
+    let addr: SocketAddr = "127.0.0.1:12363".parse().unwrap();
+    sqlx::query("INSERT INTO timelapse_frames (season_id,tick_number,board_width,board_height,snapshot_gz,created_at)
+        VALUES (10,1,1000,500,X'1f8b0800','2026')")
+        .execute(&state.pool).await.unwrap();
+    let alliances = serde_json::json!([{"id":1,"name":"旧同盟","color_id":2,"members":(1..=30).collect::<Vec<_>>()}]);
+    // 1フレーム。空白も含めた生バイト数だけで閾値を超える。
+    sqlx::query("INSERT INTO timelapse_alliances VALUES (10,3,'broken'),(10,1,?),(10,2,'[]'),(11,4,'[]')")
+        .bind(format!("{}{}", alliances, " ".repeat(256 * 1024)))
+        .execute(&state.pool).await.unwrap();
+
+    sqlx::query("WITH RECURSIVE t(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM t WHERE i<1024)
+        INSERT INTO timelapse_alliances SELECT 10,i,? FROM t")
+        .bind(alliances.to_string()).execute(&state.pool).await.unwrap();
+
+    for bundle in [false, true] {
+        let runtime = std::thread::current().id();
+        let inline = Arc::new(AtomicUsize::new(0));
+        let total = Arc::new(AtomicUsize::new(0));
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let (resume, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let probe = {
+            let (inline, total, ready) = (inline.clone(), total.clone(), ready.clone());
+            Arc::new(move || {
+                let first = total.fetch_add(1, Ordering::Relaxed) == 0;
+                if std::thread::current().id() == runtime {
+                    inline.fetch_add(1, Ordering::Relaxed);
+                    ready.notify_one();
+                } else if first {
+                    ready.notify_one();
+                    wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+                }
+            })
+        };
+        let app = state.clone();
+        let request = tokio::spawn(ALLIANCE_PARSE.scope(probe, async move {
+            let query = axum::extract::Query(TimelapseQuery::default());
+            if bundle {
+                export_timelapse_bundle(query, ConnectInfo(addr), State(app), HeaderMap::new()).await
+            } else {
+                list_timelapse_frames(query, ConnectInfo(addr), State(app), HeaderMap::new()).await
+            }
+        }));
+        tokio::time::timeout(Duration::from_secs(20), ready.notified()).await.unwrap();
+        // 単一接続のDBで、解析を止めたまま通常の読み取りが進むこと。
+        let normal = tokio::time::timeout(Duration::from_secs(5),
+            list_timelapse_seasons(ConnectInfo(addr), State(state.clone()), HeaderMap::new())).await.unwrap();
+        assert_eq!(normal.status(), StatusCode::OK);
+        let _ = resume.send(());
+        let response = request.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json = if bundle {
+            assert_eq!(&bytes[..4], b"TLB1");
+            let len = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+            &bytes[8..8 + len]
+        } else {
+            &bytes[..]
+        };
+        let value: serde_json::Value = serde_json::from_slice(json).unwrap();
+        let rows = value["alliance_history"].as_array().unwrap();
+        assert_eq!(rows.len(), 1024);
+        assert_eq!(&rows[..3], &serde_json::json!([
+            {"from_frame_id":1,"alliances":alliances},
+            {"from_frame_id":2,"alliances":[]},
+            {"from_frame_id":3,"alliances":[]}
+        ]).as_array().unwrap()[..]);
+        assert_eq!(rows[1023]["from_frame_id"], 1024);
+        assert_eq!(total.load(Ordering::Relaxed), 1024);
+        assert_eq!(inline.load(Ordering::Relaxed), 0, "bundle={bundle}");
+    }
 }

@@ -150,6 +150,7 @@ export class BoardGLRenderer {
   private rafRunning = false;
   private renderingFrame = false;
   private needsRender = true;
+  private overlayRequested = false;
   private restorePhase: 'idle' | 'awaiting_upload' | 'awaiting_render' = 'idle';
   private committedGpu?: Uint8Array;
   private committedCtrl?: Int32Array;
@@ -1173,10 +1174,10 @@ export class BoardGLRenderer {
         .map(r => ({ ...r, gpuTex, ctrl, writtenSeq: seq }));
       this.nextCompaction = Math.max(2048, this.pendingDirtyRects.length * 2);
     }
-    this.requestRender();
+    this.scheduleNextFrame();
   }
 
-  /** 予約済みの部分更新矩形群を VRAM へ転送（SAB時は同一世代で全矩形を一括採取・検証してから転送） */
+  /** 予約済みの部分更新矩形群を VRAM へ転送し、全矩形が表示に影響しないと確定した場合のみ true を返す */
   private flushDirtyRects(
     dirties: Array<{
       gpuTex: Uint8Array;
@@ -1187,8 +1188,8 @@ export class BoardGLRenderer {
       ctrl?: Int32Array;
       writtenSeq?: number;
     }>
-  ): void {
-    if (dirties.length === 0) return;
+  ): boolean {
+    if (dirties.length === 0) return false;
     const gpuTex = dirties[0].gpuTex;
     const ctrl = dirties[0].ctrl;
     let coveredSeq: number | undefined = dirties[0].writtenSeq;
@@ -1214,9 +1215,18 @@ export class BoardGLRenderer {
         planned[0].maxX === this.boardWidth - 1 && planned[0].maxY === this.boardHeight - 1) {
       // 全量時は旧中核集合を一括再構築し、全セル分の Set.delete を避ける。
       this.uploadFullBoardInternal(gpuTex, this.boardWidth, ctrl, this.boardHeight, false);
-      return;
+      return false;
     }
+    // 全量・競合・出所不明では省略しない。輪郭は隣接セルと縮小時の1 CSS px先を読む。
+    const view = this.getViewportBounds();
+    const margin = Math.max(1, 1 / this.camera.zoom);
+    let outside = gpuTex === this.committedGpu && ctrl === this.committedCtrl &&
+      (!ctrl || coveredSeq !== undefined) && this.cachedCssWidth > 0 && this.cachedCssHeight > 0;
     for (const d of planned) {
+      if (outside && !(d.maxX + 1 < view.minX - margin || d.minX > view.maxX + margin ||
+                       d.maxY + 1 < view.minY - margin || d.minY > view.maxY + margin)) {
+        outside = false;
+      }
       const width = d.maxX - d.minX + 1;
       const height = d.maxY - d.minY + 1;
       if (width <= 0 || height <= 0) continue;
@@ -1231,7 +1241,7 @@ export class BoardGLRenderer {
       });
       totalBytes += byteLength;
     }
-    if (validRects.length === 0) return;
+    if (validRects.length === 0) return false;
 
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0);
@@ -1267,7 +1277,7 @@ export class BoardGLRenderer {
           ctrl,
         };
         this.requestRender();
-        return;
+        return false;
       }
       const checkRestoreUpload = this.restorePhase !== 'idle';
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
@@ -1306,12 +1316,12 @@ export class BoardGLRenderer {
             '[BoardGLRenderer] 盤面テクスチャの復旧差分転送に失敗しました:',
             err
           );
-          return;
+          return false;
         }
       }
       this.boardRevision++;
       this._lastCommittedSabSeq = seq;
-      return;
+      return outside;
     }
 
     const checkRestoreUpload = this.restorePhase !== 'idle';
@@ -1357,11 +1367,12 @@ export class BoardGLRenderer {
           '[BoardGLRenderer] 盤面テクスチャの復旧差分転送に失敗しました:',
           err
         );
-        return;
+        return false;
       }
     }
     this.boardRevision++;
     this._lastCommittedSabSeq = null;
+    return outside;
   }
 
   private appliedDiplomacy?: { factions: object; alliances: object; protectorates: object };
@@ -1713,7 +1724,7 @@ export class BoardGLRenderer {
     ) {
       return;
     }
-    if (!this.needsRender && !this.needsContinuousAnimation() && !this.hasExternalAnimation?.()) {
+    if (!this.overlayRequested && !this.needsRender && !this.needsContinuousAnimation() && !this.hasExternalAnimation?.()) {
       return;
     }
     this.rafRunning = true;
@@ -1726,6 +1737,12 @@ export class BoardGLRenderer {
     this.scheduleNextFrame();
   }
 
+  /** 生セルの変更だけで2D表示が変わる場合も、盤面の再描画とは独立に通知する。 */
+  public requestOverlayFrame(): void {
+    this.overlayRequested = true;
+    this.scheduleNextFrame();
+  }
+
   private onFrame = (now: number): void => {
     this.rafRunning = false;
     if (this.disposed || document.hidden || this.contextLost) return;
@@ -1733,10 +1750,13 @@ export class BoardGLRenderer {
     this.renderingFrame = true;
     let notifyRestoreRendered = false;
     try {
+      const overlayRequested = this.overlayRequested;
+      this.overlayRequested = false;
       if (this.needsRender || this.needsContinuousAnimation()) {
+        const uploadOnly = !this.needsRender && this.restorePhase === 'idle' && !this.boardRenderedWaiters.length;
         this.needsRender = false;
         const elapsedSec = Math.max(0, (now - this.startTime) * 0.001);
-        this.render(elapsedSec);
+        this.render(elapsedSec, uploadOnly);
         if (!this.contextLost && !this.disposed) {
           this.onAfterRender?.();
           if (!this.hasPendingBoardUpload && !this.contextLost && !this.disposed && this.boardRenderedWaiters.length) {
@@ -1748,7 +1768,7 @@ export class BoardGLRenderer {
             notifyRestoreRendered = true;
           }
         }
-      } else if (this.hasExternalAnimation?.()) {
+      } else if (overlayRequested || this.hasExternalAnimation?.()) {
         this.onAfterRender?.();
       }
     } finally {
@@ -1769,9 +1789,10 @@ export class BoardGLRenderer {
     this.scheduleNextFrame();
   };
 
-  private render(elapsedSec: number): void {
+  private render(elapsedSec: number, uploadOnly: boolean): void {
     if (this._overlayMode === 7 && this.lastDevCells && !document.hidden) {
       const gen = this.lastDevBufferGen ?? undefined;
+      if (this.pendingDevFull || this.pendingDevRects.length) uploadOnly = false;
       if (this.pendingDevFull) {
         if (!this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, gen)) return;
       } else if (this.pendingDevRects.length) {
@@ -1800,7 +1821,9 @@ export class BoardGLRenderer {
     } else if (this.pendingDirtyRects.length > 0) {
       const dirties = this.pendingDirtyRects;
       this.pendingDirtyRects = [];
-      this.flushDirtyRects(dirties);
+      const outside = this.flushDirtyRects(dirties);
+      // 転送後に判定し、再同期予約や点滅など別の描画理由を優先する。
+      if (uploadOnly && outside && !this.needsRender && !this.needsContinuousAnimation()) return;
     }
     if (this.contextLost || this.disposed) return;
     this.drawBoard(elapsedSec);

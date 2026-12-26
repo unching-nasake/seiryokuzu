@@ -612,11 +612,6 @@ where
             .point_settlement_interval_ticks
             .saturating_sub(settlement_elapsed)
             .max(1);
-        let (wars, protectorates) =
-            match crate::api::public::load_active_economy_diplomacy(&state.pool, season_id).await {
-                Ok(v) => v,
-                Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
-            };
         if !version.unchanged(&state) {
             if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
             continue;
@@ -635,7 +630,13 @@ where
                 }
                 Arc::clone(&entry.3)
             };
+            // 認可・名簿は毎回確認し、同一勢力・版・設定の収支に限り外交読取も共有する。
+            // SQL 失敗や版変更では OnceCell を未初期化のままにして再試行可能にする。
             let shared = cell.get_or_try_init(|| async move {
+                if !read_version.unchanged(&read_state) { return Err(None); }
+                let (wars, protectorates) = crate::api::public::load_active_economy_diplomacy(
+                    &read_state.pool, season_id,
+                ).await.map_err(|e| Some(api_internal_err("勢力収支計算用の外交情報取得失敗", e)))?;
                 tokio::task::spawn_blocking(move || {
                     let board = read_state.board.read();
                     if !read_version.unchanged(&read_state) { return None; }
@@ -655,7 +656,7 @@ where
                     .get(&fid_u16)
                     .copied()
                     .unwrap_or_default())
-                }).await.map_err(Some)?.ok_or(None::<tokio::task::JoinError>)
+                }).await.map_err(|e| Some(api_internal_err("勢力収支計算タスク失敗", e)))?.ok_or(None)
             }).await;
             match shared {
                 Err(None) => {
@@ -663,7 +664,7 @@ where
                     continue;
                 },
                 Ok(v) => *v,
-                Err(Some(e)) => return api_internal_err("勢力収支計算タスク失敗", e),
+                Err(Some(response)) => return response,
             }
         } else {
             crate::board::FactionEconomySnapshot::default()

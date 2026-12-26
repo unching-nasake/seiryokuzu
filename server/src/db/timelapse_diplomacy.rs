@@ -414,23 +414,35 @@ pub async fn record_diplomacy_snapshot_if_changed_in_tx(
     Ok(latest_json)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static ALLIANCE_PARSE: std::sync::Arc<dyn Fn() + Send + Sync>;
+}
+
 /// 読取TX中は生の行だけを回収し、解析はTX解放後に1行ずつ行う。
 #[derive(Default)]
 pub(crate) struct History {
+    alliances: Vec<(i64, String)>,
+    #[cfg(test)]
+    alliance_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     snapshots: Vec<(i64,String)>,
     events: Vec<(i64,i64,String,Option<i64>,Option<i64>,String,String)>,
     bytes: usize,
 }
 
 impl History {
+    fn row_count(&self) -> usize {
+        self.alliances.len() + self.snapshots.len() + self.events.len()
+    }
+
     pub(crate) fn heavy(&self, frames: usize) -> bool {
-        frames + self.snapshots.len() + self.events.len() > 2000 || self.bytes >= 256 * 1024
+        frames + self.row_count() > 2000 || self.bytes >= 256 * 1024
     }
 
     fn reserve_row(&mut self, bytes: usize) -> Result<(), sqlx::Error> {
         self.bytes = self.bytes.saturating_add(bytes);
         // 入力の保持量は行管理分を含めて制限する。TLB出力長とは別の作業予算。
-        if self.bytes.saturating_add((self.snapshots.len()+self.events.len()+1)*256) > 192*1024*1024 {
+        if self.bytes.saturating_add((self.row_count() + 1) * 256) > 192*1024*1024 {
             return Err(sqlx::Error::Protocol("外交履歴の作業領域上限".into()));
         }
         Ok(())
@@ -462,6 +474,25 @@ impl Serialize for History {
             }
         }
         let mut map = serializer.serialize_map(None)?;
+        if !self.alliances.is_empty() {
+            #[derive(Serialize)]
+            struct AllianceHistoryEntry {
+                from_frame_id: i64,
+                alliances: Vec<crate::state::TimelapseAllianceSnapshot>,
+            }
+            // 旧録画は壊れた行も残し、そのフレームから同盟なしとして扱う。
+            let entries = self.alliances.iter().map(|&(from_frame_id, ref json)| {
+                #[cfg(test)]
+                if let Some(probe) = &self.alliance_parse {
+                    probe();
+                }
+                AllianceHistoryEntry {
+                    from_frame_id,
+                    alliances: serde_json::from_str(json).unwrap_or_default(),
+                }
+            });
+            map.serialize_entry("alliance_history", &Rows(std::cell::RefCell::new(entries)))?;
+        }
         let mut snaps = self.snapshots().peekable();
         if snaps.peek().is_some() {
             map.serialize_entry("diplomacy_snapshots",&Rows(std::cell::RefCell::new(snaps)))?;
@@ -476,6 +507,19 @@ impl Serialize for History {
 pub(crate) async fn history(conn:&mut SqliteConnection, season_id:i64) -> Result<History,sqlx::Error> {
     use futures_util::TryStreamExt;
     let mut data = History::default();
+    #[cfg(test)]
+    {
+        data.alliance_parse = ALLIANCE_PARSE.try_with(Clone::clone).ok();
+    }
+    {
+        let mut rows = sqlx::query("SELECT frame_id,alliances_json FROM timelapse_alliances WHERE season_id=? ORDER BY frame_id")
+            .bind(season_id).fetch(&mut *conn);
+        while let Some(r) = rows.try_next().await? {
+            let json: &str = r.try_get(1)?;
+            data.reserve_row(json.len())?;
+            data.alliances.push((r.try_get(0)?, json.to_owned()));
+        }
+    }
     {
         let mut rows = sqlx::query("SELECT frame_id,state_json FROM timelapse_diplomacy_snapshots WHERE season_id=? ORDER BY frame_id")
             .bind(season_id).fetch(&mut *conn);
@@ -519,4 +563,17 @@ fn history_volume_and_legacy_json() {
     let value = serde_json::to_value(Output {history:data}).unwrap();
     assert!(value.get("diplomacy_snapshots").is_none());
     assert_eq!(value["events"][0]["payload"],serde_json::json!({}));
+}
+
+#[test]
+fn legacy_alliances_share_history_limits() {
+    let mut data = History::default();
+    data.alliances.resize(1999, (1, String::new()));
+    assert!(!data.heavy(1));
+    assert!(data.heavy(2));
+    data.reserve_row(256 * 1024 - 1).unwrap();
+    assert!(!data.heavy(1));
+    data.reserve_row(1).unwrap();
+    assert!(data.heavy(1));
+    assert!(data.reserve_row(192 * 1024 * 1024 - data.bytes - 1999 * 256).is_err());
 }

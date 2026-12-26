@@ -444,6 +444,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
     // 重ね塗り中は領有・港・支援関係が不変。次の手番には持ち越さない。
     let mut supply = HashMap::new();
     let mut visited = HashSet::new();
+    let mut ports = std::collections::HashMap::new();
     let mut blocked = None;
     let mut next_incomplete = start_shell;
     let mut stopped_early = false;
@@ -490,7 +491,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                     known
                 } else {
                     let Ok(result) = tmp_board.search_supply(
-                        idx, fid, None, None, &mut visited,
+                        idx, fid, None, None, &mut ports, &mut visited,
                         |i| if expired() { Err(()) } else { Ok(supply.get(&i).copied()) },
                     ) else { break 'shells };
                     for i in visited.drain() {
@@ -803,7 +804,7 @@ mod tests {
             cfg.reinforce_cost = 1;
             // 旧経路と同じ単発探索で、候補ごとに必要だった訪問数と集合容量を確認。
             let mut baseline = HashSet::new();
-            assert_eq!(board.search_supply(0, 1, None, None, &mut baseline, |_| Ok(None)), Ok(false));
+            assert_eq!(board.search_supply(0, 1, None, None, &mut Default::default(), &mut baseline, |_| Ok(None)), Ok(false));
             assert_eq!(baseline.len(), 10000);
             assert!(baseline.capacity() >= 10000);
             let mut run = |board: &mut Board, limit, rev| {

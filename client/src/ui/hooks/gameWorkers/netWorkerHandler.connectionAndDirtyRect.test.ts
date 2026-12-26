@@ -278,6 +278,25 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
     expect(syncUserAp).toHaveBeenCalledWith(49);
   });
 
+  it('GPU差分が空でも必要な2D表示とミニマップだけを更新する', () => {
+    const { deps } = makeDeps();
+    Object.assign(deps.renderer, { acceptGpuBatch: vi.fn(() => false),
+      camera: { zoom: 20, cx: 1, cy: 1 }, overlayMode: 2,
+      getCssSize: () => ({ width: 16, height: 16 }), visibleLayerRevision: 0 });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const dirty = (numeric: number) => handler({ data: { type: 'dirtyRect', minX: 1, minY: 1,
+      maxX: 1, maxY: 1, hasFactionChange: false, gpuDirtyRects: [], numeric,
+      hasMinimapChange: numeric !== 0 } } as MessageEvent);
+    deps.params.labelDirtyRef.current = false;
+    dirty(0);
+    expect(deps.renderer.requestOverlayFrame).not.toHaveBeenCalled();
+    dirty(1);
+    expect(deps.renderer.requestOverlayFrame).toHaveBeenCalledOnce();
+    expect(deps.params.notifyMinimapListeners).toHaveBeenCalledOnce();
+    expect(deps.renderer.uploadDirtyRect).not.toHaveBeenCalled();
+    expect(deps.renderer.requestRender).not.toHaveBeenCalled();
+  });
+
   it('色のみ・画面外の差分では層数を描き直さず世代欠落時は再描画する', () => {
     const { deps } = makeDeps();
     Object.assign(deps.renderer, {

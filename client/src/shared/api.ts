@@ -341,6 +341,12 @@ export const api = {
     });
     return boardGeneration ? Object.assign(rows, { boardGeneration }) : rows;
   },
+  getAllianceRankings: () => request<{
+    season_id: number;
+    map_generation: number;
+    factions: Pick<FactionSummary, 'id' | 'name' | 'territory_count' | 'member_count' | 'ranking_alliance_id'>[];
+    alliances: import('./protocol').Alliance[];
+  }>('/api/rankings/alliances', { cache: 'no-store', credentials: 'omit' }),
   getPlayerRankings: async (): Promise<PlayerRankingEntry[] & { boardGeneration?: string }> => {
     let boardGeneration: string | undefined;
     const rows = await request<PlayerRankingEntry[]>('/api/rankings/players', {}, headers => {

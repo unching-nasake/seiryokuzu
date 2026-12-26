@@ -1443,6 +1443,44 @@ async fn overseas_detail_rejects_port_loss_and_creation_after_snapshot() {
     board.cells[port].set_core(true);
     let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
     let addr: SocketAddr = "127.0.0.1:41211".parse().unwrap();
+    use crate::api::public::{DETAIL_BEFORE_READ, DETAIL_BEFORE_COPY};
+    use std::sync::atomic::Ordering;
+    let request = || get_board_cell(ConnectInfo(addr), State(state.clone()), HeaderMap::new(),
+        Query(BoardCellQuery { x: 10, y: 3 }));
+    for stage in [&DETAIL_BEFORE_READ, &DETAIL_BEFORE_COPY] {
+        for change in 0..3 {
+            let other = state.clone();
+            let gate = Arc::new(move || {
+                let mut board = other.board.write();
+                match change {
+                    0 => {
+                        board.cells[port].color_id ^= 1;
+                        other.bump_board_version_n(1);
+                    }
+                    1 => {
+                        board.cell_development[port] += 1;
+                        other.dev_snapshot_version.fetch_add(1, Ordering::Release);
+                    }
+                    _ => { other.diplomacy_cache_epoch.fetch_add(1, Ordering::Release); }
+                }
+            });
+            assert_eq!(stage.scope(gate, request()).await.status(), StatusCode::CONFLICT);
+            assert_eq!(state.detail_snapshots.load(Ordering::Relaxed), 0);
+        }
+    }
+    let response_json = |response: axum::response::Response| async move {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 65_536).await.unwrap();
+        (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+    };
+    // 距離10は既定料金でも加算なし。距離を求めない経路でも全応答が一致する。
+    let (status, detailed) = response_json(request().await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state.detail_snapshots.load(Ordering::Relaxed), 1);
+    state.cost_config.write().core_distance_rate = 0.0;
+    let (status, flat) = response_json(request().await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(flat, detailed);
     for next in [false, true] {
         let other = state.clone();
         let gate = Arc::new(move || {

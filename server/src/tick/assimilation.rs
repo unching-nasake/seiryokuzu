@@ -75,6 +75,15 @@ impl CoreChunk {
     }
 }
 
+// 少数の発進クラスタは直接照合し、逆引きの構築費を避ける。
+const MIN_SPATIAL_SOURCES: usize = 16;
+type FactionCoreIndex = HashMap<u16, HashMap<usize, Vec<u32>>>;
+
+#[cfg(test)]
+thread_local! {
+    static CANDIDATE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 自然中核化（陸続き連結・範囲制限＋海越え港補給線モデル）用の盤面コンテキスト
 pub(super) struct AssimilationContext {
     pub(super) land_assimilatable: Vec<bool>,
@@ -85,6 +94,8 @@ pub(super) struct AssimilationContext {
     pub(super) faction_port_seas: HashSet<(u16, u32)>,
     /// 海越え判定用: (勢力ID, 海域ID) -> その海域に発進港を持つ中核連結クラスタID一覧
     port_sea_clusters: HashMap<(u16, u32), Vec<u32>>,
+    // 勢力 → 中核チャンク → クラスタID。海域ごとの座標複製を避ける。
+    faction_core_index: FactionCoreIndex,
     overseas_max_distance: u16,
     /// 海越え距離制限判定用の既存中核チャンク座標マップ (クラスタID -> (チャンクID -> CoreChunk))
     pub(super) cluster_core_chunks: HashMap<u32, HashMap<usize, CoreChunk>>,
@@ -255,6 +266,7 @@ pub(super) fn build_assimilation_context(
     // 中核連結クラスタIDの割り当て（同一飛び地内ワープ防止・クラスタ別距離制限・発進港海域紐付け）
     let mut core_cluster_id: Vec<u32> = Vec::new();
     let mut port_sea_clusters: HashMap<(u16, u32), Vec<u32>> = HashMap::new();
+    let mut faction_core_index = FactionCoreIndex::new();
     let mut cluster_core_chunks: HashMap<u32, HashMap<usize, CoreChunk>> = HashMap::new();
     if has_sea && !faction_port_seas.is_empty() && !sea_region_id.is_empty() {
         core_cluster_id = vec![0u32; total];
@@ -371,6 +383,9 @@ pub(super) fn build_assimilation_context(
                             }
                             None => {
                                 if let Some(src_clusters) = port_sea_clusters.get(&key) {
+                                    if src_clusters.len() >= MIN_SPATIAL_SOURCES {
+                                        faction_core_index.entry(fid).or_default();
+                                    }
                                     for &src_cid in src_clusters {
                                         if src_cid != my_cluster {
                                             needed_clusters.insert(src_cid);
@@ -396,6 +411,10 @@ pub(super) fn build_assimilation_context(
                             match chunk_map.get_mut(&cid) {
                                 Some(chunk) => chunk.push(x as u16, y as u16),
                                 None => {
+                                    // 各クラスタ・チャンクにつき一度だけ登録する。
+                                    if let Some(index) = faction_core_index.get_mut(&cell.faction_id) {
+                                        index.entry(cid).or_default().push(clid);
+                                    }
                                     chunk_map.insert(cid, CoreChunk::new(x as u16, y as u16));
                                 }
                             }
@@ -413,6 +432,7 @@ pub(super) fn build_assimilation_context(
             topology,
             faction_port_seas,
             port_sea_clusters,
+            faction_core_index,
             overseas_max_distance: overseas_assimilation_max_distance,
             cluster_core_chunks,
         },
@@ -481,6 +501,51 @@ fn is_within_overseas_core_distance(
     false
 }
 
+/// 逆引きがない場合や探索範囲が広い場合は None を返して直接照合に戻す。
+fn nearby_port_core(
+    ctx: &AssimilationContext,
+    (width, height): (usize, usize),
+    (x, y): (usize, usize),
+    faction_id: u16,
+    my_cluster: u32,
+    sources: &[u32],
+) -> Option<bool> {
+    if sources.len() < MIN_SPATIAL_SOURCES {
+        return None;
+    }
+    let index = ctx.faction_core_index.get(&faction_id)?;
+    let dist = ctx.overseas_max_distance as usize;
+    let min_cx = x.saturating_sub(dist) / CHUNK_SIZE;
+    let max_cx = (x + dist).min(width - 1) / CHUNK_SIZE;
+    let min_cy = y.saturating_sub(dist) / CHUNK_SIZE;
+    let max_cy = (y + dist).min(height - 1) / CHUNK_SIZE;
+    if (max_cx - min_cx + 1) * (max_cy - min_cy + 1) >= sources.len() {
+        return None;
+    }
+    let chunks_x = width.div_ceil(CHUNK_SIZE);
+    for cy in min_cy..=max_cy {
+        for cx in min_cx..=max_cx {
+            let key = cy * chunks_x + cx;
+            let Some(ids) = index.get(&key) else { continue };
+            for &id in ids {
+                #[cfg(test)]
+                CANDIDATE_VISITS.set(CANDIDATE_VISITS.get() + 1);
+                // 海域別の発進クラスタは採番順。港と中核は別位置でもよい。
+                if id == my_cluster || sources.binary_search(&id).is_err() {
+                    continue;
+                }
+                let chunk = &ctx.cluster_core_chunks[&id][&key];
+                if chunk.is_fully_within(x, y, dist)
+                    || (chunk.may_overlap(x, y, dist) && chunk.contains_within(x, y, dist))
+                {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
+}
+
 /// 対象セルが「別の中核連結クラスタの発進港と同じ海域に4近傍で接する沿岸マス」かつ「その発進クラスタの中核から許容距離内」かを判定する
 #[inline]
 pub(super) fn is_overseas_assimilatable(
@@ -517,7 +582,16 @@ pub(super) fn is_overseas_assimilatable(
         checked_sids[checked_len] = sid;
         checked_len += 1;
         if let Some(src_clusters) = ctx.port_sea_clusters.get(&(faction_id, sid)) {
+            match nearby_port_core(
+                ctx, (width, height), (x, y), faction_id, my_cluster, src_clusters,
+            ) {
+                Some(true) => return true,
+                Some(false) => continue,
+                None => {}
+            }
             for &src_cluster in src_clusters {
+                #[cfg(test)]
+                CANDIDATE_VISITS.set(CANDIDATE_VISITS.get() + 1);
                 if src_cluster != my_cluster
                     && is_within_overseas_core_distance(ctx, width, height, x, y, src_cluster)
                 {
@@ -527,4 +601,104 @@ pub(super) fn is_overseas_assimilatable(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overseas_index_rejects_own_cluster_and_other_sea() {
+        let (w, h) = (200, 100);
+        let mut cells = vec![Cell::default(); w * h];
+        // 無所属の陸地で左右の海域を分離する。
+        for y in 0..h {
+            cells[y * w + 100].terrain = 1;
+        }
+        let mut land = |x: usize, y: usize, core| {
+            let cell = &mut cells[y * w + x];
+            cell.terrain = 1;
+            cell.faction_id = 1;
+            cell.set_core(core);
+        };
+        for i in 0..20 {
+            land(2 * i, 10, true);
+        }
+        for x in 90..=95 {
+            land(x, 50, x == 90);
+        }
+        // 両海域に飛び地を置き、自クラスタと対岸の中核の両方を逆引きに含める。
+        land(60, 50, false);
+        land(102, 50, true);
+        land(108, 50, false);
+        let (ctx, _) = build_assimilation_context(&cells, w, h, 1, 10, None).unwrap();
+        CANDIDATE_VISITS.set(0);
+        assert!(!is_overseas_assimilatable(&ctx, w, h, 95, 50, 1));
+        assert_eq!(CANDIDATE_VISITS.get(), 2);
+        assert!(is_overseas_assimilatable(&ctx, w, h, 108, 50, 1));
+    }
+
+    #[test]
+    fn overseas_candidate_visits_match_direct_scan_on_large_island_map() {
+        let (w, h) = (1000, 500);
+        let mut cells = vec![Cell::default(); w * h];
+        let targets: Vec<_> = (200..240)
+            .step_by(2)
+            .flat_map(|y| (600..700).map(move |x| (x, y)))
+            .collect();
+        for &(x, y) in &targets {
+            let cell = &mut cells[y * w + x];
+            cell.terrain = 1;
+            cell.faction_id = 1;
+        }
+        // 同一海域の遠隔100島、別勢力の近傍中核、距離境界を含む近傍0/1/2島。
+        for i in 0..100 {
+            let cell = &mut cells[10 * w + 3 * i];
+            cell.terrain = 1;
+            cell.faction_id = 1;
+            cell.set_core(true);
+        }
+        for fid in 2..=30 {
+            let cell = &mut cells[190 * w + 600 + 3 * fid];
+            cell.terrain = 1;
+            cell.faction_id = fid as u16;
+            cell.set_core(true);
+        }
+        for near in 0..=2 {
+            if near > 0 {
+                let (x, y) = [(648, 198), (701, 240)][near - 1];
+                let cell = &mut cells[y * w + x];
+                cell.terrain = 1;
+                cell.faction_id = 1;
+                cell.set_core(true);
+            }
+            for dist in [50, 0, 999] {
+                let (mut ctx, _) =
+                    build_assimilation_context(&cells, w, h, 1, dist, None).unwrap();
+                let run = |ctx: &AssimilationContext| {
+                    CANDIDATE_VISITS.set(0);
+                    let results: Vec<_> = targets
+                        .iter()
+                        .map(|&(x, y)| is_overseas_assimilatable(ctx, w, h, x, y, 1))
+                        .collect();
+                    (results, CANDIDATE_VISITS.get())
+                };
+                let (actual, after) = run(&ctx);
+                let index = std::mem::take(&mut ctx.faction_core_index);
+                let (expected, before) = run(&ctx);
+                assert_eq!(actual, expected);
+                eprintln!("near={near} dist={dist} visits={before}->{after}");
+                if dist == 50 {
+                    assert_eq!(index[&1].values().map(Vec::len).sum::<usize>(), 100 + near);
+                    assert_eq!(before, 200_000 + after);
+                    assert!(after <= near * targets.len());
+                    assert_eq!(actual.iter().filter(|&&v| v).count(), [0, 1980, 2000][near]);
+                } else {
+                    assert!(index.is_empty());
+                    assert!(actual.iter().all(|&v| v));
+                    assert_eq!((before, after), (2000, 2000));
+                }
+            }
+        }
+    }
 }

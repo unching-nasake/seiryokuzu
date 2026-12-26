@@ -416,6 +416,11 @@ function finalizeDirtyRectUpdate(
   deps: NetWorkerHandlerDeps,
   buf: SharedBoardBuffers,
   msg: {
+    recolorOnly?: boolean;
+    bufferGen?: number;
+    boardVersion?: number;
+    boardWidth?: number;
+    boardHeight?: number;
     gpuDirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
     numeric?: number;
     dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number; numeric?: number }>;
@@ -516,7 +521,8 @@ function finalizeDirtyRectUpdate(
   ) {
     params.labelDirtyRef.current = true;
   }
-  renderer.requestRender();
+  // 包囲・補給の更新で既に立ったフラグも拾う。盤面の予約は転送側に任せる。
+  if (params.labelDirtyRef.current) renderer.requestOverlayFrame();
   // changedFactionIds は上書き前後の領有者と中核変化を含む。地形変化は海域全体に及ぶ。
   if (!msg.repackOnly && params.notifyGeography) {
     const ids = msg.changedFactionIds;
@@ -552,25 +558,36 @@ function finalizeDirtyRectUpdate(
     const isCeasefireModalOpen = Boolean(params.ceasefireModalOpenRef?.current);
     if (
       shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, supportOff ? undefined : trackedAllyIds) ||
-      params.modalRef.current === 'ranking' ||
       isProtectorateTabOpen
     ) {
       params.scheduleListFactions();
+    } else if (params.modalRef.current === 'ranking' && params.rankingFactionsRef?.current) {
+      params.scheduleListFactions(false, params.rankingFactionsRef);
     }
     if (isProtectorateTabOpen || isCeasefireModalOpen) {
       params.scheduleAutoPaintSummaryRefreshRef.current();
     }
   }
   deps.scheduleActiveInspectRefresh();
-  const diffRectsForPlan =
-    msg.dirtyRects && msg.dirtyRects.length > 0
-      ? msg.dirtyRects
-      : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
-  (
-    params.scheduleMultiSelectPlanRef.current as (
-      dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
-    ) => void
-  )(diffRectsForPlan);
+  // 通常塗りの指定色は選択側にあり、現盤面の色バイトは料金・受益国・順序に影響しない。
+  // Worker が全セルを照合した現世代の連続差分だけを除外する。
+  const keepPaintPlan =
+    params.stateRef.current.actionMode === 0 && msg.recolorOnly === true &&
+    !msg.repackOnly && params.boardSyncedRef?.current === true &&
+    Number.isSafeInteger(msg.bufferGen) && msg.bufferGen === params.bufferGenRef.current &&
+    Number.isSafeInteger(msg.boardVersion) &&
+    msg.boardWidth === buf.boardWidth && msg.boardHeight === buf.boardHeight;
+  if (!keepPaintPlan) {
+    const diffRectsForPlan =
+      msg.dirtyRects && msg.dirtyRects.length > 0
+        ? msg.dirtyRects
+        : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
+    (
+      params.scheduleMultiSelectPlanRef.current as (
+        dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
+      ) => void
+    )(diffRectsForPlan);
+  }
   if (params.cessionEditActiveRef.current) {
     params.scheduleAutoPaintSummaryRefreshRef.current();
   } else if (

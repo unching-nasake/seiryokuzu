@@ -855,6 +855,49 @@ async fn admin_update_rules_config_disabling_encirclement_clears_state_and_cache
 }
 
 #[tokio::test]
+async fn dev_clamp_resync_boundary() {
+    use std::sync::atomic::Ordering::Acquire;
+    for count in [12_000, 12_001] {
+        let pool = init_memory_db().await.unwrap();
+        let params = MapGenParams::default_with_seed(17);
+        let mut board = Board::from_terrain(1000, 500, &vec![1u8; 500_000]);
+        for cell in &mut board.cells[..count] {
+            cell.faction_id = 1;
+            cell.layers = 1;
+        }
+        board.cell_development[..count].fill(5);
+        let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+        let mut events = state.broadcast_tx.subscribe();
+        let mut diffs = state.broadcast_diff_tx.subscribe();
+        let board_ver = state.snapshot_version.load(Acquire);
+        let mut rules = state.current_game_rules();
+        rules.max_development = 3;
+        apply_rules_config_change_at(&state, rules, Utc::now()).await.unwrap();
+        assert_eq!(state.snapshot_version.load(Acquire), board_ver);
+        assert!(state.board.read().cell_development[..count].iter().all(|&d| d == 3));
+        let mut frames = 0;
+        while let Ok(frame) = diffs.try_recv() {
+            assert_eq!(frame[0], crate::protocol::OP_SERVER_DEV_DIFF);
+            assert_eq!(u32::from_le_bytes(frame[9..13].try_into().unwrap()), 4000);
+            frames += 1;
+        }
+        let mut resets = 0;
+        while let Ok(frame) = events.try_recv() {
+            if frame[0] != crate::protocol::OP_SERVER_EVENT_JSON { continue; }
+            let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if event["type"] != "resync_required" { continue; }
+            assert_eq!(event["scope"], "development");
+            assert_eq!(event["board_version"], board_ver.to_string());
+            assert_eq!(event["board_generation"], format!("1:{}", state.map_generation.load(Acquire)));
+            assert_eq!(event["persistent_generation"], state.persistent_board_generation.load(Acquire).to_string());
+            assert_eq!(event["dev_version"], state.dev_snapshot_version.load(Acquire));
+            resets += 1;
+        }
+        assert_eq!((frames, resets), if count == 12_000 { (3, 0) } else { (0, 1) });
+    }
+}
+
+#[tokio::test]
 async fn admin_update_point_unit_and_max_development_and_grant_cd_clamps() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(17);

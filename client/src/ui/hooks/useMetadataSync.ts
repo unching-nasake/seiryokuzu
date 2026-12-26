@@ -1599,25 +1599,25 @@ export function useMetadataSync({
   }, [applyPendingFactions, clearFactionRetry, retryFactionDetails]);
   refreshFactionsNowLocalRef.current = refreshFactionsNow;
 
+  // 中核枠などの独立した要求が合流した場合はタブを離れても実行する。
+  const listSubscription = useRef<{ current: boolean } | undefined>(undefined);
   const scheduleListFactions = useCallback(
-    (fast = false) => {
+    (fast = false, subscription?: { current: boolean }) => {
       clearFactionRetry();
-      if (fast) {
-        if (listFactionsTimerRef.current !== null) {
-          window.clearTimeout(listFactionsTimerRef.current);
-          listFactionsTimerRef.current = null;
-        }
-        listFactionsTimerRef.current = window.setTimeout(() => {
-          listFactionsTimerRef.current = null;
-          refreshFactionsNow();
-        }, 150);
-        return;
+      if (listFactionsTimerRef.current !== null) {
+        if (!subscription) listSubscription.current = undefined;
+        if (!fast) return;
+        window.clearTimeout(listFactionsTimerRef.current);
+      } else {
+        listSubscription.current = subscription;
       }
-      if (listFactionsTimerRef.current !== null) return;
-      const delay = 300 + Math.floor(Math.random() * 1700);
+      const delay = fast ? 150 : 300 + Math.floor(Math.random() * 1700);
       listFactionsTimerRef.current = window.setTimeout(() => {
         listFactionsTimerRef.current = null;
-        refreshFactionsNow();
+        if (listSubscription.current?.current !== false ||
+            (listFactionsFailedRef.current && detailsAppliedRef.current === false)) {
+          refreshFactionsNow();
+        }
       }, delay);
     },
     [clearFactionRetry, refreshFactionsNow]

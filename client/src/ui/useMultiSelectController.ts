@@ -1,6 +1,6 @@
 import { developmentSynced } from '../renderer/mapDevelopment';
 import { BatchWarActor, batchWarTargetIds, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { syncSeaSupplySupport } from './hooks/gameWorkers/encirclementSync';
 import { guardGlContextAction } from './hooks/glContextGuard';
 import {
@@ -307,7 +307,20 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   );
   const multiSelectCellsRef = useRef<Map<number, MultiSelectCell>>(multiSelectCells);
   multiSelectCellsRef.current = multiSelectCells;
-  const [multiSelectPlan, setMultiSelectPlan] = useState<MultiSelectPlan | null>(null);
+  const [pricedPlan, setMultiSelectPlan] = useState<MultiSelectPlan | null>(null);
+  // AP は候補や料金に影響しない。応答待ちに残高が変わっても最新値で判定する。
+  const availableAp = user?.ap ?? 0;
+  const multiSelectPlan = useMemo(() => {
+    if (!pricedPlan || actionMode === 1) return pricedPlan;
+    const insufficientAp = pricedPlan.totalCostAp > availableAp;
+    const sub = pricedPlan.withoutWar;
+    const withoutWar = sub && sub.insufficientAp !== (sub.totalCostAp > availableAp)
+      ? { ...sub, insufficientAp: sub.totalCostAp > availableAp }
+      : sub;
+    return insufficientAp === pricedPlan.insufficientAp && withoutWar === sub
+      ? pricedPlan
+      : { ...pricedPlan, insufficientAp, withoutWar };
+  }, [pricedPlan, actionMode, availableAp]);
   const multiSelectPlanRef = useRef<MultiSelectPlan | null>(null);
   multiSelectPlanRef.current = multiSelectPlan;
   const [multiSelectPlanPending, setMultiSelectPlanPending] = useState<boolean>(false);
@@ -898,7 +911,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     actionMode,
     selectedColorId,
     multiSelectTargetLayers,
-    user?.ap,
+    user?.id,
     user?.faction_id,
     user?.permissions.can_declare_war,
     user?.permissions.can_recolor,
@@ -1437,12 +1450,11 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         plan.withoutWar &&
           plan.withoutWar.executable.length > 0 &&
           (plan.withoutWar.blockedCount ?? 0) === 0 &&
-          !plan.withoutWar.insufficientAp &&
           plan.withoutWar.totalCostAp <= available
       );
     if (
       (cur.actionMode === 0 || cur.actionMode === 2) &&
-      (plan.insufficientAp || plan.totalCostAp > available) &&
+      plan.totalCostAp > available &&
       !canRunWithoutWarOnly
     ) {
       addToast(

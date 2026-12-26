@@ -129,6 +129,7 @@ export interface UseGameWorkersParams {
   pinnedFactionId: number;
   modal: string | null;
   modalRef: RefBox<string | null>;
+  rankingFactionsRef?: RefBox<boolean>;
   protectorateTabOpenRef?: RefBox<boolean>;
   ceasefireModalOpenRef?: RefBox<boolean>;
   unmountedRef: RefBox<boolean>;
@@ -344,7 +345,7 @@ export interface UseGameWorkersParams {
   resetPrivateStateOnAuthLoss: () => void;
   refreshMetadata: (force?: boolean) => Promise<void>;
   scheduleJitteredMetadataRefresh: () => void;
-  scheduleListFactions: (fast?: boolean) => void;
+  scheduleListFactions: (fast?: boolean, subscription?: RefBox<boolean>) => void;
   scheduleUserRefresh: () => void;
   scheduleDiplomacyRefreshNow: () => void;
   scheduleJitteredDiplomacyRefresh: () => void;

@@ -80,6 +80,7 @@ export interface GameModalsHostProps {
   onOpenAlliance: () => void;
   onOpenPoints?: () => void;
   factionInitialTab: FactionModalTab | undefined;
+  onFactionSubscription?: (active: boolean) => void;
   protectorateTabOpenRef?: RefBox<boolean>;
   onProtectorateTabOpen?: () => void;
   wsConnected: boolean;
@@ -298,6 +299,7 @@ export function GameModalsHost({
   onOpenAlliance,
   onOpenPoints,
   factionInitialTab,
+  onFactionSubscription,
   protectorateTabOpenRef,
   onProtectorateTabOpen,
   wsConnected,
@@ -712,6 +714,7 @@ export function GameModalsHost({
       )}
       {modal === 'ranking' && (
         <LazyRankingModal
+          onFactionSubscription={onFactionSubscription}
           factions={factions}
           diplomacy={diplomacy}
           phase={season.phase}

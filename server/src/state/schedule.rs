@@ -1079,7 +1079,7 @@ impl AppState {
     /// action_mutex 保持状態でダーティチャンクと保留中の再着色ログを同一TXで保存し、失敗時・キャンセル時は復元する
     pub(crate) async fn flush_dirty_chunks_locked(&self) -> Result<usize, sqlx::Error> {
         struct DirtyRestoreGuard<'a> {
-            board: &'a RwLock<Board>,
+            board: &'a LiveBoard,
             pending_recolor_logs_store: &'a parking_lot::Mutex<Vec<crate::state::PendingRecolorLog>>,
             dirty_ids: Vec<usize>,
             painter_dirty_ids: Vec<usize>,
