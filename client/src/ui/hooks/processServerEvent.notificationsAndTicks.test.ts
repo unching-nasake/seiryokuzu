@@ -933,6 +933,12 @@ describe('processServerEvent (notifications & ticks)', () => {
     );
     expect(setFactionRefreshSeq).not.toHaveBeenCalled();
 
+    for (const field of ['dev1_core_point_income', 'occupied_base_upkeep', 'point_settlement_interval_ticks']) {
+      processServerEvent({ type: 'rules_config_updated', game_rules: { ...baseRules, [field]: 80 } }, deps);
+      expect(setFactionRefreshSeq).toHaveBeenCalledTimes(1);
+      setFactionRefreshSeq.mockClear();
+    }
+
     // 設立インターバル 5 -> 0 では独立プレビュー再取得のためインクリメントする
     processServerEvent(
       { type: 'rules_config_updated', game_rules: { ...baseRules, faction_create_cooldown_ticks: 0 } },

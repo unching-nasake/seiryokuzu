@@ -419,6 +419,9 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
           prevRules?.point_ap_distribution_cost !== e.game_rules.point_ap_distribution_cost ||
           prevRules?.point_ap_distribution_ticks !== e.game_rules.point_ap_distribution_ticks ||
           prevRules?.point_ap_grant_cooldown_ticks !== e.game_rules.point_ap_grant_cooldown_ticks ||
+          prevRules?.dev1_core_point_income !== e.game_rules.dev1_core_point_income ||
+          prevRules?.occupied_base_upkeep !== e.game_rules.occupied_base_upkeep ||
+          prevRules?.point_settlement_interval_ticks !== e.game_rules.point_settlement_interval_ticks ||
           prevRules?.protectorate_point_tribute_pct !== e.game_rules.protectorate_point_tribute_pct;
         if (factionRulesChanged) {
           deps.setFactionRefreshSeq((n) => n + 1);
