@@ -784,6 +784,8 @@ where
             });
             state.send_event_to_user(member_uid, encode_event_json(&ev.to_string()));
         }
+        // 実付与ゼロのメンバーにも履歴がある。AP同期の対象とは分ける。
+        state.send_event_to_users(&member_uids, encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON));
         let pts_ev = serde_json::json!({
             "type": "faction_points_updated",
             "faction_id": faction_id,
@@ -1012,6 +1014,7 @@ pub async fn send_faction_points(
         if let Err(e) = tx.commit().await {
             return api_internal_err("ポイント送金TXコミット失敗", e);
         }
+        state.send_event_to_users(&party_uids, encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON));
         state.invalidate_factions_cache();
         state.invalidate_diplomacy_cache();
         state.broadcast_event_frame(encode_event_json(

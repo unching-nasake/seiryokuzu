@@ -329,6 +329,8 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     let draw_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let draw_calls_1 = Arc::clone(&draw_calls);
 
+    let (full_tx, mut full_rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(uid_member_offline, "tok_mo".to_string(), full_tx);
     let mut h_ok = logout_headers("tok_la");
     h_ok.insert("x-idempotency-key", HeaderValue::from_static("dist-ok-1"));
     let (st_ok, body_ok) = response_json(
@@ -376,6 +378,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     }
     state.unregister_ws_user_sender(uid_leader_a, conn_id);
     assert!(saw_ap_sync);
+    assert!(take_history_notice(&mut full_rx));
 
     let mut saw_pts_ev = false;
     while let Ok(frame) = bcast_rx.try_recv() {
@@ -1294,11 +1297,28 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
     assert_eq!(status, StatusCode::OK, "resp={resp_body}");
 }
 
+fn take_history_notice(rx: &mut tokio::sync::mpsc::Receiver<axum::body::Bytes>) -> bool {
+    let mut count = 0;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "point_request_notice" { count += 1; }
+        }
+    }
+    assert!(count <= 1);
+    count == 1
+}
+
 #[tokio::test]
 async fn send_is_idempotent_per_operation_id() {
-    let (state, _, _, _, _) = setup_points_api_state().await;
+    let (state, _, _, recipient, guest) = setup_points_api_state().await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(recipient, "tok_lb".into(), tx);
+    let (tx, mut unrelated) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(guest, "tok_gu".into(), tx);
     let addr: SocketAddr = "127.0.0.5:12348".parse().unwrap();
 
+    sqlx::query("UPDATE factions SET points=300 WHERE id=1").execute(&state.pool).await.unwrap();
     // 送金: 同一 ID 再送は再引落ししない、別 ID は意図的な追加送金として通る
     let mut h_send1 = logout_headers("tok_la");
     h_send1.insert("x-idempotency-key", HeaderValue::from_static("op-send-1"));
@@ -1309,14 +1329,14 @@ async fn send_is_idempotent_per_operation_id() {
             h_send1.clone(),
             Json(PointTransferPayload {
                 target_faction_id: 2,
-                amount: 30,
+                amount: 100,
             }),
         )
         .await,
     )
     .await;
     assert_eq!(ss1, StatusCode::OK);
-    assert_eq!(sb1["remaining_points"], 470);
+    assert_eq!(sb1["remaining_points"], 200);
     let b_pts_after_first: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
         .fetch_one(&state.pool)
         .await
@@ -1327,17 +1347,21 @@ async fn send_is_idempotent_per_operation_id() {
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(b_pts_after_first, 40);
+    assert_eq!(b_pts_after_first, 110);
     assert!(notif_count_after_first > 0);
+    assert!(take_history_notice(&mut rx));
+    assert!(!take_history_notice(&mut unrelated));
 
+    let mut check = h_send1.clone();
+    check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
     let (ss2, sb2) = response_json(
         send_faction_points(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
-            h_send1.clone(),
+            check,
             Json(PointTransferPayload {
                 target_faction_id: 2,
-                amount: 30,
+                amount: 100,
             }),
         )
         .await,
@@ -1356,7 +1380,10 @@ async fn send_is_idempotent_per_operation_id() {
     .await
     .unwrap();
     assert_eq!(b_pts_after_replay, b_pts_after_first);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT points FROM factions WHERE id=1").fetch_one(&state.pool).await.unwrap(), 200);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM point_mutation_ops WHERE op_id='op-send-1'").fetch_one(&state.pool).await.unwrap(), 1);
     assert_eq!(notif_count_after_replay, notif_count_after_first);
+    assert!(!take_history_notice(&mut rx));
 
     let (ss_conflict, _) = response_json(
         send_faction_points(
@@ -1382,14 +1409,14 @@ async fn send_is_idempotent_per_operation_id() {
             h_send2,
             Json(PointTransferPayload {
                 target_faction_id: 2,
-                amount: 30,
+                amount: 100,
             }),
         )
         .await,
     )
     .await;
     assert_eq!(ss3, StatusCode::OK);
-    assert_eq!(sb3["remaining_points"], 440);
+    assert_eq!(sb3["remaining_points"], 100);
 }
 
 #[tokio::test]
