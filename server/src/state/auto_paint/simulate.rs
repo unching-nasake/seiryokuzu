@@ -1317,12 +1317,18 @@ pub(super) mod connectivity_scheduling_tests {
 
     #[test]
     fn auto_paint_default_splits_remaining_ap_at_first_contact() {
-        // 海に囲まれた一本道。開始位置(10,10)から7歩目で初めて(18,11)に斜めに接する。
+        for (enemy, claims, layers) in [(565, 7, 3), (568, 9, 1), (561, 5, 5)] {
+            check_contact(enemy, claims, layers);
+        }
+    }
+
+    // 一本道で4歩目・7歩目・開始時から斜めに接する。
+    fn check_contact(enemy: usize, claims: usize, layers: i32) {
         let mut terrain = vec![0; 50 * 50];
         terrain[510..=524].fill(1);
-        terrain[568] = 1;
+        terrain[enemy] = 1;
         let mut board = Board::from_terrain(50, 50, &terrain);
-        for (idx, fid) in [(510, 1), (568, 2)] {
+        for (idx, fid) in [(510, 1), (enemy, 2)] {
             board.cells[idx].faction_id = fid;
             board.cells[idx].layers = 1;
             board.cells[idx].set_core(true);
@@ -1339,8 +1345,8 @@ pub(super) mod connectivity_scheduling_tests {
             &cfg, &mut world, &mut SimCaches::default(), &user, 2, AutoPaintStrategy::Default,
             None, candidates.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
         );
-        assert_eq!(turn.acquired_cells[&1].len(), 9);
-        assert_eq!(turn.reinforced, 1);
+        assert_eq!(turn.acquired_cells[&1].len(), claims);
+        assert_eq!(turn.reinforced as i32, layers);
         assert_eq!(turn.remaining_ap, 0);
     }
 
