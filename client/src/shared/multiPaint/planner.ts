@@ -741,7 +741,11 @@ export function planMultiSelectExecution(
   const jointOwners = new Set(Object.keys(params.seaSupplySupport ?? {}).map(k => Number(k.split(':')[0])));
   // 取得側の成分は拡大するだけなので、証拠となる敵境界が残る間は再探索不要。
   const jointByCell = new Map<number, { enemy: number; contacts: Set<number> }>();
+  const firstCoreOwners = new Set<number>();
+  const hasCurrentCore = (fid: number) => firstCoreOwners.has(fid) ||
+    hasAnyFactionCore(rawCells, boardWidth, boardHeight, fid, encScanCache);
   const virtualBoard = {
+    hasVirtualCore: (fid: number) => firstCoreOwners.has(fid),
     ownerAt, isCoreCell,
     onJointSupply(cells: number[], enemy: number, contacts: Set<number>) {
       const proof = { enemy, contacts };
@@ -828,7 +832,7 @@ export function planMultiSelectExecution(
             virtualUnsuppliedByAlly.set(adjFid, allyUnsupplied);
           }
           if (
-            (virtualAcquired.size || jointByCell.has(key)) && jointOwners.has(adjFid)
+            (virtualAcquired.size || jointByCell.has(key)) && (jointOwners.has(adjFid) || firstCoreOwners.has(adjFid))
               ? recheckJointSupply(key, adjFid)
               : virtualAllies.get(key) === adjFid ||
             virtualSuppliedByAlly.get(adjFid)?.has(key) ||
@@ -985,6 +989,21 @@ export function planMultiSelectExecution(
 
   const promoteVirtualCore = (x: number, y: number, key: number, owner: number): boolean => {
     if (!virtualCore.has(key)) {
+      if (!hasCurrentCore(owner)) {
+        // 中核0例外で得た補給判定と最寄り港は初中核の成立時に限り破棄する。
+        firstCoreOwners.add(owner);
+        domestic.delete(owner);
+        if (owner === params.myFactionId) {
+          virtualSupplied.clear();
+          virtualUnsupplied.clear();
+        } else {
+          virtualSuppliedByAlly.delete(owner);
+          virtualUnsuppliedByAlly.delete(owner);
+        }
+        syncedOverseasVerByCand.fill(-1);
+        effOverseasByCand.fill(null);
+        scannedVirtualSeaLensByCand.fill(undefined);
+      }
       virtualCore.add(key);
       virtualCoreCoords.push({ x, y, owner });
       if (owner === params.myFactionId) {
@@ -1273,7 +1292,7 @@ export function planMultiSelectExecution(
         return { dist: 0, ports: [], owner: params.myFactionId };
       }
       if (
-        !hasAnyFactionCore(rawCells, boardWidth, boardHeight, params.myFactionId, encScanCache) &&
+        !hasCurrentCore(params.myFactionId) &&
         findNearestOverseasCoastalCells(
           rawCells,
           boardWidth,
@@ -1305,13 +1324,14 @@ export function planMultiSelectExecution(
         encScanCache,
         undefined,
         boardHeight,
-        params.support?.allies[c.targetFactionId]
+        params.support?.allies[c.targetFactionId],
+        firstCoreOwners
       );
       if (base) {
         const suppliedPorts = base.ports.filter((p) => {
           const pk = cellKey(p.x, p.y, boardWidth);
           const owner = ownerAt(pk);
-          if (!hasAnyFactionCore(rawCells, boardWidth, boardHeight, owner, encScanCache)) {
+          if (!hasCurrentCore(owner)) {
             return true;
           }
           if (owner === params.myFactionId) {
@@ -1846,7 +1866,7 @@ export function planMultiSelectExecution(
 
     if (chosenCandIdx >= 0) {
       chosen = candidates[chosenCandIdx];
-      if (virtualAcquired.size && jointOwners.size &&
+      if (virtualAcquired.size && (jointOwners.size || firstCoreOwners.size) &&
           !(chosen.kind === 'reinforce' ? isOwnCellSuppliedAt(chosen.key)
             : adjacentOwner(chosen.x, chosen.y, chosen.targetFactionId))) {
         // ヒープ登録時から補給が変化。後の開港や海越え探索には残す。

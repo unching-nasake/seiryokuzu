@@ -1282,6 +1282,12 @@ async fn settlement_persists_across_restart_manual_tick_and_resets_on_rollover()
 
 #[tokio::test]
 async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_encirclement_and_auto_paint() {
+    for start in [None, Some(i64::MIN + 5), Some(i64::MAX - 1), Some(100)] {
+        check_loot_balance(start).await;
+    }
+}
+
+async fn check_loot_balance(start: Option<i64>) {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
     let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
@@ -1325,6 +1331,9 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
     board.cells[v4].color_id = 4;
     board.cells[v4].layers = 1;
     board.cells[v4].set_core(true);
+    if start.is_some() {
+        for idx in [c1, w_core, v3, v4] { board.cell_development[idx] = 1; }
+    }
 
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
@@ -1332,7 +1341,9 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
         let mut r = state.game_rules.write();
         r.encirclement_capture_ticks = 1;
         r.supply_cut_abandon_ticks = 0;
-        r.point_settlement_interval_ticks = 10;
+        r.point_settlement_interval_ticks = if start.is_some() { 1 } else { 10 };
+        // 中核2マスの収入20、占領地8マスの維持費40。
+        r.occupied_base_upkeep = 5;
     }
     {
         let mut ap = state.ap_config.write();
@@ -1340,10 +1351,10 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
         ap.refill_max = 0;
     }
     for (fid, name, terr, core, pts) in [
-        (1i64, "Att", 9i64, 2i64, 0i64),
-        (2, "VicEncPos", 1, 1, 101),
-        (3, "VicAutoNeg", 1, 1, -100),
-        (4, "VicAutoZero", 1, 1, 0),
+        (1i64, "Att", 9i64, 2i64, start.unwrap_or(0)),
+        (2, "VicEncPos", 1, 1, if start.is_some() { 0 } else { 101 }),
+        (3, "VicAutoNeg", 1, 1, if start.is_some() { 30 } else { -100 }),
+        (4, "VicAutoZero", 1, 1, if start.is_some() { 50 } else { 0 }),
     ] {
         sqlx::query(
             "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, points, allow_auto_paint, ever_had_territory, created_at)
@@ -1389,12 +1400,37 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
         .await
         .unwrap();
 
+    let mut rx = state.broadcast_tx.subscribe();
+    if start == Some(i64::MIN + 5) {
+        sqlx::query("CREATE TRIGGER fail_balance BEFORE UPDATE OF points ON factions
+                     BEGIN SELECT RAISE(ABORT,'rollback'); END").execute(&state.pool).await.unwrap();
+        assert!(state.execute_hourly_tick(true).await.is_err());
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT points FROM factions WHERE id=1")
+            .fetch_one(&state.pool).await.unwrap(), start.unwrap());
+        sqlx::query("DROP TRIGGER fail_balance").execute(&state.pool).await.unwrap();
+    }
     state.execute_hourly_tick(true).await.unwrap();
 
     let att_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
         .fetch_one(&state.pool)
         .await
         .unwrap();
+    if let Some(before) = start {
+        let settled = before.saturating_sub(20);
+        assert_eq!(att_pts, settled.saturating_add(50));
+        let mut saw = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                if event["type"] == "hourly_tick" {
+                    assert_eq!(event["settlement_deltas"]["1"], settled - before);
+                    saw = true;
+                }
+            }
+        }
+        assert!(saw);
+        return;
+    }
     assert_eq!(att_pts, 50, "包囲滅亡101->+50、自動塗り滅亡-100->0、0->0 となり合計+50になるべき");
     let loot_logs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM player_logs WHERE season_id = 1 AND summary LIKE '%滅亡報酬：%'",

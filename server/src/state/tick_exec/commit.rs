@@ -387,19 +387,12 @@ impl AppState {
         }
         for batch in point_updates.chunks(250) {
             let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "WITH p(fid,delta) AS (",
+                "WITH p(fid,balance) AS (",
             );
-            q.push_values(batch, |mut row, &(fid, delta)| {
-                row.push_bind(fid).push_bind(delta);
+            q.push_values(batch, |mut row, &(fid, balance)| {
+                row.push_bind(fid).push_bind(balance);
             });
-            q.push(
-                ") UPDATE factions SET points = CASE \
-                  WHEN p.delta > 0 THEN CASE WHEN points >= 9223372036854775807 - p.delta THEN 9223372036854775807 ELSE points + p.delta END \
-                  WHEN p.delta = -9223372036854775808 THEN CASE WHEN points <= 0 THEN -9223372036854775808 ELSE points + p.delta END \
-                  WHEN p.delta < 0 THEN CASE WHEN points <= -9223372036854775808 - p.delta THEN -9223372036854775808 ELSE points + p.delta END \
-                  ELSE points END \
-                 FROM p WHERE factions.id = p.fid",
-            );
+            q.push(") UPDATE factions SET points = p.balance FROM p WHERE factions.id = p.fid");
             q.build().execute(&mut *tx).await
                 .map_err(|e| format!("勢力ポイント更新失敗: {e}"))?;
         }

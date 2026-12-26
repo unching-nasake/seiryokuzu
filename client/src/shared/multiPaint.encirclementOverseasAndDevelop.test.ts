@@ -1923,6 +1923,27 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     );
     expect(neutralPlan.executable).toHaveLength(0);
     expect(neutralPlan.skipped).toHaveLength(1);
+
+    // 内陸で最初の中核を得ると、離れた既存沿岸Pからは出撃できなくなる。
+    for (let y = 8; y <= 10; y++) {
+      for (let x = 6; x <= 9; x++) setLand(x, y);
+    }
+    setLand(7, 9, 1, 1);
+    for (const rate of [0, 1]) {
+      for (const [quota, port] of [[0, false], [1, false], [1, true]] as const) {
+        setLand(6, 9, port ? 1 : 0, port ? 1 : 0);
+        const plan = planMultiSelectExecution(
+          buf, size, [{ x: 8, y: 9 }, { x: 12, y: 3 }],
+          baseParams({
+            warFactionIds: new Set([2]), initialCoreRemaining: quota,
+            costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: rate },
+            availableAp: 1000,
+          }),
+          (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
+        );
+        expect(plan.executable.map(c => c.x)).toEqual(quota && !port ? [8] : [8, 12]);
+      }
+    }
   });
 });
 

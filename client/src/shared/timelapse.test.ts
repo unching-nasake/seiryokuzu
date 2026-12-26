@@ -2285,6 +2285,16 @@ describe('timelapse shared helpers', () => {
     expect(formatTimelapseEventSummary(events[1], factionMap, map.get(2) ?? 20).text).toBe('旧帝国 が 青国 へ宣戦布告');
     expect(formatTimelapseEventSummary(events[2], factionMap, map.get(3) ?? 20).text).toContain('新帝国 vs 青国');
 
+    for (const [reason, label] of [
+      ['extinct', '滅亡'], ['annexed', '併合'], ['dissolved', '自主解散'],
+      ['admin_deleted', '管理者による削除'], ['leader_deleted', '勢力主の削除'], ['unknown', '保護解除'],
+    ]) {
+      const summary = formatTimelapseEventSummary({
+        ...events[2], kind: 'protectorate_ended', payload: { reason },
+      }, factionMap, 20);
+      expect(summary.text).toContain(label);
+    }
+
     // 旧録画 (last_event_id なし) ではマップが空になり既存フォールバックを維持
     const legacyMap = buildTimelapseEventFrameIdMap(events, [{ id: 10 }, { id: 20 }]);
     expect(legacyMap.size).toBe(0);

@@ -72,6 +72,38 @@ fn matches_secession_confirmation(
     })
 }
 
+// 新勢力には既存の同盟・不可侵・停戦がない。元勢力とその同盟、宗主国が
+// 即時参戦し、宗主国の同盟員だけが任意参戦になる。重複時は即時を優先。
+type DefenseRoster = Vec<(i64, String, bool)>;
+
+async fn defense_roster(
+    db: &mut sqlx::SqliteConnection, season: i64, origin: i64,
+) -> Result<DefenseRoster, sqlx::Error> {
+    sqlx::query_as(
+        "WITH suzerain AS (
+            SELECT f.id FROM protectorates p JOIN factions f
+              ON f.season_id=p.season_id AND f.id=p.suzerain_faction_id AND f.is_extinct=0
+            WHERE p.season_id=?1 AND p.protectorate_faction_id=?2
+         ), immediate AS (
+            SELECT ?2 AS id UNION SELECT id FROM suzerain UNION
+            SELECT faction_id FROM alliance_members WHERE season_id=?1 AND alliance_id=(
+                SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)
+         )
+         SELECT id, name, id IN immediate FROM factions
+         WHERE season_id=?1 AND is_extinct=0 AND (id IN immediate OR id IN (
+            SELECT faction_id FROM alliance_members WHERE season_id=?1 AND alliance_id=(
+                SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id IN suzerain)
+         )) ORDER BY id"
+    ).bind(season).bind(origin).fetch_all(db).await
+}
+
+fn confirmation_session(session: &str, roster: &DefenseRoster) -> String {
+    if roster.len() == 1 {
+        return session.to_owned();
+    }
+    hash_session_token(&format!("secede:defense:{session}:{roster:?}"))
+}
+
 fn unmet_requirement(
     rules: &crate::board::GameRulesConfig,
     largest_cluster: u32,
@@ -167,6 +199,10 @@ pub async fn preview_secession(
             Err(r) => return r,
         };
 
+    let roster = match defense_roster(&mut tx, season_id, faction_id).await {
+        Ok(r) => r,
+        Err(e) => return api_internal_err("独立時の交戦先取得失敗", e),
+    };
     if let Err(e) = tx.commit().await {
         return api_internal_err("分離独立見積もりの読み取り終了失敗", e);
     }
@@ -258,7 +294,7 @@ pub async fn preview_secession(
         return api_err(StatusCode::CONFLICT, "盤面が更新されました。再取得してください");
     }
     let confirmation_token = secession_confirmation_token(
-        &session_token,
+        &confirmation_session(&session_token, &roster),
         season_id,
         uid,
         faction_id,
@@ -269,6 +305,9 @@ pub async fn preview_secession(
     );
     Json(serde_json::json!({
         "confirmation_token": confirmation_token,
+        "defenders": roster.iter().map(|(id, name, immediate)| serde_json::json!({
+            "id": id, "name": name, "immediate": immediate
+        })).collect::<Vec<_>>(),
         "largest_cluster": preview.largest_cluster,
         "membership_ticks": membership_ticks,
         "ap": ap,
@@ -484,7 +523,18 @@ pub async fn secede_from_faction(
     let membership_ticks = auth_row.get("membership_ticks");
     let ap = auth_row.get("ap");
     let confirm_token_for_plan = payload.confirmation_token.clone();
-    let session_token_for_plan = session_token.clone();
+    let roster = {
+        let mut conn = match state.pool.acquire().await {
+            Ok(c) => c,
+            Err(e) => return api_internal_err("独立時の交戦先接続失敗", e),
+        };
+        match defense_roster(&mut conn, season_id, faction_id).await {
+            Ok(r) => r,
+            Err(e) => return api_internal_err("独立時の交戦先取得失敗", e),
+        }
+    };
+    let confirmed_session = confirmation_session(&session_token, &roster);
+    let session_token_for_plan = confirmed_session.clone();
     let plan_task = tokio::task::spawn_blocking(move || {
         let board = board_lock.read();
         let analysis = board.analyze_secession(orig_fid_u16, uid_u32);
@@ -616,7 +666,7 @@ pub async fn secede_from_faction(
         || current_max_pct != planned_max_pct
         || !matches_secession_confirmation(
             payload.confirmation_token.as_deref(),
-            &session_token,
+            &confirmed_session,
             current_season_id,
             uid,
             faction_id,
@@ -838,6 +888,16 @@ pub async fn secede_from_faction(
     let (war, broken) = match crate::db::wars::declare_with_protection_changes(&mut tx,season_id,new_fid,faction_id,&now,ev_tick).await {
         Ok(w)=>w,Err(e)=>return api_internal_err("分離独立自動開戦登録失敗",e),
     };
+    // 宣戦処理が実際に登録した防衛側の名簿をコミット前に照合する。
+    let actual: DefenseRoster = match sqlx::query_as(
+        "SELECT fid, name, joined FROM war_members WHERE war_id=? AND attacking=0 ORDER BY fid"
+    ).bind(war).fetch_all(&mut *tx).await {
+        Ok(r) => r,
+        Err(e) => return api_internal_err("独立時の交戦先照合失敗", e),
+    };
+    if actual != roster {
+        return api_err(StatusCode::CONFLICT, "独立時の交戦先が変わりました。再確認してください");
+    }
     let recipients = match crate::db::wars::declaration_recipients(
         &mut tx, war, uid, new_fid, faction_id,
     ).await {

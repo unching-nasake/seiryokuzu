@@ -256,6 +256,9 @@ describe('HelpModal GitHubリンク', () => {
       show({ ...rules, faction_protection_ticks: 0, ceasefire_duration_ticks: 0 });
       expect(text()).toContain('新規設立時の保護はありません');
       expect(text()).toContain('新規の停戦には不可侵期間が付きません');
+      expect(text()).toContain('設定が0になっても元の期限まで続きます');
+      show({ ...rules, ceasefire_expiry_cooldown_ticks: 7, faction_protection_ticks: 0, ceasefire_duration_ticks: 0 });
+      expect(text()).toContain('失効から7Tick後に再提案できます');
       expect(text()).toContain('残り5Tick');
       expect(text()).toContain('保護が残っていれば即座に解除');
       select('controls');

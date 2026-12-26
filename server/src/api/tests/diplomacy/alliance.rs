@@ -1034,6 +1034,23 @@ async fn alliance_invite_rechecks_protectorate_before_creating_notice() {
 }
 
 #[tokio::test]
+async fn campaign_ceasefire_expiry_keeps_deadline_set_at_expiration() {
+    let (state, addr, _) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(), 1, 1, 2, "2026").await.unwrap();
+    let propose = || change_campaign(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+        Path(war), Json(WarAction::Propose));
+    assert_eq!(propose().await.status(), StatusCode::OK);
+    state.game_rules.write().ceasefire_expiry_cooldown_ticks = 2;
+    advance_ceasefires(&state, 20).await;
+    for limit in [1, 0, 5] {
+        state.game_rules.write().ceasefire_expiry_cooldown_ticks = limit;
+        assert_eq!(propose().await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    advance_ceasefires(&state, 2).await;
+    assert_eq!(propose().await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn campaign_ceasefire_independent_offers_and_schedules() {
     use WarAction::*;
     let (state,addr,_) = alliance_fixture().await;

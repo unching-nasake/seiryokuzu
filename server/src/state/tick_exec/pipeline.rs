@@ -468,7 +468,6 @@ impl AppState {
                 .or_insert((batch.capturing_faction_id, count));
         }
 
-        let mut point_deltas: HashMap<i64, i64> = HashMap::new();
         let mut extinction_loot_logs: Vec<(u16, u16, i64)> = Vec::new();
         // Step 1 包囲滅亡報酬（生存攻撃勢力へ決算・AP補充前に反映）
         let mut pre_extinct_sorted: Vec<u16> = pre_extinct_factions.iter().copied().collect();
@@ -491,15 +490,14 @@ impl AppState {
             if loot > 0 {
                 let att_i64 = i64::from(att_u16);
                 let bal = projected_points.entry(att_i64).or_insert(0);
-                *bal = bal.saturating_add(loot);
-                let d = point_deltas.entry(att_i64).or_insert(0);
-                *d = d.saturating_add(loot);
-                extinction_loot_logs.push((victim_u16, att_u16, loot));
+                let before = *bal;
+                *bal = before.saturating_add(loot);
+                extinction_loot_logs.push((victim_u16, att_u16, *bal - before));
             }
         }
         // 残高差には滅亡報酬等も含まれるため、決算分だけを確定後の通知に渡す。
         let mut settlement_deltas = HashMap::new();
-        // Step 2 決算反映（生存勢力の純増減を投影残高と差分へ加算）
+        // Step 2 決算反映（生存勢力の純増減を投影残高へ加算）
         if will_settle {
             for (&fid_u16, snap) in &economy_by_faction {
                 if pre_extinct_factions.contains(&fid_u16) {
@@ -512,8 +510,6 @@ impl AppState {
                     let fid_i64 = i64::from(fid_u16);
                     let bal = projected_points.entry(fid_i64).or_insert(0);
                     *bal = bal.saturating_add(delta);
-                    let d = point_deltas.entry(fid_i64).or_insert(0);
-                    *d = d.saturating_add(delta);
                 }
             }
         }
@@ -593,7 +589,7 @@ impl AppState {
         let mut auto_extinct_attackers: HashMap<i64, (u16, &'static str)> = HashMap::new();
         for &(def_fid, att_fid, reason) in &auto_sim.extinct_factions {
             auto_extinct_attackers.insert(def_fid as i64, (att_fid, reason));
-            // Step 5 自動塗り滅亡報酬を投影残高と差分へ加算
+            // Step 5 自動塗り滅亡報酬を投影残高へ加算
             if att_fid > 0 && !pre_extinct_factions.contains(&def_fid) {
                 let victim_pts = projected_points
                     .get(&i64::from(def_fid))
@@ -603,10 +599,9 @@ impl AppState {
                 if loot > 0 {
                     let att_i64 = i64::from(att_fid);
                     let bal = projected_points.entry(att_i64).or_insert(0);
-                    *bal = bal.saturating_add(loot);
-                    let d = point_deltas.entry(att_i64).or_insert(0);
-                    *d = d.saturating_add(loot);
-                    extinction_loot_logs.push((def_fid, att_fid, loot));
+                    let before = *bal;
+                    *bal = before.saturating_add(loot);
+                    extinction_loot_logs.push((def_fid, att_fid, *bal - before));
                 }
             }
         }
@@ -618,9 +613,12 @@ impl AppState {
         let mut faction_names: HashMap<u16, String> = HashMap::with_capacity(faction_rows.len());
         let mut faction_updates: Vec<(i64, i64, i64, i64, i64)> =
             Vec::with_capacity(faction_rows.len());
+        let mut point_updates = Vec::new();
         for row in faction_rows {
             let fid: i64 = row.get("id");
             let fname: String = row.get("name");
+            let balance = projected_points[&fid];
+            if balance != row.get::<i64, _>("points") { point_updates.push((fid, balance)); }
             if let Ok(fid_u16) = u16::try_from(fid) {
                 faction_names.insert(fid_u16, fname.clone());
             }
@@ -802,11 +800,8 @@ impl AppState {
             Vec::new()
         };
 
-        // 生存勢力の符号付きポイント差分リストを構築（滅亡報酬・10Tick決算・保護国移転を合算）
-        let mut point_updates: Vec<(i64, i64)> = point_deltas
-            .into_iter()
-            .filter(|&(fid_i64, delta)| delta != 0 && !extinct_fid_set.contains(&fid_i64))
-            .collect();
+        // 決算と各報酬で個別に飽和した最終残高を保存する。差分の合算では上下限で順序が失われる。
+        point_updates.retain(|(fid, _)| !extinct_fid_set.contains(fid));
         point_updates.sort_unstable_by_key(|&(fid, _)| fid);
         let has_point_updates = !point_updates.is_empty();
 

@@ -106,7 +106,8 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
             </li>
             <li>
               <strong>失効・再提案</strong>: 提案から {proposal} Tick 以内に未承認なら自動失効します。
-              {retry ? `失効から${retry} Tick後に再提案できます。` : '失効後はすぐに再提案できます。'}
+              {retry ? `現在の設定では失効から${retry} Tick後に再提案できます。` : '現在の設定では失効後はすぐに再提案できます。'}
+              個別・一括とも失効時の設定が適用されます。すでに始まった制限は、設定が0になっても元の期限まで続きます。
               {ceasefire > 0
                 ? ` 停戦発効後は ${ceasefire} Tick の間、相互に攻撃・再宣戦できません。`
                 : ' 新規の停戦には不可侵期間が付きません。'}

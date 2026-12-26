@@ -87,7 +87,15 @@ pub(super) fn run_all_mode_for_user(
     let mut seed_tried = false;
     // 基本枠で拡張後、周囲が空き地だけなら防衛を残りの拡張後まで保留する。
     let mut defense_pending = balanced_default;
-    // 追加拡張中に初接触した場合だけ、防衛の余りを使う3回目の拡張が必要になる。
+    // 初手の前に境界を共有キャッシュへ登録し、前半・後半を通じて初接触だけを監視する。
+    let mut watching_contact = false;
+    if balanced_default && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+        let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
+        if caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()).is_none() {
+            return;
+        }
+        watching_contact = !caches.borders.has_contact(user.fid);
+    }
     let total_passes = if balanced_default { 3 } else { 1 };
     for pass in 0..total_passes {
         let (phase_budget_limit, allow_first_over_cap) = if balanced_default && pass == 0 {
@@ -96,8 +104,6 @@ pub(super) fn run_all_mode_for_user(
             (turn.budget, false)
         };
         let mut phase_budget_rem = phase_budget_limit;
-        let mut watching_contact = pass == 1 && defense_pending
-            && turn.budget >= cfg.cost_cfg.reinforce_cost as i64;
         let mut expanded_in_phase = 0usize;
         let mut adj_attempts = AdjacentAttempts::default();
         // 予算不足でスキップした候補は後続フェーズ・同一勢力の後続メンバーのためループ終了後に戻す

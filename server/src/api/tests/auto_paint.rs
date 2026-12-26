@@ -1279,8 +1279,12 @@ async fn update_auto_paint_partial_merge_and_same_field_version_conflict() {
     assert_eq!(latest["auto_paint_pct"], 50);
 
     // 再起動後にも項目別の版が残ることを確認し、認証レート制限は前半から分離する。
-    let state = Arc::new(AppState::new(test_config(), state.pool.clone(),
-        Board::from_terrain(50, 50, &vec![1u8; 2500]), MapGenParams::default_with_seed(1), 1));
+    // 一連の確認・競合・再保存を時間経過による認証枠の回復に依存させない。
+    let mut fixture = AppState::new(test_config(), state.pool.clone(),
+        Board::from_terrain(50, 50, &vec![1u8; 2500]), MapGenParams::default_with_seed(1), 1);
+    fixture.ip_limiter = crate::auth::RateLimiter::with_burst(32.0, 10.0);
+    fixture.account_limiter = crate::auth::RateLimiter::with_burst(32.0, 10.0);
+    let state = Arc::new(fixture);
     *state.phase_override.write() = Some(SeasonPhase::Active);
     let save = |patch| update_auto_paint(ConnectInfo(addr), State(state.clone()),
         auth_headers("tok_ap_ver"), Json(patch));
@@ -1304,6 +1308,35 @@ async fn update_auto_paint_partial_merge_and_same_field_version_conflict() {
     assert_eq!(save(mixed(None)).await.status(), StatusCode::OK);
     assert_eq!(save(update(v + 1, 3)).await.status(), StatusCode::CONFLICT);
     assert_eq!(save(update(v + 2, 3)).await.status(), StatusCode::OK);
+
+    // 編集開始後に切断し、Botが平時の方針に戻してから再接続する。
+    let enabled = body_2000_check(save(AutoPaintConfigPayload {
+        base_version: Some(v + 3), enabled: Some(true), reserve_ap: Some(1), ..old()
+    }).await).await;
+    let draft = enabled["auto_paint_version"].as_u64().unwrap();
+    for (online, expected) in [(true, 0), (false, 1), (false, 0)] {
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let mut connected = std::collections::HashSet::new();
+        if online { connected.insert(uid); }
+        let changed = crate::debug_bot::strategy::apply_auto_paint_strategy_updates(
+            &mut tx, 1, &Default::default(), &Default::default(), &Default::default(),
+            &Default::default(), &Default::default(), None, &Default::default(), &connected, 100,
+        ).await.unwrap();
+        assert_eq!(changed, expected);
+        tx.commit().await.unwrap();
+    }
+    let reserve = |version| AutoPaintConfigPayload {
+        base_version: Some(version), reserve_ap: Some(10), ..old()
+    };
+    assert_eq!(save(reserve(draft)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(save(update(draft, 4)).await.status(), StatusCode::CONFLICT);
+    let unrelated = save(AutoPaintConfigPayload {
+        base_version: Some(draft), target_layers: Some(3), ..old()
+    }).await;
+    assert_eq!(unrelated.status(), StatusCode::OK);
+    let latest = body_2000_check(unrelated).await["auto_paint_version"].as_u64().unwrap();
+    assert_eq!(latest, draft + 2);
+    assert_eq!(save(reserve(latest)).await.status(), StatusCode::OK);
 
 }
 

@@ -887,6 +887,10 @@ async fn first_strike_extinction_filters_suzerain_notifications_by_surviving_war
         .await
         .unwrap();
         assert_eq!(wars, i64::from(!waiting));
+        let cause: String = sqlx::query_scalar("SELECT payload_json->>'$.reason' FROM timelapse_events
+            WHERE kind='protectorate_ended'").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(cause, "extinct");
+
         let users: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM user_notifications WHERE title IN ('参戦要請','保護国の防衛','防衛参戦要請') ORDER BY user_id")
             .fetch_all(&state.pool).await.unwrap();
         assert_eq!(users, if waiting { vec![] } else { vec![4, 5] });

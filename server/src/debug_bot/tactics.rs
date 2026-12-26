@@ -520,6 +520,7 @@ pub(crate) fn collect_tactical_candidates_with_economy(
 #[derive(Default, Debug)]
 pub(crate) struct TacticalPlan {
     pub report: TacticalStepReport,
+    pub supply: crate::board::SupplyTickSyncPlan,
     pub cell_diffs: Vec<(u16, u16, Cell)>,
     pub painter_diffs: Vec<(u16, u16, u32)>,
     pub dev_diffs: Vec<(u16, u16, u8)>,
@@ -936,6 +937,9 @@ pub(crate) async fn run_tactical_step(
         }
     }
 
+    plan.supply = persist_tactical_supply(state, tx, season_id, &plan.cell_diffs,
+        rules_cfg.supply_cut_abandon_ticks > 0).await?;
+
     // 変更チャンクと塗りプレイヤーチャンクを同一 TX で保存
     if !chunk_payloads.is_empty() {
         crate::db::save_chunks_in_tx(tx, season_id, &chunk_payloads).await?;
@@ -947,6 +951,40 @@ pub(crate) async fn run_tactical_step(
         crate::db::save_development_chunks_in_tx(tx, season_id, &dev_payloads).await?;
     }
 
+    Ok(plan)
+}
+
+// 戦術塗りの一括差分を通常塗りと同じ補給判定に渡す。重ね塗りだけなら外交の再読込は不要。
+pub(super) async fn persist_tactical_supply(
+    state: &AppState,
+    tx: &mut Transaction<'_, Sqlite>,
+    season: i64,
+    diffs: &[(u16, u16, Cell)],
+    track_cut: bool,
+) -> Result<crate::board::SupplyTickSyncPlan, sqlx::Error> {
+    let owners = {
+        let board = state.board.read();
+        if board.cell_encirclement.is_empty() || !diffs.iter().any(|&(x, y, next)| {
+            let old = board.cells[board.idx(x as usize, y as usize)];
+            old.faction_id != next.faction_id || old.is_core() != next.is_core()
+        }) {
+            return Ok(Default::default());
+        }
+        board.cell_encirclement.by_owner().keys().copied().collect::<Vec<_>>()
+    };
+    let enemies = crate::db::wars::load_active_enemies_by_owners(&mut **tx, season, &owners).await?;
+    let mut wars = HashSet::new();
+    for (owner, opponents) in enemies {
+        wars.extend(opponents.into_iter().map(|enemy| crate::board::war_pair_u16(owner, enemy)));
+    }
+    let support = if wars.is_empty() { None } else {
+        Some(crate::db::support::load_scoped_in_tx(tx, season, &HashSet::new(), Some(&owners)).await?)
+    };
+    let plan = crate::board::plan_supply_tick_sync_after_cell_changes(
+        &state.board.read(), diffs, &wars, support.as_ref(), track_cut,
+    );
+    crate::db::delete_encirclement_cells_in_tx(tx, season, &plan.removed).await?;
+    crate::db::upsert_encirclement_cells_in_tx(tx, season, &plan.upserts).await?;
     Ok(plan)
 }
 

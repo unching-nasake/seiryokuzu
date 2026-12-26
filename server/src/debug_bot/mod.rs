@@ -401,6 +401,8 @@ async fn run_step_checked_inner(
                 dirty_cids.sort_unstable();
                 dirty_cids.dedup();
                 board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
+                board.apply_supply_tick_sync_in_place(&tactical_plan.supply);
+                board.remove_encirclement_cleared_cells(&tactical_plan.supply.removed);
                 board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
                 board.mark_index_dirty_ids(&dirty_cids);
                 state.bump_encirclement_port_seas_version();
