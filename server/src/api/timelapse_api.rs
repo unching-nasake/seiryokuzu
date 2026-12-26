@@ -1,5 +1,34 @@
 use super::*;
 
+static JSON_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+const HEADER_LIMIT: usize = 64 * 1024 * 1024;
+
+struct HeaderWriter(Vec<u8>);
+impl std::io::Write for HeaderWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() > HEADER_LIMIT + 8 - self.0.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        if self.0.len() + data.len() > self.0.capacity() && self.0.capacity() >= HEADER_LIMIT / 2 {
+            self.0.reserve_exact(HEADER_LIMIT + 8 - self.0.len());
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+#[test]
+fn tlb_header_inclusive_limit() {
+    use std::io::Write;
+    let mut writer = HeaderWriter(vec![0;HEADER_LIMIT+7]);
+    writer.write_all(b"x").unwrap();
+    assert_eq!(writer.write_all(b"x").unwrap_err().kind(),std::io::ErrorKind::FileTooLarge);
+    assert_eq!(writer.0.len(),HEADER_LIMIT+8);
+    let err:std::io::Error = serde_json::to_writer(&mut writer,&true).unwrap_err().into();
+    assert_eq!(err.kind(),std::io::ErrorKind::FileTooLarge);
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 struct TimelapseSeason {
     season_id: i64,
@@ -125,10 +154,8 @@ struct TimelapseBundleHeader {
     #[serde(skip_serializing_if = "Option::is_none")]
     alliance_history: Option<Vec<TimelapseAllianceHistoryEntry>>,
     frames: Vec<TimelapseBundleFrameMeta>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    diplomacy_snapshots: Option<Vec<crate::db::timelapse_diplomacy::TimelapseDiplomacySnapshotEntry>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    events: Option<Vec<crate::db::timelapse_diplomacy::TimelapseEvent>>,
+    #[serde(flatten)]
+    history: crate::db::timelapse_diplomacy::History,
 }
 
 async fn fetch_timelapse_alliance_history(
@@ -332,6 +359,8 @@ pub async fn list_timelapse_frames(
     }
     let requested = query.season_id.unwrap_or_else(|| state.current_season_id());
     let epoch = state.recording_version(requested);
+    // 読取TXの開始前に取得し、要求がキャンセルされてもblocking処理終了まで保持する。
+    let json_slot = JSON_SLOTS.acquire().await.expect("static semaphore");
     let (mut snapshot, season) = match timelapse_snapshot(&state, query).await {
         Ok(result) => result,
         Err(r) => return r,
@@ -365,8 +394,8 @@ pub async fn list_timelapse_frames(
         Err(e) => return api_internal_err("タイムラプス同盟履歴取得失敗", e),
     };
 
-    let (diplomacy_snapshots, events) =
-        match crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut snapshot, season_id)
+    let history =
+        match crate::db::timelapse_diplomacy::history(&mut snapshot, season_id)
             .await
         {
             Ok(data) => data,
@@ -381,26 +410,28 @@ pub async fn list_timelapse_frames(
         factions: Vec<TimelapseFactionMeta>,
         #[serde(skip_serializing_if = "Option::is_none")]
         alliance_history: Option<Vec<TimelapseAllianceHistoryEntry>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        diplomacy_snapshots: Option<Vec<crate::db::timelapse_diplomacy::TimelapseDiplomacySnapshotEntry>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        events: Option<Vec<crate::db::timelapse_diplomacy::TimelapseEvent>>,
+        #[serde(flatten)]
+        history: crate::db::timelapse_diplomacy::History,
     }
     let list = FrameList {
         season,
         frames: rows,
         factions,
         alliance_history,
-        diplomacy_snapshots: (!diplomacy_snapshots.is_empty()).then_some(diplomacy_snapshots),
-        events: (!events.is_empty()).then_some(events),
+        history,
     };
-    let serialized = if list.frames.len() > 2_000 {
-        match tokio::task::spawn_blocking(move || serde_json::to_vec(&list)).await {
+    let heavy = list.history.heavy(list.frames.len());
+    let encode = move || {
+        let _slot = json_slot;
+        serde_json::to_vec(&list)
+    };
+    let serialized = if heavy {
+        match tokio::task::spawn_blocking(encode).await {
             Ok(result) => result,
             Err(e) => return api_internal_err("タイムラプス一覧生成タスク失敗", e),
         }
     } else {
-        serde_json::to_vec(&list)
+        encode()
     };
     let body_bytes = match serialized {
         Ok(v) => Bytes::from(v),
@@ -957,6 +988,8 @@ pub async fn export_timelapse_bundle(
             "タイムラプス保存が混み合っています。しばらく待ってから再試行してください",
         );
     };
+    // 読取TXの開始前に取得し、要求がキャンセルされてもblocking処理終了まで保持する。
+    let json_slot = JSON_SLOTS.acquire().await.expect("static semaphore");
     let (mut snapshot, season) = match timelapse_snapshot(&state, query).await {
         Ok(result) => result,
         Err(r) => return r,
@@ -1086,8 +1119,8 @@ pub async fn export_timelapse_bundle(
         Err(e) => return api_internal_err("タイムラプス同盟履歴取得失敗", e),
     };
 
-    let (diplomacy_snapshots, events) =
-        match crate::db::timelapse_diplomacy::fetch_timelapse_diplomacy_data(&mut snapshot, season_id)
+    let history =
+        match crate::db::timelapse_diplomacy::history(&mut snapshot, season_id)
             .await
         {
             Ok(data) => data,
@@ -1107,25 +1140,27 @@ pub async fn export_timelapse_bundle(
         factions,
         alliance_history,
         frames,
-        diplomacy_snapshots: (!diplomacy_snapshots.is_empty()).then_some(diplomacy_snapshots),
-        events: (!events.is_empty()).then_some(events),
+        history,
     };
     // 同じバッファに長さを後書きし、大きなヘッダの再コピーを避ける。
+    let heavy = header_obj.history.heavy(frame_ids_and_lens.len());
     let encode = move || -> std::io::Result<Vec<u8>> {
-        let mut bytes = b"TLB1\0\0\0\0".to_vec();
-        serde_json::to_writer(&mut bytes, &header_obj)?;
-        let len = u32::try_from(bytes.len() - 8).map_err(std::io::Error::other)?;
+        let _slot = json_slot;
+        let mut writer = HeaderWriter(b"TLB1\0\0\0\0".to_vec());
+        serde_json::to_writer(&mut writer, &header_obj)?;
+        let mut bytes = writer.0;
+        let len = (bytes.len() - 8) as u32;
         bytes[4..8].copy_from_slice(&len.to_le_bytes());
         Ok(bytes)
     };
-    let result = if frame_ids_and_lens.len() > 2_000 {
+    let result = if heavy {
         tokio::task::spawn_blocking(encode).await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
     } else {
         encode()
     };
     let prefix = match result {
         // クライアントの MAX_TIMELAPSE_BUNDLE_HEADER_BYTES と揃える。
-        Ok(bytes) if bytes.len() - 8 > 64 * 1024 * 1024 => {
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
             return api_err(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "タイムラプスのメタデータがHTML保存の上限（64 MiB）を超えています",

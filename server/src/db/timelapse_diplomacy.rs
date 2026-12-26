@@ -414,62 +414,109 @@ pub async fn record_diplomacy_snapshot_if_changed_in_tx(
     Ok(latest_json)
 }
 
-/// 指定シーズンの外交スナップショット一覧と出来事一覧を API / バンドル出力用に取得する。
-pub async fn fetch_timelapse_diplomacy_data(
-    conn: &mut SqliteConnection,
-    season_id: i64,
-) -> Result<(Vec<TimelapseDiplomacySnapshotEntry>, Vec<TimelapseEvent>), sqlx::Error> {
-    let snap_rows = sqlx::query(
-        r#"
-        SELECT frame_id, state_json
-        FROM timelapse_diplomacy_snapshots
-        WHERE season_id = ?
-        ORDER BY frame_id ASC
-        "#,
-    )
-    .bind(season_id)
-    .fetch_all(&mut *conn)
-    .await?;
+/// 読取TX中は生の行だけを回収し、解析はTX解放後に1行ずつ行う。
+#[derive(Default)]
+pub(crate) struct History {
+    snapshots: Vec<(i64,String)>,
+    events: Vec<(i64,i64,String,Option<i64>,Option<i64>,String,String)>,
+    bytes: usize,
+}
 
-    let mut snapshots = Vec::with_capacity(snap_rows.len());
-    for r in snap_rows {
-        let frame_id: i64 = r.get("frame_id");
-        let state_json: String = r.get("state_json");
-        if let Ok(state) = serde_json::from_str::<TimelapseDiplomacySnapshot>(&state_json) {
-            snapshots.push(TimelapseDiplomacySnapshotEntry {
-                from_frame_id: frame_id,
-                state,
-            });
+impl History {
+    pub(crate) fn heavy(&self, frames: usize) -> bool {
+        frames + self.snapshots.len() + self.events.len() > 2000 || self.bytes >= 256 * 1024
+    }
+
+    fn reserve_row(&mut self, bytes: usize) -> Result<(), sqlx::Error> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        // 入力の保持量は行管理分を含めて制限する。TLB出力長とは別の作業予算。
+        if self.bytes.saturating_add((self.snapshots.len()+self.events.len()+1)*256) > 192*1024*1024 {
+            return Err(sqlx::Error::Protocol("外交履歴の作業領域上限".into()));
+        }
+        Ok(())
+    }
+
+    fn snapshots(&self) -> impl Iterator<Item=TimelapseDiplomacySnapshotEntry> + '_ {
+        self.snapshots.iter().filter_map(|(id,json)| Some(TimelapseDiplomacySnapshotEntry {
+            from_frame_id:*id, state:serde_json::from_str(json).ok()?,
+        }))
+    }
+
+    fn events(&self) -> impl Iterator<Item=TimelapseEvent> + '_ {
+        self.events.iter().map(|(id,tick,kind,a,b,json,date)| TimelapseEvent {
+            id:*id, tick_number:*tick, kind:kind.clone(), faction_a:*a, faction_b:*b,
+            payload:serde_json::from_str(json).unwrap_or_else(|_| serde_json::json!({})),
+            created_at:date.clone(),
+        })
+    }
+}
+
+// 全イベントを Value として同時保持しない。壊れた旧スナップショットは従来通り除外する。
+impl Serialize for History {
+    fn serialize<S: serde::Serializer>(&self, serializer:S) -> Result<S::Ok,S::Error> {
+        use serde::ser::SerializeMap;
+        struct Rows<I>(std::cell::RefCell<I>);
+        impl<I:Iterator> Serialize for Rows<I> where I::Item: Serialize {
+            fn serialize<T:serde::Serializer>(&self,s:T)->Result<T::Ok,T::Error>{
+                s.collect_seq(self.0.borrow_mut().by_ref())
+            }
+        }
+        let mut map = serializer.serialize_map(None)?;
+        let mut snaps = self.snapshots().peekable();
+        if snaps.peek().is_some() {
+            map.serialize_entry("diplomacy_snapshots",&Rows(std::cell::RefCell::new(snaps)))?;
+        }
+        if !self.events.is_empty() {
+            map.serialize_entry("events",&Rows(std::cell::RefCell::new(self.events())))?;
+        }
+        map.end()
+    }
+}
+
+pub(crate) async fn history(conn:&mut SqliteConnection, season_id:i64) -> Result<History,sqlx::Error> {
+    use futures_util::TryStreamExt;
+    let mut data = History::default();
+    {
+        let mut rows = sqlx::query("SELECT frame_id,state_json FROM timelapse_diplomacy_snapshots WHERE season_id=? ORDER BY frame_id")
+            .bind(season_id).fetch(&mut *conn);
+        while let Some(r) = rows.try_next().await? {
+            let json: &str = r.try_get(1)?;
+            data.reserve_row(json.len())?;
+            data.snapshots.push((r.try_get(0)?,json.to_owned()));
         }
     }
-
-    let event_rows = sqlx::query(
-        r#"
-        SELECT id, tick_number, kind, faction_a, faction_b, payload_json, created_at
-        FROM timelapse_events
-        WHERE season_id = ?
-        ORDER BY id ASC
-        "#,
-    )
-    .bind(season_id)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    let mut events = Vec::with_capacity(event_rows.len());
-    for r in event_rows {
-        let payload_json: String = r.get("payload_json");
-        let payload = serde_json::from_str::<serde_json::Value>(&payload_json)
-            .unwrap_or_else(|_| serde_json::json!({}));
-        events.push(TimelapseEvent {
-            id: r.get("id"),
-            tick_number: r.get("tick_number"),
-            kind: r.get("kind"),
-            faction_a: r.get("faction_a"),
-            faction_b: r.get("faction_b"),
-            payload,
-            created_at: r.get("created_at"),
-        });
+    let mut rows = sqlx::query("SELECT id,tick_number,kind,faction_a,faction_b,payload_json,created_at FROM timelapse_events WHERE season_id=? ORDER BY id")
+        .bind(season_id).fetch(&mut *conn);
+    while let Some(r) = rows.try_next().await? {
+        let kind: &str = r.try_get(2)?;
+        let payload: &str = r.try_get(5)?;
+        let date: &str = r.try_get(6)?;
+        data.reserve_row(kind.len()+payload.len()+date.len())?;
+        data.events.push((r.try_get(0)?,r.try_get(1)?,kind.into(),r.try_get(3)?,r.try_get(4)?,payload.into(),date.into()));
     }
+    Ok(data)
+}
 
-    Ok((snapshots, events))
+#[cfg(test)]
+pub async fn fetch_timelapse_diplomacy_data(
+    conn: &mut SqliteConnection, season_id: i64,
+) -> Result<(Vec<TimelapseDiplomacySnapshotEntry>, Vec<TimelapseEvent>), sqlx::Error> {
+    let data = history(conn,season_id).await?;
+    Ok((data.snapshots().collect(),data.events().collect()))
+}
+
+#[test]
+fn history_volume_and_legacy_json() {
+    let mut data = History::default();
+    assert!(data.heavy(2001));
+    assert!(!data.heavy(1));
+    data.snapshots.push((1,"broken".into()));
+    data.events.push((1,1,"test".into(),None,None,"broken".into(),String::new()));
+    data.reserve_row(300000).unwrap();
+    assert!(data.heavy(1));
+    #[derive(Serialize)]
+    struct Output { #[serde(flatten)] history: History }
+    let value = serde_json::to_value(Output {history:data}).unwrap();
+    assert!(value.get("diplomacy_snapshots").is_none());
+    assert_eq!(value["events"][0]["payload"],serde_json::json!({}));
 }

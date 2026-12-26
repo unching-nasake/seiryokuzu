@@ -892,6 +892,26 @@ async fn get_timelapse_frame_reconstructs_delta_chain_into_full_gzip_snapshot() 
 }
 
 #[tokio::test]
+async fn large_diplomacy_history_rejects_only_bundle() {
+    let state = Arc::new(AppState::new(test_config(),init_memory_db().await.unwrap(),
+        Board::from_terrain(50,50,&vec![1;2500]),MapGenParams::default_with_seed(1),10));
+    let addr:SocketAddr = "127.0.0.1:12363".parse().unwrap();
+    sqlx::query("INSERT INTO timelapse_frames (season_id,tick_number,board_width,board_height,snapshot_gz,created_at) VALUES (10,1,50,50,X'1f8b0800','2026')")
+        .execute(&state.pool).await.unwrap();
+    // 1フレーム・1024イベント。件数だけでは軽量扱いになる。
+    let json = serde_json::to_string(&"a".repeat(65536)).unwrap();
+    sqlx::query("WITH RECURSIVE t(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM t WHERE i<1024)
+        INSERT INTO timelapse_events(season_id,tick_number,kind,payload_json,created_at)
+        SELECT 10,i,'large',?,'2026' FROM t").bind(json).execute(&state.pool).await.unwrap();
+    let query = || axum::extract::Query(TimelapseQuery::default());
+    let bundle = export_timelapse_bundle(query(),ConnectInfo(addr),State(state.clone()),HeaderMap::new()).await;
+    assert_eq!(bundle.status(),StatusCode::PAYLOAD_TOO_LARGE);
+    let list = list_timelapse_frames(query(),ConnectInfo(addr),State(state),HeaderMap::new()).await;
+    assert_eq!(list.status(),StatusCode::OK);
+    assert!(axum::body::to_bytes(list.into_body(),usize::MAX).await.unwrap().len() > 64*1024*1024);
+}
+
+#[tokio::test]
 async fn export_timelapse_bundle_returns_404_when_empty() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(11);
