@@ -729,12 +729,11 @@ export function planMultiSelectExecution(
     }
   };
   virtualCorePortSeasByAlly.set(params.myFactionId, virtualCorePortSeas);
-  // 初期候補を列挙する間だけ同じ外交・所有・港を参照できる。仮取得開始前に破棄する。
-  let initialSupply: Map<number, Set<number>> | undefined = new Map();
+  // 自国港・中核への経路はこの計画内で所有を追加する限り維持される。
+  const domestic = new Map<number, Set<number>>();
   const componentKeys = (fid: number) => {
-    if (!initialSupply) return undefined;
-    let keys = initialSupply.get(fid);
-    if (!keys) initialSupply.set(fid, keys = new Set());
+    let keys = domestic.get(fid);
+    if (!keys) domestic.set(fid, keys = new Set());
     return keys;
   };
   // 共同敵に依存する補給は仮取得で失われる。候補の解放履歴とは分け、
@@ -750,6 +749,8 @@ export function planMultiSelectExecution(
     },
   };
   const recheckJointSupply = (key: number, fid: number): boolean => {
+    if (ownerAt(key) !== fid) return false;
+    if (domestic.get(fid)?.has(key)) return true;
     const proof = jointByCell.get(key);
     if (proof && !extinct.has(proof.enemy)) {
       for (const contact of proof.contacts) {
@@ -764,11 +765,11 @@ export function planMultiSelectExecution(
       encScanCache, boardHeight, virtualCorePortSeasByAlly.get(fid), connected,
       fid === params.myFactionId ? virtualUnsupplied : virtualUnsuppliedByAlly.get(fid),
       undefined, virtualSeaSupplySupport ?? params.seaSupplySupport,
-      virtualCorePortSeasByAlly, indexIsolation, undefined, virtualBoard
+      virtualCorePortSeasByAlly, indexIsolation, componentKeys(fid), virtualBoard
     );
   };
   const isOwnCellSuppliedAt = (key: number): boolean => {
-    if (virtualAcquired.size && jointOwners.has(params.myFactionId)) {
+    if (jointOwners.has(params.myFactionId) && (virtualAcquired.size || jointByCell.has(key))) {
       return recheckJointSupply(key, params.myFactionId);
     }
     if (virtualSupplied.has(key)) return true;
@@ -827,7 +828,7 @@ export function planMultiSelectExecution(
             virtualUnsuppliedByAlly.set(adjFid, allyUnsupplied);
           }
           if (
-            virtualAcquired.size && jointOwners.has(adjFid)
+            (virtualAcquired.size || jointByCell.has(key)) && jointOwners.has(adjFid)
               ? recheckJointSupply(key, adjFid)
               : virtualAllies.get(key) === adjFid ||
             virtualSuppliedByAlly.get(adjFid)?.has(key) ||
@@ -1050,7 +1051,6 @@ export function planMultiSelectExecution(
   };
   rebuildFrontier();
   encScanCache.onInitialSupplyComplete?.();
-  initialSupply = undefined;
 
   const enqueueAdjacentNeighbors = (x: number, y: number): void => {
     for (let dy = -1; dy <= 1; dy++) {

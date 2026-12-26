@@ -1635,6 +1635,8 @@ describe('multiPaint (encirclement, overseas & develop)', () => {
     expect(plan.executable).toHaveLength(100);
     expect(initialVisits).toBeGreaterThan(0);
     expect(initialVisits).toBeLessThanOrEqual(10_000);
+    expect(visits).toBeLessThanOrEqual(10_500);
+    expect(plan.executable.every(item => item.supportOwner === 4)).toBe(true);
     expect(cache.alliedSupply?.size ?? 0).toBe(0);
   });
 

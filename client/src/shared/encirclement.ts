@@ -964,7 +964,7 @@ function isAnyCellSuppliedBfs(
         for (let i = 0; i < seas.length; i++) {
           const sid = seas[i];
           if (portSeas?.has(sid) || Boolean(extraCorePortSeas?.has(sid))) {
-            // 仮取得前の同じ探索で到達したマスだけが、この港までの経路を共有する。
+            // この探索で到達した同一勢力のマスは自国港への経路を共有する。
             if (planSupplied) for (const key of compVisited) planSupplied.add(key);
             return true;
           }
@@ -983,6 +983,9 @@ function isAnyCellSuppliedBfs(
           if (planSupplied?.has(nidx)) {
             for (const key of compVisited) planSupplied.add(key);
             return true;
+          }
+          if (connected.has(nidx) && planSupplied) {
+            for (const key of compVisited) planSupplied.add(key);
           }
           if (extraSuppliedKeys?.has(nidx) || connected.has(nidx)) {
             return true;
@@ -1029,7 +1032,8 @@ function isAnyCellSuppliedBfs(
           for (const sid of touchedSeas) {
             if (allyPortSeas.has(sid) || Boolean(allyVirtualPortSeas?.has(sid))) {
               if (contacts) virtual?.onJointSupply(compVisited, efid, contacts.get(efid)!);
-              if (supplied) for (const key of compVisited) supplied.add(key);
+              // 仮想盤面の共同港は敵接触付きの根拠だけに保存する。
+              if (!virtual && supplied) for (const key of compVisited) supplied.add(key);
               return true;
             }
           }
