@@ -145,3 +145,18 @@ it('連続建国と独立を即時反映し、古いGETを拒否して最後の1
   expect(get).toHaveBeenCalledTimes(2);
   expect(publish).toHaveBeenLastCalledWith(all);
 });
+
+it('表示待ちの空配列と確定済み一覧を区別し保存連打を集約する', async () => {
+  let rows: any = null;
+  const sync = createFactionDisplaySync(value => { rows = value; });
+  const get = vi.spyOn(api, 'listFactionDisplay').mockResolvedValue({generation:'1:2', rows: []});
+  sync.acceptBoard('1:2');
+  expect(sync.ready('1:2', rows)).toBe(false);
+  for (let i=0; i<10; i++) sync.ensure();
+  await Promise.resolve();
+  expect(sync.ready('1:2', rows)).toBe(true);
+  expect(sync.ready('1:3', rows)).toBe(false);
+  expect(sync.ready('1:2', [])).toBe(false);
+  sync.ensure();
+  expect(get).toHaveBeenCalledOnce();
+});

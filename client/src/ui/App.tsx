@@ -1037,7 +1037,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     joinCheckGenRef,
     listFactionsGenRef,
     noteFactionBoard,
-    displayFactions,
+    displayFactions, displayReady, ensureMapMetadata,
     changeFactionDisplay,
     pendingFactionsRef,
     listFactionsFailedRef,
@@ -2003,12 +2003,13 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       const current = stateRef.current.diplomacy;
       return current.alliances === diplomacy.alliances && current.protectorates === diplomacy.protectorates &&
         boardGenerationRef.current === `${season.season_id}:${season.map_generation}` &&
+        displayReady(boardGenerationRef.current, displayFactions) &&
         mapDiplomacyReady(effectiveOverlayMode, diplomacy, boardGenerationRef.current,
-          acceptedDiplomacyGenRef.current, diplomacyGenRef.current, factions, renderer);
+          acceptedDiplomacyGenRef.current, diplomacyGenRef.current, displayFactions ?? factions, renderer);
     };
     if (!diplomacyReady()) {
-      setMapSaveError('公開外交と配色を同期中です。再取得後にもう一度保存してください。');
-      void forceRefreshMetadata();
+      setMapSaveError('公開外交と配色を同期中です。描画の更新後にもう一度保存してください。');
+      ensureMapMetadata(effectiveOverlayMode);
       return;
     }
     if (!mapAnchorsReady(showFactionNames, effectiveOverlayMode, diplomacy.protectorates?.length ?? 0,

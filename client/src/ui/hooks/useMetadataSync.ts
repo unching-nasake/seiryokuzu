@@ -380,6 +380,7 @@ export function useMetadataSync({
   const diplomacyGenRef = useRef(0);
   // 空配列を含む、実際に受理した公開外交のみを画像保存に使用する。
   const acceptedDiplomacyGenRef = useRef(-1);
+  const pendingDiplomacy = useRef(-1);
   const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
   const refreshFactionsNowLocalRef = useRef<() => void>(() => {});
   const inFlightRefreshRef = useRef<Promise<void> | null>(null);
@@ -1209,6 +1210,7 @@ export function useMetadataSync({
       detailsAppliedRef.current ??= false;
       const fGen = ++listFactionsGenRef.current;
       const dGen = ++diplomacyGenRef.current;
+      pendingDiplomacy.current = dGen;
       const seqAtStart = notifSeqRef.current;
       const diplomacyFetchStartMs = Date.now();
       const userFetchContext = captureUserFetchContext({
@@ -1365,6 +1367,7 @@ export function useMetadataSync({
         applyPendingFactions();
       }
       } finally {
+        if (pendingDiplomacy.current === dGen) pendingDiplomacy.current = -1;
         releaseListFactionsTracking();
       }
     },
@@ -1602,12 +1605,15 @@ export function useMetadataSync({
       diplomacyTimerRef.current = null;
     }
     const gen = ++diplomacyGenRef.current;
+    pendingDiplomacy.current = gen;
     const seqAtStart = notifSeqRef.current;
     try {
       const d = await api.getDiplomacy();
       applyDiplomacyResponse(d, gen, seqAtStart);
     } catch {
       // 一時エラーは無視
+    } finally {
+      if (pendingDiplomacy.current === gen) pendingDiplomacy.current = -1;
     }
   }, [applyDiplomacyResponse, notifSeqRef]);
   refreshDiplomacyRef.current = refreshDiplomacyNow;
@@ -1715,6 +1721,15 @@ export function useMetadataSync({
     noteFactionBoard,
     displayFactions,
     changeFactionDisplay: display.change,
+    displayReady: display.ready,
+    ensureMapMetadata(mode: number) {
+      display.ensure();
+      const d = stateRef.current.diplomacy;
+      if (pendingDiplomacy.current !== diplomacyGenRef.current && diplomacyTimerRef.current === null &&
+          (acceptedDiplomacyGenRef.current !== diplomacyGenRef.current ||
+           boardGenerationRef.current !== `${d.season_id}:${d.map_generation}` ||
+           !Array.isArray(mode === 4 ? d.alliances : d.protectorates))) void refreshDiplomacyNow();
+    },
     pendingFactionsRef,
     listFactionsFailedRef,
     inFlightListFactionsCountRef,

@@ -15,6 +15,8 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
   let attempt = 0;
   let eventVersion = 0;
   let gapRefresh = false;
+  let confirmed = false;
+  let details = false;
 
   function cancel() {
     eventVersion++;
@@ -29,6 +31,7 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
 
   function show(rows: FactionDisplay[] | null) {
     current = rows;
+    details = false;
     publish(rows);
   }
 
@@ -50,6 +53,7 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
       return;
     }
     attempt = 0;
+    confirmed = true;
     show(result.rows);
   }
 
@@ -72,12 +76,14 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
   function acceptBoard(next: string | null | undefined) {
     if (next === undefined) {
       cancel();
+      confirmed = false;
       board = undefined;
       show([]);
       return;
     }
     if (next === board) return;
     const switched = board !== undefined;
+    confirmed = false;
     board = next;
     if (next === null) {
       cancel();
@@ -101,6 +107,7 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
     // 盤面待ちの通知には世代がないため、受理後に異なる盤面へ持ち越さない。
     if (board && current && update) show(update(current));
     if (!update || refill || incomplete) {
+      confirmed = false;
       // 連続した建国・独立は最後の通知から一度だけ補完する。
       gapRefresh = !update;
       const version = eventVersion;
@@ -114,6 +121,12 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
 
   return {
     refresh, acceptBoard, change, cancel,
+    ready(generation: string | null | undefined, rows: readonly FactionDisplay[] | null) {
+      return !!board && board === generation && confirmed && (details ? rows === null : current === rows);
+    },
+    ensure() {
+      if (!confirmed) refresh();
+    },
     refreshForMetadata() {
       // 欠落通知による全体再同期は、同じ通知で予約した補完と重ねない。
       if (!gapRefresh) refresh();
@@ -121,6 +134,8 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
     },
     acceptDetails(rows: FactionDisplay[]) {
       cancel();
+      confirmed = true;
+      details = true;
       current = rows;
       publish(null);
     },
