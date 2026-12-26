@@ -407,6 +407,11 @@ pub async fn list_timelapse_frames(
 #[cfg(test)]
 thread_local! { pub(crate) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FULL_GATE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+}
+
 struct InflightVerifyGuard {
     inflight: Arc<parking_lot::Mutex<crate::timelapse::FullFrameVerifyInflightMap>>,
     key: ([u8; 32], bool),
@@ -452,7 +457,7 @@ pub(crate) async fn verify_full_frame_shared(
     }
 
     let inflight_key = (key, need_hash);
-    let (guard, wait_rx) = {
+    let (guard, mut rx) = {
         let mut inflight = state.timelapse_full_verify_inflight.lock();
         if let Some(rx) = inflight.get(&inflight_key).cloned().or_else(|| {
             if !need_hash {
@@ -461,57 +466,64 @@ pub(crate) async fn verify_full_frame_shared(
                 None
             }
         }) {
-            (None, Some(rx))
+            (None, rx)
         } else {
             let (tx, rx) = tokio::sync::watch::channel(None);
-            inflight.insert(inflight_key, rx);
+            inflight.insert(inflight_key, rx.clone());
             (
                 Some(InflightVerifyGuard {
                     inflight: Arc::clone(&state.timelapse_full_verify_inflight),
                     key: inflight_key,
                     tx: Some(tx),
                 }),
-                None,
+                rx,
             )
         }
     };
-    if let Some(mut rx) = wait_rx {
+    #[cfg(test)]
+    let gate = FULL_GATE.try_with(Clone::clone).ok();
+    if let Some(guard) = guard {
+        let gz_owned = gz.to_vec();
+        let state = state.clone();
+        // 先行HTTPが切断されても検証・キャッシュ登録・待機者への配信を完了する。
+        tokio::spawn(async move {
+            #[cfg(test)]
+            if let Some((entered, resume)) = gate {
+                entered.notify_one();
+                resume.notified().await;
+            }
+            let res = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                if need_hash {
+                    crate::timelapse::full_frame_content_hash(board_width, board_height, &gz_owned)
+                        .map(Some)
+                } else {
+                    crate::timelapse::full_frame_verify_size_only(board_width, board_height, &gz_owned)
+                        .map(|()| None)
+                }
+            })
+            .await
+            .map_err(|e| format!("タイムラプス全量検証タスク失敗: {}", e))
+            .and_then(|r| r);
+
+            if let Ok(ref hash_opt) = res {
+                let outcome = match hash_opt {
+                    Some(h) => crate::timelapse::FullFrameVerifyOutcome::WithHash(h.clone()),
+                    None => crate::timelapse::FullFrameVerifyOutcome::SizeOnly,
+                };
+                state.timelapse_full_verify_cache.lock().insert(key, outcome);
+            }
+            guard.finish(res);
+        });
+    } else {
         drop(permit);
-        loop {
-            if let Some(res) = rx.borrow().clone() {
-                return res;
-            }
-            if rx.changed().await.is_err() {
-                return Err("全量フレーム検証の待機が中断されました".to_string());
-            }
-        }
+        #[cfg(test)]
+        if let Some((entered, _)) = gate { entered.notify_one(); }
     }
-    let guard = guard.expect("guard must exist when not waiting");
-
-    let gz_owned = gz.to_vec();
-    let res = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        if need_hash {
-            crate::timelapse::full_frame_content_hash(board_width, board_height, &gz_owned)
-                .map(Some)
-        } else {
-            crate::timelapse::full_frame_verify_size_only(board_width, board_height, &gz_owned)
-                .map(|()| None)
-        }
-    })
-    .await
-    .map_err(|e| format!("タイムラプス全量検証タスク失敗: {}", e))
-    .and_then(|r| r);
-
-    if let Ok(ref hash_opt) = res {
-        let outcome = match hash_opt {
-            Some(h) => crate::timelapse::FullFrameVerifyOutcome::WithHash(h.clone()),
-            None => crate::timelapse::FullFrameVerifyOutcome::SizeOnly,
-        };
-        state.timelapse_full_verify_cache.lock().insert(key, outcome);
+    loop {
+        if let Some(res) = rx.borrow().clone() { return res; }
+        rx.changed().await.map_err(|_| "全量フレーム検証の待機が中断されました".to_string())?;
     }
-    guard.finish(res.clone());
-    res
 }
 
 // 準備の失敗・要求キャンセルでも候補を消し、待機者には送信側の切断を通知する。
