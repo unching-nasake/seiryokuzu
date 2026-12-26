@@ -80,6 +80,7 @@ export function makeDeps(overrides?: Partial<NetWorkerHandlerDeps['params']>) {
       overlayMode: 0,
       uploadDirtyRect,
       requestRender,
+      requestOverlayFrame: vi.fn(),
     },
     logicWorker: { postMessage: logicPostMessage },
     scheduleLabelRecompute: vi.fn(),

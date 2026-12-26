@@ -516,7 +516,8 @@ function finalizeDirtyRectUpdate(
   ) {
     params.labelDirtyRef.current = true;
   }
-  renderer.requestRender();
+  // 包囲・補給の更新で既に立ったフラグも拾う。盤面の予約は転送側に任せる。
+  if (params.labelDirtyRef.current) renderer.requestOverlayFrame();
   // changedFactionIds は上書き前後の領有者と中核変化を含む。地形変化は海域全体に及ぶ。
   if (!msg.repackOnly && params.notifyGeography) {
     const ids = msg.changedFactionIds;

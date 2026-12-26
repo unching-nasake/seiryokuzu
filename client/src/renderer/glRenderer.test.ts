@@ -562,6 +562,61 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('50万マスで画面外の10フレームも転送と版確定を続け、パン先に最新値を描く', () => {
+    const { gl, texSubImage2D } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 1000, 500);
+    const gpu = new Uint8Array(new SharedArrayBuffer(2000000));
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    renderer.uploadFullBoard(gpu, 1000, ctrl, 500);
+    renderer.focusOn(500, 250, 10);
+    flushFrames(0);
+    texSubImage2D.mockClear();
+    const overlay = vi.fn();
+    renderer.onAfterRender = overlay;
+    let uploaded = 0;
+    texSubImage2D.mockImplementation((...args: unknown[]) => {
+      if (args[2] === 100 && args[3] === 250) uploaded = (args[8] as Uint8Array)[0];
+    });
+    const drawn: number[] = [];
+    vi.mocked(gl.drawArrays).mockImplementation(() => { drawn.push(uploaded); });
+    function update(x: number, seq: number, empty = false) {
+      if (!empty) gpu[(250 * 1000 + x) * 4] = seq;
+      Atomics.store(ctrl, 0, seq);
+      if (renderer.acceptGpuBatch(gpu, ctrl, seq, empty)) {
+        renderer.uploadDirtyRect(gpu, x, 250, x, 250, ctrl, seq);
+      }
+      flushFrames(seq * 8);
+      expect(renderer.lastCommittedSabSeq).toBe(seq);
+    }
+    for (let seq = 2; seq <= 20; seq += 2) update(100, seq);
+    expect(texSubImage2D).toHaveBeenCalledTimes(10);
+    expect(overlay).toHaveBeenCalledTimes(10);
+    expect(drawn).toEqual([]);
+    update(0, 22, true);
+    expect(rafQueue).toHaveLength(0);
+    renderer.requestOverlayFrame();
+    flushFrames(180);
+    expect(overlay).toHaveBeenCalledTimes(11);
+    expect(drawn).toEqual([]);
+    renderer.panBy(4000, 0);
+    flushFrames(184);
+    expect(drawn).toEqual([20]);
+    expect(texSubImage2D).toHaveBeenCalledTimes(10);
+    // 表示範囲 [80,120) の左隣と中央、縮小時は右端の1 CSS px先も参照する。
+    update(79, 24);
+    update(100, 26);
+    renderer.focusOn(500, 250, 0.5);
+    flushFrames(216);
+    update(901, 28);
+    const done = vi.fn();
+    renderer.onceBoardRendered(done);
+    update(0, 30);
+    expect(done).toHaveBeenCalledOnce();
+    update(0, 34);
+    expect(drawn).toHaveLength(7);
+    renderer.dispose();
+  });
+
   it('画面外の選択は消去後に停止し、再入場で点滅する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 1000, 500);
