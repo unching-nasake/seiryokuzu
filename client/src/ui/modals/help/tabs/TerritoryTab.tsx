@@ -160,30 +160,25 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
         <Flow steps={['補給なし', '敵が完全包囲', capture ? capture + ' Tickで敵領へ' : '自動陥落なし']} />
         <Flow steps={['補給なし', '包囲不成立', abandon ? abandon + ' Tickで空き地へ' : '自動消滅なし']} />
         <p>独立した複数の敵が混在する場合は包囲不成立です。包囲と補給切れの経過Tickは共有されます。</p>
-        <p>宗主国と保護国が同じ戦役で共同参戦している場合、いずれか1勢力の支援集合に周囲の全敵勢力が含まれていれば包囲成立です（宗主国がいない状態で、保護国と宗主国の同盟国のみが囲む場合は不成立）。</p>
-        <ul class="help-list" style={{ marginTop: '6px' }}>
-          <li><strong>飛び地塗り禁止</strong>: 空き地を塗るには補給の届く自領への8近傍隣接、または自勢力の中核連結港と同じ海域への海上補給が必要です（新規勢力設立時の最初の1マス目のみ例外）。</li>
-          <li><strong>孤立地の拡張と合流</strong>: 補給のない自領だけを起点には拡張できません（別途、中核からの陸路または発進港からの海上補給が届けば可）。経過Tickの異なる孤立地がつながると最も長い経過Tickに統一されます。</li>
-          <li><strong>開発度と勢力ポイント</strong>: {maxDev > 1 ? `開発度は1〜${maxDev}で、自勢力の中核マスのみ開発・産出できます（敵に奪われると開発度1に戻ります）。` : '開発度は1で固定され、中核マスだけが産出します。'}占領地は決算ごとに中核距離に応じた維持費がかかり、自国港が使えない場合や戦争相手の旧中核履歴が残る場合は維持費が2倍（重複時は4倍）になります。</li>
-          <li><strong>占領地の放棄</strong>: 勢力主・副主は、中核・完全包囲中を除く占領地を一括放棄して空き地にできます（旧中核履歴は元の有効期限まで維持されます）。</li>
-        </ul>
-        <Details label="陥落先と攻撃割引の補足">
+        <Details label="補給・陥落先・攻撃割引の細則">
           <ul class="help-list">
+            <li><strong>共同参戦の包囲</strong>: 宗主国と保護国が同じ戦役で共同参戦している場合、いずれか1勢力の支援集合に周囲の全敵が含まれていれば包囲成立です。</li>
+            <li><strong>飛び地塗り禁止・孤立地の合流</strong>: 空き地を塗るには補給の届く自領への8近傍隣接か、自国発進港と同じ海域への海上補給が必要です（設立1マス目は例外）。経過Tickの異なる孤立地が繋がると最長のTickに統一されます。</li>
             <li>
               <strong>包囲による領土陥落</strong>:{' '}
               {capture > 0 ? (
                 <>
-                  陥落時は、最も多く接している敵勢力の領土になります（包囲状況はマス情報パネルで確認できます
+                  陥落時は最も多く接している敵勢力の領土になります
                   {(costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT) > 0 &&
                     capture > 1 &&
-                    `。包囲中の敵領土への攻撃は 1 Tick 後から最大 -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% まで段階的に軽減されます`}
-                  ）。
+                    `（包囲中の敵領攻撃は 1 Tick 後から最大 -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% 割引）`}
+                  。
                 </>
               ) : (
                 <>
                   現在は自動陥落無効です
                   {(costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT) > 0 &&
-                    `。ただし包囲攻撃ボーナスは有効なため、包囲中の敵領土への攻撃はコスト -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% されます`}
+                    `（包囲中の敵領攻撃は -${costCfg?.encirclement_attack_discount_pct ?? DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT}% 割引）`}
                   。
                 </>
               )}

@@ -81,22 +81,26 @@ export function ApTab({ season }: { season: SeasonStatus }) {
           </li>
           <li>
             <strong>定期補充</strong>: 通常のTick（{tickFmt.everyLabel}）では <strong>{refillLabel}</strong> を補充します
-            {effBounds?.boostApplied ? `（終盤ブースト ×${boostMult}倍）` : ''}。勢力ポイント残高がマイナスの場合、決算したTickから即座に補充量が半分（端数切り捨て）になり、0以上に戻ったTickから通常量へ復帰します。その後、自動塗りを実行します。
-          </li>
-          <li>
-            <strong>自動スケジュールの例外</strong>: 開幕時と、凍結に移る最終Tickには、AP補充も自動塗りも行いません。
+            {effBounds?.boostApplied ? `（終盤ブースト ×${boostMult}倍）` : ''}。その後、自動塗りを実行します。
           </li>
           {boostPct > 0 && boostMult > 1 && (
             <li>
               <strong>終盤 AP ブースト</strong>: 残り Tick 数が <strong>{boostPct}%</strong>{' '}
-              以下になると補充量が <strong>×{boostMult}倍</strong> になります（AP上限自体は増えません）
+              以下になると補充量が <strong>×{boostMult}倍</strong> になります（上限自体は増えません）
               {season.endgame_boost_active ? '（現在発動中）' : ''}。
             </li>
           )}
           <li>
-            <strong>AP消費なしの操作</strong>: <strong>マス色変更</strong>・外交などは AP を消費しません（短時間に大量の色変更を連打するとレート制限が掛かります。また、勢力設立時は最初の1マス目の塗り基本コストを消費します）。
+            <strong>AP消費なしの操作</strong>: <strong>マス色変更</strong>・外交などは AP を消費しません。
           </li>
         </ul>
+        <Details label="補充の例外・ペナルティ・設立時コスト">
+          <ul class="help-list">
+            <li>勢力ポイント残高がマイナスの場合、決算したTickから補充量が半分（端数切り捨て）になり、0以上に戻ったTickから通常量へ復帰します。</li>
+            <li>開幕時と凍結に移る最終Tickには、AP補充も自動塗りも行いません。</li>
+            <li>短時間に大量の色変更を連打するとレート制限が掛かります。勢力設立時は最初の1マス目の塗り基本コストを消費します。</li>
+          </ul>
+        </Details>
       </div>
       <div class="help-section">
         <h3 id="guide-ap-cost">基本消費コスト &amp; 遠征ペナルティ</h3>
@@ -220,11 +224,11 @@ export function ApTab({ season }: { season: SeasonStatus }) {
             </tr>
           ))}</tbody>
         </table>
-        <p>占領地1マスの基本維持費は決算ごとに {rulesCfg?.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP} {unit} です。</p>
+        <p>占領地1マスの基本維持費は決算ごとに {rulesCfg?.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP} {unit} です（自国港が使えない場合や戦争相手の旧中核履歴が残る場合は2倍、重複時は4倍）。</p>
         <ol class="help-list">
-          {maxDev > 1 && <li><strong>開発（産出強化）</strong>: 右下の操作バーで<strong>「開発」</strong>を選び、自勢力の中核マスを{isTouchUi ? 'タップ' : 'クリック'}すると AP を消費して開発度を +1 できます。開発度が高いほどポイント産出量と次の開発に必要な AP が増えます。</li>}
-          <li><strong>ポイント確認・APチャージ</strong>: ヘッダーの自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで、保有ポイント・決算内訳（中核産出 / 占領地維持費 / 保護国移転 / 純増減）を確認できます。勢力主・副主が<strong>「APチャージ」</strong>を実行すると、{chargeCost} {unit} を消費し、{chargeTicks} Tick分の抽選総APを対象メンバーに均等配布します。{cooldown ? `次のチャージまで${cooldown} Tickの待機が必要です。` : '待機期間はありません。'}</li>
-          <li><strong>他勢力への送金・要求</strong>: 同タブ下部の「他勢力への送金・要求」から、勢力ポイントを送ったり支払いを要求したりできます。</li>
+          {maxDev > 1 && <li><strong>開発（産出強化）</strong>: 下部バーの<strong>「開発」</strong>で自勢力の中核マスを{isTouchUi ? 'タップ' : 'クリック'}すると、AP消費で開発度+1（敵に奪われると1に戻ります）。</li>}
+          <li><strong>ポイント確認・APチャージ</strong>: 自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで決算内訳を確認できます。勢力主・副主が<strong>「APチャージ」</strong>を実行すると、{chargeCost} {unit} で {chargeTicks} Tick分の抽選総APを均等配布します。{cooldown ? `待機期間は${cooldown} Tickです。` : '待機期間はありません。'}</li>
+          <li><strong>送金・要求</strong>: 同タブ下部から他勢力へポイントを送ったり要求したりできます。</li>
         </ol>
         {maxDev > 1 && <img class={isTouchUi ? 'guide-diagram guide-diagram-touch' : 'guide-diagram'} src={isTouchUi ? developBarTouch : developBar} alt={isTouchUi ? 'スマホの下部操作バーで「開発」モードを選んだ状態' : '右下の操作バーで「開発」モードを選んだ状態'} loading="lazy" />}
         <img class={isTouchUi ? 'guide-diagram guide-diagram-touch' : 'guide-diagram'} src={isTouchUi ? pointsTabTouch : pointsTab} alt={isTouchUi ? 'スマホの勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）' : '勢力管理モーダルの「ポイント」タブ（決算内訳・APチャージ・送金/要求）'} loading="lazy" />
