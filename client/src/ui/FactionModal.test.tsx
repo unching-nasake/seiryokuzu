@@ -498,6 +498,7 @@ it('ポイント表示中は領有・中核の変化を自国と保護国に限�
         { id: 1, suzerain_faction_id: 2, protectorate_faction_id: 3 },
       ] }, initialCoreQuota: 0, phase: 'active',
     } as unknown as FactionModalProps), root));
+    vi.useFakeTimers();
     get.mockClear();
     signal.notify([4]);
     signal.notify([]);
@@ -506,12 +507,16 @@ it('ポイント表示中は領有・中核の変化を自国と保護国に限�
     get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
       .mockResolvedValue({ ...detail(2, '最新'), settlement_upkeep: 123, settlement_net: -123 });
     signal.notify([2]);
-    signal.notify([3]);
-    signal.notify([3]);
+    for (let i = 0; i < 20; i++) signal.notify([3]);
     expect(get).toHaveBeenCalledOnce();
-    await act(async () => { finish(detail(2, '更新前')); });
+    await act(async () => { finish({ ...detail(2, '更新前'), settlement_upkeep: 77 }); });
+    expect(doc.body.textContent).toContain('収支を更新中');
+    expect(doc.body.textContent).toContain('占領地維持費-77');
+    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+    expect(get).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(get).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() => expect(doc.body.textContent).toContain('占領地維持費-123'));
+    expect(doc.body.textContent).toContain('占領地維持費-123');
     expect(doc.body.textContent).toContain('純増減-123');
-  } finally { act(() => render(null, root)); }
+  } finally { vi.useRealTimers(); act(() => render(null, root)); }
 });

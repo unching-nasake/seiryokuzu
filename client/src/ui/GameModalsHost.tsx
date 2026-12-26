@@ -503,7 +503,8 @@ export function GameModalsHost({
         return (
           <LazyFactionModal
             refreshAlliance={refreshAlliance}
-            key={authGenRef?.current}
+            key={JSON.stringify([authGenRef?.current, user?.id, user?.logout_id, user?.faction_id,
+              season.season_id, season.map_generation])}
             user={user}
             factions={factions}
             diplomacy={diplomacy}
