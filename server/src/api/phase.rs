@@ -155,6 +155,9 @@ pub(crate) async fn apply_phase_override_change_with_clock_and_session(
         .map_err(|e| api_internal_err("フェーズ設定TX開始失敗", e))?;
     if let Some(ref session) = admin_session {
         crate::api::admin::verify_admin_write_session_in_tx(&mut tx, &state, session).await?;
+        if expected_generation.is_none() {
+            return Err(crate::api::admin::board_changed_response());
+        }
     }
     if let Some(expected) = expected_generation {
         let current = state.current_entity_generation_in_executor(&mut *tx).await

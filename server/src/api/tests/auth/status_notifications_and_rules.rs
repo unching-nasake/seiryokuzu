@@ -207,7 +207,7 @@ async fn phase_and_rules_exiting_endgame_boost_emit_event() {
         State(state.clone()),
         adm_headers.clone(),
         Json(DevPhasePayload {
-            entity_generation: None,
+            entity_generation: Some(state.current_entity_generation().await.unwrap()),
             phase: "preparation".into(),
         }),
     )

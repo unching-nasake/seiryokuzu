@@ -1666,8 +1666,11 @@ def run_simulation(
                 admin_cookies = admin_login(client, args.admin_id, args.admin_pass)
 
                 print("[3/6] マップ・ルール設定を適用し、0 tick の開催フェーズへ切り替えます...")
+                _, entity_gen, _, _ = fetch_admin_board_state(client, admin_cookies)
                 client.request(
-                    "POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies
+                    "POST", "/api/admin/phase",
+                    payload={"phase": "active", "entity_generation": entity_gen},
+                    cookies=admin_cookies,
                 )
                 if ap_config:
                     client.request(
@@ -1684,7 +1687,6 @@ def run_simulation(
                         payload=game_rules,
                         cookies=admin_cookies,
                     )
-                _, entity_gen, _, _ = fetch_admin_board_state(client, admin_cookies)
                 client.request(
                     "POST",
                     "/api/admin/map/regenerate",
@@ -1695,12 +1697,17 @@ def run_simulation(
                     },
                     cookies=admin_cookies,
                 )
+                _, entity_gen, _, _ = fetch_admin_board_state(client, admin_cookies)
                 client.request(
-                    "POST", "/api/admin/phase", payload={"phase": "active"}, cookies=admin_cookies
+                    "POST", "/api/admin/phase",
+                    payload={"phase": "active", "entity_generation": entity_gen},
+                    cookies=admin_cookies,
                 )
-                season_id, entity_gen, cur_tick, max_ticks = fetch_admin_board_state(
+                season_id, checked_generation, cur_tick, max_ticks = fetch_admin_board_state(
                     client, admin_cookies
                 )
+                if checked_generation != entity_gen:
+                    raise RuntimeError("開催後に盤面世代が変更されました")
                 print(f"  開始状態確認: season_id={season_id}, tick={cur_tick}/{max_ticks}")
 
                 auto_max_factions = max(args.min_factions, args.users // 3)
