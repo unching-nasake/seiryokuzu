@@ -760,6 +760,7 @@ if (msg.rawBytes && msg.gpuBytes) {
 inspectContexts.delete(logicWorker);
 params.noteFactionBoard?.(msg.boardGeneration ?? null);
 if (curBuf.devCells) {
+  logicWorker.postMessage({ type: 'devReady', ready: false });
   beginMapDevelopment(curBuf.devCells, {
     snapshotGen: msg.snapshotGen, bufferGen: params.bufferGenRef.current,
     wsGen: params.wsGenRef.current, wsConnSeq: msg.wsConnSeq,
@@ -1716,6 +1717,8 @@ export function createNetWorkerMessageHandler(
       case 'devSnapshotOverflow':
         if (curBuf?.devCells) noteMapDevelopment(curBuf.devCells, msg, false);
         state.batchReconciler.invalidateDev();
+        logicWorker.postMessage({ type: 'devReady', ready: false });
+        deps.scheduleActiveInspectRefresh();
         if (params.stateRef.current.actionMode === 2) params.scheduleMultiSelectPlanRef.current();
         break;
       case 'devSnapshotReady': {
@@ -1755,6 +1758,7 @@ export function createNetWorkerMessageHandler(
         if (curBuf.devCells) {
           noteMapDevelopment(curBuf.devCells, msg, isAuthoritativeDev && !devReconcileDeferred);
         }
+        logicWorker.postMessage({ type: 'devReady', ready: isAuthoritativeDev && !devReconcileDeferred });
         let devAccepted = false;
         if (isAuthoritativeDev && !devReconcileDeferred) {
           devAccepted = state.batchReconciler.noteDevSnapshot(
@@ -1789,6 +1793,8 @@ export function createNetWorkerMessageHandler(
           msg.wsConnSeq, msg.snapshotVersion
         );
         if (devAccepted) {
+          logicWorker.postMessage({ type: 'devReady', ready: true });
+          deps.scheduleActiveInspectRefresh();
           state.batchReconciler.reconcile(curBuf, true);
           params.scheduleMultiSelectPlanRef.current();
         }

@@ -818,24 +818,16 @@ export function HoverInspectorPanel({
           )}
 
           {activeInfo.factionId > 0 && (() => {
-            const dev = Math.max(1, activeInfo.development ?? cachedMeta?.development ?? 1);
             const settlementInterval =
               season.game_rules?.point_settlement_interval_ticks ??
               DEFAULT_POINT_SETTLEMENT_INTERVAL_TICKS;
             if (activeInfo.isCore) {
-              // Worker の暫定産出は既定ルール計算になり得るため、HTTP 未着・失敗時は現行 season.game_rules で算出する
-              const income =
-                cachedMeta?.settlement_income ??
-                cachedMeta?.income_per_tick ??
-                computeCellTickIncome(true, dev, season.game_rules?.dev1_core_point_income);
-              const nextDevCost =
-                activeInfo.nextDevApCost !== undefined
-                  ? activeInfo.nextDevApCost
-                  : cachedMeta?.next_dev_ap_cost !== undefined
-                    ? cachedMeta.next_dev_ap_cost
-                    : maxDevelopment > 1 && dev < maxDevelopment
-                      ? computeDevelopApCost(dev, season.cost_config)
-                      : null;
+              // HTTP の所有者情報は同じ座標でも別の開発版になり得る。
+              const dev = activeInfo.development;
+              if (!dev) return <div class="hover-row"><span>開発度</span><strong>同期中</strong></div>;
+              const income = computeCellTickIncome(true, dev, season.game_rules?.dev1_core_point_income);
+              const nextDevCost = maxDevelopment > 1 && dev < maxDevelopment
+                ? computeDevelopApCost(dev, season.cost_config) : null;
               const devSuffix =
                 maxDevelopment <= 1
                   ? ' (開発無効)'
