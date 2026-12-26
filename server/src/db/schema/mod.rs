@@ -56,7 +56,8 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v36: 停戦予約(ceasefire_schedules)単位で署名時の両陣営を固定する signed_schedule_camps へ移行。
 // v37: 一括停戦の予約ごとに合意対象と両席を保存する。
 // v38: 復旧後の生存席から実交戦・待機双方の署名範囲を解決する。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 38;
+// v39: 自動塗りを温存方式に統一し、割合設定を100 AP温存へ移行する。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 39;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -119,6 +120,9 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
     }
     if version < 38 {
         migrations::migrate_schema_v38(conn).await?;
+    }
+    if version < 39 {
+        migrations::migrate_schema_v39(conn).await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))
@@ -185,8 +189,8 @@ pub(in crate::db) async fn create_schema(pool: &SqlitePool) -> Result<(), sqlx::
             faction_id INTEGER NOT NULL DEFAULT 0,
             auto_paint_enabled INTEGER NOT NULL DEFAULT 0,
             auto_paint_pct INTEGER NOT NULL DEFAULT 50,
-            auto_paint_ap_mode TEXT NOT NULL DEFAULT 'ratio',
-            auto_paint_reserve_ap INTEGER NOT NULL DEFAULT 50,
+            auto_paint_ap_mode TEXT NOT NULL DEFAULT 'reserve',
+            auto_paint_reserve_ap INTEGER NOT NULL DEFAULT 100,
             auto_paint_mode TEXT NOT NULL DEFAULT 'all',
             auto_paint_target_layers INTEGER NOT NULL DEFAULT 0,
             auto_paint_targets TEXT NOT NULL DEFAULT '{}',

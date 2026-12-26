@@ -18,8 +18,6 @@ import {
   eraseAutoPaintTargetAt,
   findTopAutoPaintRectAt,
   formatAutoPaintApSummary,
-  getAutoPaintPctLabel,
-  normalizeAutoPaintPct,
   normalizeAutoPaintReserveAp,
   pushAutoPaintUndo,
   rasterizeLine,
@@ -214,8 +212,6 @@ describe('autoPaint', () => {
 
     const a: AutoPaintDraft = {
       enabled: true,
-      pct: 50,
-      ap_mode: 'ratio',
       reserve_ap: 50,
       mode: 'targeted',
       target_layers: 0,
@@ -229,7 +225,6 @@ describe('autoPaint', () => {
     };
     expect(areAutoPaintDraftsEqual(a, b)).toBe(true);
     expect(areAutoPaintDraftsEqual(a, { ...b, enabled: false })).toBe(false);
-    expect(areAutoPaintDraftsEqual(a, { ...b, ap_mode: 'reserve' })).toBe(false);
     expect(areAutoPaintDraftsEqual(a, { ...b, reserve_ap: 30 })).toBe(false);
     // 範囲モードでは方針・対象勢力IDの差異を無視する
     expect(areAutoPaintDraftsEqual(a, { ...b, strategy: 'invade', strategy_faction_id: 5 })).toBe(
@@ -250,8 +245,6 @@ describe('autoPaint', () => {
       max_ap: 100,
       faction_id: 2,
       auto_paint_enabled: true,
-      auto_paint_pct: 70,
-      auto_paint_ap_mode: 'reserve',
       auto_paint_reserve_ap: 35,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 4,
@@ -269,38 +262,21 @@ describe('autoPaint', () => {
       incoming_join_requests: [],
       outgoing_join_request_faction_ids: [],
     } as UserProfile);
-    expect(draftFromUser.pct).toBe(75);
-    expect(draftFromUser.ap_mode).toBe('reserve');
     expect(draftFromUser.reserve_ap).toBe(35);
     expect(draftFromUser.strategy).toBe('defend');
     expect(draftFromUser.strategy_faction_id).toBe(9);
     const nullDraft = buildAutoPaintDraftFromUser(null);
-    expect(nullDraft.pct).toBe(50);
-    expect(nullDraft.ap_mode).toBe('ratio');
-    expect(nullDraft.reserve_ap).toBe(50);
+    expect(nullDraft.reserve_ap).toBe(100);
     expect(nullDraft.strategy).toBe('default');
     expect(nullDraft.strategy_faction_id).toBe(0);
 
-    expect(normalizeAutoPaintPct(1)).toBe(25);
-    expect(normalizeAutoPaintPct(37)).toBe(25);
-    expect(normalizeAutoPaintPct(38)).toBe(50);
-    expect(normalizeAutoPaintPct(62)).toBe(50);
-    expect(normalizeAutoPaintPct(63)).toBe(75);
-    expect(normalizeAutoPaintPct(87)).toBe(75);
-    expect(normalizeAutoPaintPct(88)).toBe(100);
-    expect(normalizeAutoPaintPct(null)).toBe(50);
-    expect(getAutoPaintPctLabel(25)).toBe('小');
-    expect(getAutoPaintPctLabel(50)).toBe('中');
-    expect(getAutoPaintPctLabel(75)).toBe('大');
-    expect(getAutoPaintPctLabel(100)).toBe('全部');
     expect(normalizeAutoPaintReserveAp(-10)).toBe(0);
     expect(normalizeAutoPaintReserveAp(12.8)).toBe(12);
     expect(normalizeAutoPaintReserveAp(9999)).toBe(9999);
     expect(normalizeAutoPaintReserveAp(200000)).toBe(9999);
-    expect(normalizeAutoPaintReserveAp(null)).toBe(50);
-    expect(formatAutoPaintApSummary('ratio', 75, 40)).toBe('75%(大)');
-    expect(formatAutoPaintApSummary('reserve', 75, 40)).toBe('40AP温存');
-    expect(formatAutoPaintApSummary('reserve', 75, 1623)).toBe('1.6KAP温存');
+    expect(normalizeAutoPaintReserveAp(null)).toBe(100);
+    expect(formatAutoPaintApSummary(40)).toBe('40AP温存');
+    expect(formatAutoPaintApSummary(1623)).toBe('1.6KAP温存');
 
     let stack: AutoPaintTargets[] = [];
     for (let i = 0; i < 5; i++) {
@@ -446,8 +422,6 @@ describe('autoPaint', () => {
       max_ap: 100,
       faction_id: 2,
       auto_paint_enabled: false,
-      auto_paint_pct: 50,
-      auto_paint_ap_mode: 'ratio',
       auto_paint_reserve_ap: 50,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 0,
@@ -468,12 +442,10 @@ describe('autoPaint', () => {
 
     expect(applyAutoPaintSyncToUser(baseUser, null)).toBeNull();
     expect(applyAutoPaintSyncToUser(baseUser, [])).toBeNull();
-    expect(applyAutoPaintSyncToUser(baseUser, { auto_paint_pct: 75 })).toBeNull();
+    expect(applyAutoPaintSyncToUser(baseUser, { auto_paint_reserve_ap: 75 })).toBeNull();
 
     const synced = applyAutoPaintSyncToUser(baseUser, {
       auto_paint_enabled: true,
-      auto_paint_pct: 74,
-      auto_paint_ap_mode: 'reserve',
       auto_paint_reserve_ap: 120000,
       auto_paint_mode: 'targeted',
       auto_paint_target_layers: 120,
@@ -490,8 +462,6 @@ describe('autoPaint', () => {
     expect(synced).not.toBeNull();
     expect(synced?.ap).toBe(42);
     expect(synced?.auto_paint_enabled).toBe(true);
-    expect(synced?.auto_paint_pct).toBe(75);
-    expect(synced?.auto_paint_ap_mode).toBe('reserve');
     expect(synced?.auto_paint_reserve_ap).toBe(9999);
     expect(synced?.auto_paint_mode).toBe('targeted');
     expect(synced?.auto_paint_target_layers).toBe(100);
@@ -1409,8 +1379,6 @@ describe('autoPaint', () => {
   it('areAutoPaintDraftsEqual は範囲モード未編集時に他端末の方針変更が混入しても一致と判定する', () => {
     const prevBaseline = {
       enabled: true,
-      pct: 50 as const,
-      ap_mode: 'ratio' as const,
       reserve_ap: 50,
       mode: 'targeted' as const,
       target_layers: 2,
@@ -1428,7 +1396,7 @@ describe('autoPaint', () => {
 
     // 実際にユーザーがフォーム設定を変更している場合は不一致 (false) と判定する
     expect(
-      areAutoPaintDraftsEqual({ ...formWithNextStrategy, pct: 75 }, prevBaseline)
+      areAutoPaintDraftsEqual({ ...formWithNextStrategy, reserve_ap: 75 }, prevBaseline)
     ).toBe(false);
     // 通常モードで方針を直接変更した場合も不一致 (false) と判定する
     const allBaseline = { ...prevBaseline, mode: 'all' as const };
@@ -1474,8 +1442,6 @@ it('applyAutoPaintSyncToUser は古い auto_paint_version のHTTP/WS反映を無
     max_ap: 100,
     faction_id: 1,
     auto_paint_enabled: true,
-    auto_paint_pct: 75,
-    auto_paint_ap_mode: 'ratio' as const,
     auto_paint_reserve_ap: 0,
     auto_paint_mode: 'all' as const,
     auto_paint_target_layers: 2,
@@ -1497,7 +1463,7 @@ it('applyAutoPaintSyncToUser は古い auto_paint_version のHTTP/WS反映を無
   // 古い版 (4 < 5) は無視される
   const stale = applyAutoPaintSyncToUser(baseUser, {
     auto_paint_enabled: false,
-    auto_paint_pct: 25,
+    auto_paint_reserve_ap: 25,
     auto_paint_version: 4,
   });
   expect(stale).toBeNull();
@@ -1505,10 +1471,10 @@ it('applyAutoPaintSyncToUser は古い auto_paint_version のHTTP/WS反映を無
   // 新しい版 (6 >= 5) は適用される
   const fresh = applyAutoPaintSyncToUser(baseUser, {
     auto_paint_enabled: true,
-    auto_paint_pct: 100,
+    auto_paint_reserve_ap: 100,
     auto_paint_version: 6,
   });
-  expect(fresh?.auto_paint_pct).toBe(100);
+  expect(fresh?.auto_paint_reserve_ap).toBe(100);
   expect(fresh?.auto_paint_version).toBe(6);
 });
 

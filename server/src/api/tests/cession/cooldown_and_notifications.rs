@@ -1156,7 +1156,7 @@ async fn cession_auto_cancels_on_tick_auto_paint_loss() {
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE users SET auto_paint_enabled = 1, auto_paint_ap_mode = 'ratio', auto_paint_pct = 100, auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = ?, auto_paint_targets = '{\"rects\":[],\"cells\":[{\"x\":11,\"y\":10}]}' WHERE id = ?",
+        "UPDATE users SET auto_paint_enabled = 1, auto_paint_reserve_ap = 0, auto_paint_strategy = 'invade', auto_paint_strategy_faction_id = ?, auto_paint_targets = '{\"rects\":[],\"cells\":[{\"x\":11,\"y\":10}]}' WHERE id = ?",
     )
     .bind(fid_a)
     .bind(uc)

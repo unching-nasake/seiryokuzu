@@ -258,8 +258,8 @@ async fn execute_tick_non_allied_protectorate_support_invade_succeeds_for_target
         sqlx::query(
             "UPDATE users
              SET auto_paint_enabled = 1,
-                 auto_paint_pct = 100,
-                 auto_paint_ap_mode = 'pct',
+                 auto_paint_reserve_ap = 0,
+                 auto_paint_ap_mode = 'reserve',
                  auto_paint_mode = ?,
                  auto_paint_targets = ?,
                  auto_paint_strategy = 'invade',
@@ -442,8 +442,8 @@ async fn execute_tick_non_allied_protectorate_support_uses_beneficiary_initial_c
     sqlx::query(
         "UPDATE users
          SET auto_paint_enabled = 1,
-             auto_paint_pct = 100,
-             auto_paint_ap_mode = 'pct',
+             auto_paint_reserve_ap = 0,
+             auto_paint_ap_mode = 'reserve',
              auto_paint_mode = 'targeted',
              auto_paint_targets = '{\"cells\":[{\"x\":11,\"y\":10}],\"alliance_support\":true}',
              auto_paint_strategy = 'invade',
@@ -776,8 +776,8 @@ async fn tick_stats_balance_and_notification_with_and_without_auto_paint() {
             .unwrap();
             sqlx::query(
                 "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
-                  auto_paint_pct, auto_paint_mode, auto_paint_targets, created_at)
-                 VALUES (1, 'player', 'h', 10, 1, ?, 100, 'targeted', ?, ?)",
+                  auto_paint_reserve_ap, auto_paint_mode, auto_paint_targets, created_at)
+                 VALUES (1, 'player', 'h', 10, 1, ?, 0, 'targeted', ?, ?)",
             )
             .bind(auto)
             .bind(serde_json::json!({"cells":[{"x":11,"y":10}]}).to_string())
@@ -931,7 +931,7 @@ async fn settlement_runs_every_10_ticks_with_step1_core_expiring_old_core_and_ex
     })
     .to_string();
     sqlx::query(
-        "UPDATE users SET ap = 10, auto_paint_enabled = 1, auto_paint_pct = 100, auto_paint_mode = 'targeted', auto_paint_target_layers = 1, auto_paint_targets = ? WHERE id = 1",
+        "UPDATE users SET ap = 10, auto_paint_enabled = 1, auto_paint_reserve_ap = 0, auto_paint_mode = 'targeted', auto_paint_target_layers = 1, auto_paint_targets = ? WHERE id = 1",
     )
     .bind(&auto_targets)
     .execute(&state.pool)
@@ -1037,8 +1037,8 @@ async fn deficit_halves_ap_refill_same_tick_for_players_and_auto_paint_and_recov
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
-         VALUES (2, 'u2', 'h', 0, 1, 1, 100, 'targeted', 1, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
+         VALUES (2, 'u2', 'h', 0, 1, 1, 0, 'targeted', 1, ?, ?)",
     )
     .bind(&auto_targets)
     .bind(&now)
@@ -1375,8 +1375,8 @@ async fn extinction_loot_awards_half_positive_and_zero_for_non_positive_across_e
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
-         VALUES (1, 'att_auto', 'h', 100, 1, 1, 100, 'targeted', 1, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at)
+         VALUES (1, 'att_auto', 'h', 100, 1, 1, 0, 'targeted', 1, ?, ?)",
     )
     .bind(&targets)
     .bind(&now)

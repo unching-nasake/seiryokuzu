@@ -255,8 +255,6 @@ describe('processServerEvent (faction, cession & cache)', () => {
     const syncPayload = {
       type: 'auto_paint_updated',
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
-      auto_paint_ap_mode: 'reserve',
       auto_paint_reserve_ap: 30,
       auto_paint_mode: 'targeted',
       auto_paint_target_layers: 3,
@@ -309,7 +307,7 @@ describe('processServerEvent (faction, cession & cache)', () => {
       { autoPaintEditActiveRef: { current: true } },
       {
         autoPaintDraftRef: {
-          current: buildAutoPaintDraftFromUser(createMockUser({ auto_paint_pct: 25 })),
+          current: buildAutoPaintDraftFromUser(createMockUser({ auto_paint_reserve_ap: 25 })),
         },
       },
       { modalRef: { current: 'autopaint' }, autoPaintModalDirtyRef: { current: true } },
@@ -338,8 +336,6 @@ describe('processServerEvent (faction, cession & cache)', () => {
       autoPaintDraftRef: {
         current: {
           enabled: true,
-          pct: 75,
-          ap_mode: 'reserve',
           reserve_ap: 30,
           mode: 'targeted',
           target_layers: 3,

@@ -608,8 +608,6 @@ it('syncUserAutoPaint は保存元の本人・セッション・所属と一致�
     max_ap: 100,
     faction_id: 1,
     auto_paint_enabled: false,
-    auto_paint_pct: 50,
-    auto_paint_ap_mode: 'ratio' as const,
     auto_paint_reserve_ap: 0,
     auto_paint_mode: 'all' as const,
     auto_paint_target_layers: 1,
@@ -638,9 +636,7 @@ it('syncUserAutoPaint は保存元の本人・セッション・所属と一致�
 
   const payload = {
     auto_paint_enabled: true,
-    auto_paint_pct: 75,
-    auto_paint_ap_mode: 'ratio',
-    auto_paint_reserve_ap: 0,
+    auto_paint_reserve_ap: 75,
     auto_paint_mode: 'all',
     auto_paint_target_layers: 2,
     auto_paint_targets: { rects: [], cells: [] },
@@ -661,7 +657,7 @@ it('syncUserAutoPaint は保存元の本人・セッション・所属と一致�
   // 一致時は画面と版番号に反映される
   const applied = sync.syncUserAutoPaint(payload, { userId: 10, logoutId: 'sess-1', factionId: 1, authGen: 2 });
   expect(applied?.auto_paint_enabled).toBe(true);
-  expect(applied?.auto_paint_pct).toBe(75);
+  expect(applied?.auto_paint_reserve_ap).toBe(75);
   expect(autoPaintVersionRef.current).toBe(6);
   expect(stateRef.current.user.auto_paint_enabled).toBe(true);
   expect(setUser).toHaveBeenCalledTimes(1);

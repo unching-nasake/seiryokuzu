@@ -5,8 +5,8 @@ use super::mode_targeted::run_targeted_mode_for_user;
 use super::preprocess::{preprocess_for_consumers, AutoPaintPreprocessResult};
 use super::sim_context::{AutoPaintUser, SimCaches, SimConfig, SimWorld, UserTurnState};
 use crate::board::{
-    compute_auto_paint_budget, normalize_auto_paint_pct,
-    AutoPaintApMode, MAX_AUTO_PAINT_RESERVE_AP,
+    compute_auto_paint_budget,
+    MAX_AUTO_PAINT_RESERVE_AP,
 };
 
 impl AutoPaintUser {
@@ -509,8 +509,7 @@ impl AppState {
     ) -> Result<AutoPaintSimulation, String> {
         let rows = sqlx::query(
             r#"
-            SELECT u.id AS user_id, u.username, u.ap, u.auto_paint_pct,
-                   u.auto_paint_ap_mode, u.auto_paint_reserve_ap,
+            SELECT u.id AS user_id, u.username, u.ap, u.auto_paint_reserve_ap,
                    u.auto_paint_mode, u.auto_paint_target_layers, u.auto_paint_targets,
                    u.auto_paint_strategy, u.auto_paint_strategy_faction_id,
                    u.faction_id, f.color_id, f.initial_core_used,
@@ -585,13 +584,10 @@ impl AppState {
             let can_recolor = leader_user_id == uid || is_vice_leader || allow_member_recolor;
             let can_zero_ap_recolor =
                 mode == AutoPaintMode::Targeted && can_recolor && targets.has_any_custom_color();
-            let pct = normalize_auto_paint_pct(row.get::<i64, _>("auto_paint_pct"));
-            let ap_mode =
-                AutoPaintApMode::from_db(row.get::<String, _>("auto_paint_ap_mode").as_str());
             let reserve_ap = row
                 .get::<i64, _>("auto_paint_reserve_ap")
                 .clamp(0, MAX_AUTO_PAINT_RESERVE_AP);
-            let initial_budget = compute_auto_paint_budget(cur_ap, ap_mode, pct, reserve_ap);
+            let initial_budget = compute_auto_paint_budget(cur_ap, reserve_ap);
 
             if initial_budget <= 0 && !can_zero_ap_recolor {
                 continue;
@@ -1085,7 +1081,7 @@ impl AppState {
         Ok(sim)
     }
 
-    /// 自動塗りを有効にしているプレイヤーのAPを割合消費して隣接マスを自動塗抹する
+    /// 自動塗りを有効にしているプレイヤーの温存額を超えるAPで隣接マスを自動塗抹する
     #[cfg(test)]
     pub(crate) async fn run_auto_paint_tick(
         &self,

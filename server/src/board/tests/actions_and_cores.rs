@@ -1017,22 +1017,13 @@ fn auto_paint_ap_mode_pct_normalization_and_budget_work() {
         assert_eq!(normalize_auto_paint_pct(raw), expected, "raw={}", raw);
     }
 
-    // Ratio モード
-    assert_eq!(compute_auto_paint_budget(100, AutoPaintApMode::Ratio, 25, 50), 25);
-    assert_eq!(compute_auto_paint_budget(100, AutoPaintApMode::Ratio, 50, 50), 50);
-    assert_eq!(compute_auto_paint_budget(100, AutoPaintApMode::Ratio, 75, 50), 75);
-    assert_eq!(compute_auto_paint_budget(100, AutoPaintApMode::Ratio, 100, 50), 100);
-    assert_eq!(compute_auto_paint_budget(5, AutoPaintApMode::Ratio, 25, 0), 1);
-    assert_eq!(compute_auto_paint_budget(3, AutoPaintApMode::Ratio, 25, 0), 0);
-    assert_eq!(compute_auto_paint_budget(-5, AutoPaintApMode::Ratio, 100, 0), 0);
-
-    // Reserve モード
-    assert_eq!(compute_auto_paint_budget(80, AutoPaintApMode::Reserve, 50, 50), 30);
-    assert_eq!(compute_auto_paint_budget(50, AutoPaintApMode::Reserve, 50, 50), 0);
-    assert_eq!(compute_auto_paint_budget(30, AutoPaintApMode::Reserve, 50, 50), 0);
-    assert_eq!(compute_auto_paint_budget(30, AutoPaintApMode::Reserve, 50, 0), 30);
-    assert_eq!(compute_auto_paint_budget(30, AutoPaintApMode::Reserve, 50, -10), 30);
-    assert_eq!(compute_auto_paint_budget(-5, AutoPaintApMode::Reserve, 50, 0), 0);
+    // 温存額を超えた分だけ消費できる
+    assert_eq!(compute_auto_paint_budget(80, 50), 30);
+    assert_eq!(compute_auto_paint_budget(50, 50), 0);
+    assert_eq!(compute_auto_paint_budget(30, 50), 0);
+    assert_eq!(compute_auto_paint_budget(30, 0), 30);
+    assert_eq!(compute_auto_paint_budget(30, -10), 30);
+    assert_eq!(compute_auto_paint_budget(-5, 0), 0);
 }
 
 #[test]

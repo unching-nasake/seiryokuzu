@@ -2293,3 +2293,26 @@ async fn migrate_schema_v37_preserves_v36_signed_schedule() {
         .fetch_one(&pool).await.unwrap();
     assert_eq!(legacy,(7,2,30));
 }
+
+#[tokio::test]
+async fn migrate_schema_v39_preserves_reserves_and_enabled_flags() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE users DROP COLUMN auto_paint_reserve_ap",
+        "ALTER TABLE users ADD COLUMN auto_paint_reserve_ap INTEGER NOT NULL DEFAULT 50",
+        "ALTER TABLE users DROP COLUMN auto_paint_ap_mode",
+        "ALTER TABLE users ADD COLUMN auto_paint_ap_mode TEXT NOT NULL DEFAULT 'ratio'",
+        "INSERT INTO users(id, username, password_hash, created_at, auto_paint_enabled, auto_paint_ap_mode, auto_paint_reserve_ap)
+         VALUES (1,'a','h','x',1,'ratio',20),(2,'b','h','x',0,'reserve',0),(3,'c','h','x',1,'reserve',75)",
+        "PRAGMA user_version=38",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    sqlx::query("INSERT INTO users(id, username, password_hash, created_at) VALUES(4,'d','h','x')")
+        .execute(&pool).await.unwrap();
+    let rows = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT auto_paint_enabled, auto_paint_reserve_ap FROM users WHERE auto_paint_ap_mode='reserve' ORDER BY id",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(rows, [(1, 100), (0, 0), (1, 75), (0, 100)]);
+}

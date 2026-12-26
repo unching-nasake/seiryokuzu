@@ -72,7 +72,6 @@ function makeUser(overrides?: Partial<UserProfile>): UserProfile {
     max_ap: 100,
     faction_id: 10,
     auto_paint_enabled: false,
-    auto_paint_pct: 50,
     permissions: {
       is_leader: true,
       is_vice_leader: false,

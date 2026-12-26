@@ -45,8 +45,6 @@ function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
     faction_allow_member_declare_war: true,
     faction_allow_member_recolor: true,
     auto_paint_enabled: true,
-    auto_paint_pct: 50,
-    auto_paint_ap_mode: 'ratio',
     auto_paint_reserve_ap: 0,
     auto_paint_mode: 'all',
     auto_paint_target_layers: 2,
@@ -153,7 +151,7 @@ describe('AutoPaintModal', () => {
   const input = async (key: string, value: string) => {
     const find = (node: FakeNode): FakeHTMLElement | undefined => {
       if (!(node instanceof FakeHTMLElement)) return;
-      if (node.getAttribute('placeholder') === key) return node;
+      if (node.getAttribute('placeholder') === key || node.getAttribute('aria-label') === key) return node;
       for (const child of node.childNodes) {
         const result = find(child);
         if (result) return result;
@@ -264,7 +262,7 @@ describe('AutoPaintModal', () => {
       if (payload.base_version !== version) throw new ApiError(409, '競合');
       return {
         ok: true, auto_paint_enabled: true, auto_paint_target_layers: 2,
-        auto_paint_pct: 50, auto_paint_ap_mode: 'ratio', auto_paint_reserve_ap: 0,
+        auto_paint_reserve_ap: 0,
         auto_paint_mode: 'targeted', auto_paint_strategy: 'default', auto_paint_strategy_faction_id: 0,
         auto_paint_targets: payload.targets!, auto_paint_version: ++version,
       };
@@ -349,7 +347,6 @@ describe('AutoPaintModal', () => {
     const rects = [{ x1: 0, y1: 0, x2: 2, y2: 2, color_id: 4 }];
     const cells = [{ x: 1, y: 2, color_id: 3 }, { x: 2, y: 1, color_id: 4 }];
     await mountTargets({ auto_paint_targets: { rects, cells } });
-    await click('AP温存');
     await input('x', '1');
     await input('y', '2');
     await click('マス追加');
@@ -362,7 +359,7 @@ describe('AutoPaintModal', () => {
     expect(update).not.toHaveBeenCalled();
     await click('設定保存');
     expect(update.mock.calls[0][0]).toMatchObject({
-      ap_mode: 'reserve', targets: { rects, cells: [{ x: 1, y: 2 }, cells[1]] },
+      targets: { rects, cells: [{ x: 1, y: 2 }, cells[1]] },
     });
     await click('すべてクリア');
     await input('x', '4');
@@ -383,7 +380,7 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('元に戻す');
     saved.resolve({
       ok: true, auto_paint_enabled: true, auto_paint_target_layers: 2,
-      auto_paint_pct: 50, auto_paint_ap_mode: 'ratio',
+
       auto_paint_reserve_ap: 0, auto_paint_mode: 'targeted', auto_paint_strategy: 'default', auto_paint_strategy_faction_id: 0,
       auto_paint_targets: { rects: [], cells: [cells[1]] }, auto_paint_version: 4,
     });
@@ -408,16 +405,23 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).toContain('色合わせ（0 AP）');
   });
 
+  it('未設定では100 APを温存し、割合の選択肢を表示しない', async () => {
+    await mountTargets({ auto_paint_reserve_ap: undefined, max_ap: 1000 });
+    expect(container.textContent).toContain('100 APを超えた分だけ');
+    expect(container.textContent).not.toContain('割合消費');
+    expect(container.textContent).not.toContain('AP消費方式');
+  });
+
   it('上限まで温存しても色合わせが可能なことと停止方法を説明する', async () => {
-    await mountTargets({ auto_paint_ap_mode: 'reserve', auto_paint_reserve_ap: 100 });
+    await mountTargets({ auto_paint_reserve_ap: 100 });
     expect(container.textContent).toContain('0 APの色合わせ');
     expect(container.textContent).toContain('OFFにして保存');
   });
 
-  it('未編集の範囲へ外部更新を取り込み、先に編集した割合だけ旧版で比較する', async () => {
+  it('未編集の範囲へ外部更新を取り込み、先に編集した温存額だけ旧版で比較する', async () => {
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('確認'));
     await mountTargets({ auto_paint_version: 3 });
-    await click('75%');
+    await input('温存するAP', '75');
     const targets = { rects: [], cells: [{ x: 2, y: 3 }] };
     await mountTargets({ auto_paint_version: 4, auto_paint_targets: targets });
     await input('x', '5');
@@ -425,18 +429,18 @@ describe('AutoPaintModal', () => {
     await click('設定保存');
     await click('追加して保存');
     expect(update.mock.calls[0][0]).toMatchObject({
-      base_version: 3, field_versions: { pct: 3, targets: 4 },
+      base_version: 3, field_versions: { reserve_ap: 3, targets: 4 },
       targets: { cells: [...targets.cells, { x: 5, y: 6 }] },
     });
   });
 
-  it('範囲編集を再開しても未編集のAP割合を送らず、編集開始時の版で競合を検知する', async () => {
+  it('範囲編集を再開しても未編集の温存額を送らず、編集開始時の版で競合を検知する', async () => {
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('競合'));
     const editBase = buildAutoPaintDraftFromUser(makeUser({ auto_paint_mode: 'targeted' }));
     const targets = { rects: [], cells: [{ x: 2, y: 3 }] };
     const draft = { ...editBase, editBase, baseVersion: 3, targets };
     const latest = makeUser({
-      auto_paint_mode: 'targeted', auto_paint_pct: 75, auto_paint_version: 5,
+      auto_paint_mode: 'targeted', auto_paint_reserve_ap: 75, auto_paint_version: 5,
       auto_paint_targets: { rects: [], cells: [{ x: 4, y: 5 }] },
     });
     render(
@@ -457,9 +461,7 @@ describe('AutoPaintModal', () => {
     const updateSpy = vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
       ok: true,
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
-      auto_paint_ap_mode: 'ratio',
-      auto_paint_reserve_ap: 0,
+      auto_paint_reserve_ap: 75,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 2,
       auto_paint_targets: { rects: [], cells: [] },
@@ -489,11 +491,8 @@ describe('AutoPaintModal', () => {
     );
     await flushEffects();
 
-    // 消費割合 75% だけ変更して保存
-    const btn75 = findButtonsByText(container, '75%')[0];
-    expect(btn75).toBeDefined();
-    btn75.click();
-    await flushEffects();
+    // 温存額を75 APに だけ変更して保存
+    await input('温存するAP', '75');
 
     const saveBtn = findButtonsByText(container, '設定保存')[0];
     expect(saveBtn).toBeDefined();
@@ -502,13 +501,13 @@ describe('AutoPaintModal', () => {
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
     const sentPayload = updateSpy.mock.calls[0][0];
-    expect(sentPayload).toEqual({ expected_faction_id: 1, pct: 75, base_version: 3 });
+    expect(sentPayload).toEqual({ expected_faction_id: 1, reserve_ap: 75, base_version: 3 });
     expect(sentPayload).not.toHaveProperty('strategy');
     expect(sentPayload).not.toHaveProperty('strategy_faction_id');
     expect(sentPayload).not.toHaveProperty('targets');
   });
 
-  it('古い一覧にない防衛先を保持し、割合だけ保存して一覧復旧後に名前を表示する', async () => {
+  it('古い一覧にない防衛先を保持し、温存額だけ保存して一覧復旧後に名前を表示する', async () => {
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('確認'));
     const stale = [FACTIONS[0], { ...FACTIONS[1], id: 3, name: 'C' }];
     const show = async (factions: FactionSummary[], id: number, version: number) => {
@@ -523,9 +522,9 @@ describe('AutoPaintModal', () => {
     await show(stale, 0, 3);
     await show(stale, 2, 4);
     expect(container.textContent).toContain('勢力 #2（状態未確認）');
-    await click('75%');
+    await input('温存するAP', '75');
     await click('設定保存');
-    expect(update.mock.calls[0][0]).toEqual({ expected_faction_id: 1, pct: 75, base_version: 4 });
+    expect(update.mock.calls[0][0]).toEqual({ expected_faction_id: 1, reserve_ap: 75, base_version: 4 });
     await show(FACTIONS, 2, 4);
     expect(container.textContent).toContain(FACTIONS[1].name);
     expect(container.textContent).not.toContain('状態未確認');
@@ -533,7 +532,7 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('状態未確認');
   });
 
-  it('外交取得済みで勢力一覧が空または1件欠損でも侵攻方針・指定相手を保持し、AP割合のみ保存する', async () => {
+  it('外交取得済みで勢力一覧が空または1件欠損でも侵攻方針・指定相手を保持し、温存額のみ保存する', async () => {
     const diplomacyWithTwoWars: DiplomacyState = {
       wars: [
         { faction_a: 1, faction_b: 2, started_at: '2026-01-01T00:00:00Z' },
@@ -559,9 +558,7 @@ describe('AutoPaintModal', () => {
       const updateSpy = vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
         ok: true,
         auto_paint_enabled: true,
-        auto_paint_pct: 75,
-        auto_paint_ap_mode: 'ratio',
-        auto_paint_reserve_ap: 0,
+        auto_paint_reserve_ap: 75,
         auto_paint_mode: 'all',
         auto_paint_target_layers: 2,
         auto_paint_targets: { rects: [], cells: [] },
@@ -602,10 +599,7 @@ describe('AutoPaintModal', () => {
       expect(selects.length).toBeGreaterThanOrEqual(1);
       expect((selects[0] as unknown as { value: unknown }).value).toBe(2);
 
-      const btn75 = findButtonsByText(container, '75%')[0];
-      expect(btn75).toBeDefined();
-      btn75.click();
-      await flushEffects();
+      await input('温存するAP', '75');
 
       const saveBtn = findButtonsByText(container, '設定保存')[0];
       expect(saveBtn).toBeDefined();
@@ -614,7 +608,7 @@ describe('AutoPaintModal', () => {
 
       expect(updateSpy).toHaveBeenCalledTimes(1);
       const sentPayload = updateSpy.mock.calls[0][0];
-      expect(sentPayload).toEqual({ expected_faction_id: 1, pct: 75, base_version: 3 });
+      expect(sentPayload).toEqual({ expected_faction_id: 1, reserve_ap: 75, base_version: 3 });
       expect(sentPayload).not.toHaveProperty('strategy');
       expect(sentPayload).not.toHaveProperty('strategy_faction_id');
 
@@ -634,8 +628,6 @@ describe('AutoPaintModal', () => {
     vi.spyOn(api, 'updateAutoPaint').mockImplementation(async (patch) => ({
       ok: true,
       auto_paint_enabled: false,
-      auto_paint_pct: 50,
-      auto_paint_ap_mode: 'ratio',
       auto_paint_reserve_ap: 0,
       auto_paint_mode: 'targeted',
       auto_paint_target_layers: 2,
@@ -668,8 +660,6 @@ describe('AutoPaintModal', () => {
     const updateSpy = vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
       ok: true,
       auto_paint_enabled: false,
-      auto_paint_pct: 50,
-      auto_paint_ap_mode: 'ratio',
       auto_paint_reserve_ap: 0,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 2,
@@ -715,10 +705,10 @@ describe('AutoPaintModal', () => {
   });
 
   it('保存中に閉じる操作を止めて通知し、409・通信失敗の後も編集した座標と設定を保持する', async () => {
-    const user = makeUser({ auto_paint_enabled: true, auto_paint_mode: 'targeted', auto_paint_pct: 50 });
+    const user = makeUser({ auto_paint_enabled: true, auto_paint_mode: 'targeted', auto_paint_reserve_ap: 50 });
     const editBase = buildAutoPaintDraftFromUser(user);
     const targets = { rects: [], cells: [{ x: 4, y: 7 }] };
-    const draft: AutoPaintDraft = { ...editBase, editBase, baseVersion: 3, targets, pct: 75 };
+    const draft: AutoPaintDraft = { ...editBase, editBase, baseVersion: 3, targets, reserve_ap: 75 };
     const toast = vi.fn();
     const onClose = vi.fn();
     const onClearDraft = vi.fn();
@@ -791,9 +781,7 @@ describe('AutoPaintModal', () => {
     deferredOk.resolve({
       ok: true,
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
-      auto_paint_ap_mode: 'ratio',
-      auto_paint_reserve_ap: 0,
+      auto_paint_reserve_ap: 75,
       auto_paint_mode: 'targeted',
       auto_paint_target_layers: 2,
       auto_paint_targets: targets,
@@ -814,13 +802,11 @@ describe('AutoPaintModal', () => {
     const initialUser = makeUser({
       auto_paint_strategy: 'invade',
       auto_paint_strategy_faction_id: 2,
-      auto_paint_pct: 50,
       auto_paint_version: 3,
     });
     const postCeasefireUser = makeUser({
       auto_paint_strategy: 'default',
       auto_paint_strategy_faction_id: 0,
-      auto_paint_pct: 50,
       auto_paint_version: 5,
     });
 
@@ -850,7 +836,7 @@ describe('AutoPaintModal', () => {
     await flushEffects();
 
     // 停戦前の保存を開始（応答保留）
-    findButtonsByText(container, '75%')[0].click();
+    await input('温存するAP', '75');
     await flushEffects();
     findButtonsByText(container, '設定保存')[0].click();
     await flushEffects();
@@ -863,9 +849,7 @@ describe('AutoPaintModal', () => {
     deferred.resolve({
       ok: true,
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
-      auto_paint_ap_mode: 'ratio',
-      auto_paint_reserve_ap: 0,
+      auto_paint_reserve_ap: 75,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 2,
       auto_paint_targets: { rects: [], cells: [] },
@@ -888,9 +872,7 @@ describe('AutoPaintModal', () => {
     const saveIdRef = { current: 0 };
     let currentDraft: AutoPaintDraft | null = {
       enabled: true,
-      pct: 75,
-      ap_mode: 'ratio',
-      reserve_ap: 0,
+      reserve_ap: 75,
       mode: 'all',
       target_layers: 2,
       targets: { rects: [], cells: [] },
@@ -946,7 +928,7 @@ describe('AutoPaintModal', () => {
     render(null, container as unknown as Element);
     const newerDraft: AutoPaintDraft = {
       ...currentDraft,
-      pct: 100,
+      reserve_ap: 100,
     };
     currentDraft = newerDraft;
     draftRevRef.current += 1;
@@ -955,9 +937,7 @@ describe('AutoPaintModal', () => {
     deferred.resolve({
       ok: true,
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
-      auto_paint_ap_mode: 'ratio',
-      auto_paint_reserve_ap: 0,
+      auto_paint_reserve_ap: 75,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 2,
       auto_paint_targets: { rects: [], cells: [] },
@@ -979,8 +959,8 @@ describe('AutoPaintModal', () => {
     const toast = vi.fn();
     const request = { current: 0 };
     vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
-      ok: true, auto_paint_enabled: true, auto_paint_pct: 75, auto_paint_ap_mode: 'ratio',
-      auto_paint_reserve_ap: 0, auto_paint_mode: 'all', auto_paint_target_layers: 2,
+      ok: true, auto_paint_enabled: true,
+      auto_paint_reserve_ap: 75, auto_paint_mode: 'all', auto_paint_target_layers: 2,
       auto_paint_targets: { rects: [], cells: [] }, auto_paint_strategy: 'defend',
       auto_paint_strategy_faction_id: 0, auto_paint_version: 4,
     });
@@ -992,7 +972,7 @@ describe('AutoPaintModal', () => {
       container as unknown as Element);
     show(makeUser({ id: 1 }));
     await flushEffects();
-    await click('75%');
+    await input('温存するAP', '75');
     await click('設定保存');
     expect(refresh).toHaveBeenCalledOnce();
     if (scenario === '本人変更') show(makeUser({ id: 2 }));
@@ -1047,7 +1027,7 @@ describe('AutoPaintModal', () => {
     );
     await flushEffects();
 
-    findButtonsByText(container, '75%')[0].click();
+    await input('温存するAP', '75');
     await flushEffects();
     findButtonsByText(container, '設定保存')[0].click();
     await flushEffects();
@@ -1060,9 +1040,7 @@ describe('AutoPaintModal', () => {
     deferred.resolve({
       ok: true,
       auto_paint_enabled: true,
-      auto_paint_pct: 75,
-      auto_paint_ap_mode: 'ratio',
-      auto_paint_reserve_ap: 0,
+      auto_paint_reserve_ap: 75,
       auto_paint_mode: 'all',
       auto_paint_target_layers: 2,
       auto_paint_targets: { rects: [], cells: [] },

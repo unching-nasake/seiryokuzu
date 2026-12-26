@@ -277,8 +277,6 @@ describe('api client', () => {
         JSON.stringify({
           ok: true,
           auto_paint_enabled: true,
-          auto_paint_pct: 50,
-          auto_paint_ap_mode: 'all',
           auto_paint_reserve_ap: 0,
           auto_paint_mode: 'targeted',
           auto_paint_target_layers: 1,
@@ -302,7 +300,7 @@ describe('api client', () => {
 
     await api.updateAutoPaint({
       enabled: true,
-      pct: 50,
+      reserve_ap: 100,
       mode: 'targeted',
       target_layers: 1,
       targets: { rects: [], cells, alliance_support: false },

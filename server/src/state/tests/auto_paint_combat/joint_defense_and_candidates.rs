@@ -90,8 +90,8 @@ async fn invade_switches_for_both_the_last_attacker_and_next_member_only_after_l
             }
         }
         for uid in [1, 4] {
-            sqlx::query("INSERT INTO users (id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,auto_paint_mode,auto_paint_strategy,auto_paint_strategy_faction_id,auto_paint_target_layers,created_at)
-                         VALUES (?,?,'h',6,1,1,100,'all','invade',?,1,?)")
+            sqlx::query("INSERT INTO users (id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_reserve_ap,auto_paint_mode,auto_paint_strategy,auto_paint_strategy_faction_id,auto_paint_target_layers,created_at)
+                         VALUES (?,?,'h',6,1,1,0,'all','invade',?,1,?)")
                 .bind(uid).bind(format!("U{uid}")).bind(target).bind(&now)
                 .execute(&state.pool).await.unwrap();
         }
@@ -178,7 +178,7 @@ async fn auto_paint_invade_continues_to_other_war_opponent_after_target_extincti
     }
     // 勢力2を標的に指定した Invade ユーザーに十分な AP (6) を持たせる
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_strategy_faction_id, auto_paint_target_layers, created_at) VALUES (1, 'invader', 'h', 6, 1, 1, 100, 'all', 'invade', 2, 1, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_strategy_faction_id, auto_paint_target_layers, created_at) VALUES (1, 'invader', 'h', 6, 1, 1, 0, 'all', 'invade', 2, 1, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -234,7 +234,7 @@ async fn auto_paint_skips_pre_extinct_faction_ghost_cells_without_wasting_ap() {
     .unwrap();
     // 勢力1のユーザーは (6,5) を標的指定した自動塗り（AP=10）
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_targets, auto_paint_target_layers, created_at) VALUES (1, 'attacker', 'h', 10, 1, 1, 100, 'targeted', '[[6,5]]', 1, ?), (2, 'doomed', 'h', 0, 2, 0, 100, 'all', '[]', 1, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_targets, auto_paint_target_layers, created_at) VALUES (1, 'attacker', 'h', 10, 1, 1, 0, 'targeted', '[[6,5]]', 1, ?), (2, 'doomed', 'h', 0, 2, 0, 0, 'all', '[]', 1, ?)",
     )
     .bind(&now)
     .bind(&now)
@@ -331,10 +331,10 @@ async fn ally_advance_in_same_tick_opens_attack_candidate_for_joint_participant(
     // ユーザー3(AllyB): AP 1（(11,10) の空き地を1マス前進するだけ）
     // ユーザー1(AllyA): invade 方針・AP 10（同盟Bの前進で開いた (12,10) への攻撃経路を同Tick内で拾う）
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES \
-         (3, 'ally_b_u', 'h', 1, 3, 1, 100, 'all', 1, 'default', 0, ?),\
-         (1, 'ally_a_u', 'h', 10, 1, 1, 100, 'all', 1, 'invade', 2, ?),\
-         (2, 'enemy_u', 'h', 0, 2, 0, 100, 'all', 1, 'default', 0, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES \
+         (3, 'ally_b_u', 'h', 1, 3, 1, 0, 'all', 1, 'default', 0, ?),\
+         (1, 'ally_a_u', 'h', 10, 1, 1, 0, 'all', 1, 'invade', 2, ?),\
+         (2, 'enemy_u', 'h', 0, 2, 0, 0, 'all', 1, 'default', 0, ?)",
     )
     .bind(&now)
     .bind(&now)
@@ -434,7 +434,7 @@ async fn extinct_enemy_cleared_cells_invalidate_deferred_in_all_and_targeted_mod
         .to_string();
         // AP=4: (11,10)は敵10APで保留 -> (10,11)を3APで奪取しF2滅亡 -> (11,10)が空き地1APになり残り1APで確保できる
         sqlx::query(
-            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES (1, 'att', 'h', 4, 1, 1, 100, ?, 1, ?, 'default', ?), (2, 'def', 'h', 0, 2, 0, 100, 'all', 1, '{}', 'default', ?)",
+            "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES (1, 'att', 'h', 4, 1, 1, 0, ?, 1, ?, 'default', ?), (2, 'def', 'h', 0, 2, 0, 0, 'all', 1, '{}', 'default', ?)",
         )
         .bind(mode)
         .bind(&targets_json)
@@ -504,7 +504,7 @@ async fn auto_paint_adjacent_attempt_limit_preserves_lower_tiers() {
         let targets = serde_json::json!({
             "rects": [{"x1": 0, "y1": 0, "x2": 71, "y2": 59}], "cells": []
         });
-        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'att', 'h', 2, 1, 1, 100, ?, 1, ?, ?)")
+        sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'att', 'h', 2, 1, 1, 0, ?, 1, ?, ?)")
             .bind(mode).bind(targets.to_string()).bind(&now).execute(&state.pool).await.unwrap();
 
         for ap in [2, 1] {
@@ -631,11 +631,11 @@ async fn auto_paint_refreshes_dirty_ally_connectivity_before_supporter_turn() {
             };
             let c_ap = if bridge_cut { 10 } else { 0 };
             sqlx::query(
-                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES \
-                 (3, 'enemy_c', 'h', ?, 3, 1, 100, 'targeted', 1, ?, 'default', ?),\
-                 (1, 'ally_a', 'h', 11, 1, 1, 100, ?, 1, ?, 'default', ?),\
-                 (2, 'ally_b', 'h', 0, 2, 1, 100, 'all', 1, '{}', 'default', ?),\
-                 (4, 'enemy_d', 'h', 0, 4, 0, 100, 'all', 1, '{}', 'default', ?)",
+                "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES \
+                 (3, 'enemy_c', 'h', ?, 3, 1, 0, 'targeted', 1, ?, 'default', ?),\
+                 (1, 'ally_a', 'h', 11, 1, 1, 0, ?, 1, ?, 'default', ?),\
+                 (2, 'ally_b', 'h', 0, 2, 1, 0, 'all', 1, '{}', 'default', ?),\
+                 (4, 'enemy_d', 'h', 0, 4, 0, 0, 'all', 1, '{}', 'default', ?)",
             )
             .bind(c_ap).bind(&c_targets).bind(&now)
             .bind(mode).bind(&a_targets).bind(&now)
@@ -767,10 +767,10 @@ async fn check_support_order(lose_enclave: bool, off_first: bool) {
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at) VALUES
-         (2, 'enemy_u', 'h', 2, 2, 1, 100, 'targeted', 'invade', 1, ?, ?),
-         (10, 'off_u', 'h', 2, 1, 1, 100, 'all', 'invade', 1, '{\"alliance_support\":false}', ?),
-         (11, 'on_u', 'h', 2, 1, 1, 100, 'all', 'invade', 1, '{\"alliance_support\":true}', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at) VALUES
+         (2, 'enemy_u', 'h', 2, 2, 1, 0, 'targeted', 'invade', 1, ?, ?),
+         (10, 'off_u', 'h', 2, 1, 1, 0, 'all', 'invade', 1, '{\"alliance_support\":false}', ?),
+         (11, 'on_u', 'h', 2, 1, 1, 0, 'all', 'invade', 1, '{\"alliance_support\":true}', ?)",
     )
     .bind(&enemy_targets)
     .bind(&now)
@@ -835,10 +835,10 @@ async fn defense_retries_after_joint_port_opens() {
             .execute(&mut *tx).await.unwrap();
         sqlx::query("UPDATE users SET auto_paint_strategy='defend',auto_paint_target_layers=2,auto_paint_targets='{}' WHERE id=1")
             .execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_reserve_ap,
             auto_paint_mode,auto_paint_strategy,auto_paint_target_layers,auto_paint_targets,created_at) VALUES
-            (3,'port','h',1,3,?,100,'targeted','default',1,?,'2026'),
-            (4,'second','h',1,1,1,100,'all','defend',2,'{}','2026')")
+            (3,'port','h',1,3,?,0,'targeted','default',1,?,'2026'),
+            (4,'second','h',1,1,1,0,'all','defend',2,'{}','2026')")
             .bind(open).bind(serde_json::json!({"rects":[],"cells":[{"x":4,"y":1}]}).to_string())
             .execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
@@ -873,10 +873,10 @@ async fn invade_retries_inland_enemy_after_remote_port_opens() {
             cfg.core_distance_rate = 0.0;
         }
         let (x,y) = destination.unwrap_or((4,1));
-        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_reserve_ap,
             auto_paint_mode,auto_paint_strategy,auto_paint_target_layers,auto_paint_targets,created_at) VALUES
-            (3,'port','h',1,1,?,100,'targeted','default',1,?,'2026'),
-            (4,'second','h',1,1,1,100,'all','invade',1,'{}','2026')")
+            (3,'port','h',1,1,?,0,'targeted','default',1,?,'2026'),
+            (4,'second','h',1,1,1,0,'all','invade',1,'{}','2026')")
             .bind(destination.is_some()).bind(serde_json::json!({"cells":[{"x":x,"y":y}],"rects":[]}).to_string())
             .execute(&state.pool).await.unwrap();
         *state.auto_paint_deferred_user_ids.lock() = vec![1,3,4];

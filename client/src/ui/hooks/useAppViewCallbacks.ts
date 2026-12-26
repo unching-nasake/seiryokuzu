@@ -1,6 +1,5 @@
 import { Dispatch, StateUpdater, useCallback, useEffect } from 'preact/hooks';
 import { BoardGLRenderer } from '../../renderer/glRenderer';
-import { formatAp } from '../../shared/apFormat';
 import { formatAutoPaintApSummary } from '../../shared/autoPaint';
 import { AutoPaintDraft, FactionSummary, HoverInfo, UserProfile } from '../../shared/protocol';
 import { playSelectSound, setSoundMuted } from '../../shared/sound';
@@ -117,9 +116,7 @@ export function useAppViewCallbacks({
           ? ' / 防衛'
           : '';
   const autoPaintApLabel =
-    user?.auto_paint_ap_mode === 'reserve'
-      ? `${formatAp(user.auto_paint_reserve_ap ?? 50)}AP温存・余剰消費`
-      : `${formatAutoPaintApSummary('ratio', user?.auto_paint_pct ?? 50, 50)}消費`;
+    formatAutoPaintApSummary(user?.auto_paint_reserve_ap);
   const autoPaintStatus = isAutoPaintRunning
     ? `自動塗り稼働中（${user?.auto_paint_mode === 'targeted' ? '範囲' : '通常'}${autoPaintStrategyLabel} / ${autoPaintApLabel}）— ${isTouchUi ? 'タップ' : 'クリック'}して設定変更`
     : user && user.faction_id > 0 && user.faction_allow_auto_paint === false

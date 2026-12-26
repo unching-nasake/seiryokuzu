@@ -32,14 +32,14 @@ async fn auto_paint_capture_enemy_core_notifies_defender_with_cooldown() {
 
     let now = Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, created_at) VALUES (1, 'att_auto', 'h', 100, 1, 1, 100, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, created_at) VALUES (1, 'att_auto', 'h', 100, 1, 1, 0, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, created_at) VALUES (2, 'def_auto', 'h', 100, 2, 0, 50, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, created_at) VALUES (2, 'def_auto', 'h', 100, 2, 0, 10, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -143,14 +143,14 @@ async fn auto_paint_capture_enemy_core_does_not_consume_cooldown_when_defender_o
 
     let now = Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, created_at) VALUES (1, 'att_off', 'h', 100, 1, 1, 100, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, created_at) VALUES (1, 'att_off', 'h', 100, 1, 1, 0, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, created_at) VALUES (2, 'def_off', 'h', 100, 2, 0, 50, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, created_at) VALUES (2, 'def_off', 'h', 100, 2, 0, 10, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -236,7 +236,7 @@ async fn auto_paint_enemy_capture_records_target_faction_log() {
 
     let now = Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, created_at) VALUES (1, 'att_log', 'h', 50, 1, 1, 100, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, created_at) VALUES (1, 'att_log', 'h', 50, 1, 1, 0, ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -308,7 +308,7 @@ async fn auto_paint_targeted_never_paints_unwarred_enemy_and_works_with_zero_ter
     .to_string();
 
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'zero_u1', 'h', 10, 1, 1, 100, 'targeted', 1, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'zero_u1', 'h', 10, 1, 1, 0, 'targeted', 1, ?, ?)",
     )
     .bind(&targets_json)
     .bind(&now)
@@ -372,7 +372,7 @@ async fn tick_extinction_broadcasts_faction_extinct_before_diffs_and_skips_auto_
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, created_at) VALUES (1, 'att_u', 'h', 50, 1, 1, 100, 'all', ?), (2, 'def_u', 'h', 1, 2, 1, 100, 'all', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, created_at) VALUES (1, 'att_u', 'h', 50, 1, 1, 0, 'all', ?), (2, 'def_u', 'h', 1, 2, 1, 0, 'all', ?)",
     )
     .bind(&now)
     .bind(&now)
@@ -489,7 +489,7 @@ async fn auto_paint_extinction_preserves_third_faction_old_core_history_on_captu
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, created_at) VALUES (1, 'att_u', 'h', 50, 1, 1, 100, 'all', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, created_at) VALUES (1, 'att_u', 'h', 50, 1, 1, 0, 'all', ?)",
     )
     .bind(&now)
     .execute(&state.pool)
@@ -602,7 +602,7 @@ async fn auto_paint_targeted_skips_non_adjacent_enemy_and_captures_after_enclave
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'target_u', 'h', 20, 1, 1, 100, 'targeted', 1, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, created_at) VALUES (1, 'target_u', 'h', 20, 1, 1, 0, 'targeted', 1, ?, ?)",
     )
     .bind(&enemy_only_targets)
     .bind(&now)
@@ -678,7 +678,7 @@ async fn auto_paint_invade_targets_only_enemies_and_conserves_ap() {
         .execute(&state.pool).await.unwrap();
 
     // 1. All モード × invade（特定勢力 2 指定）: 勢力 2 の (11,10) のみ奪取し、勢力 3 (9,10)・空き地・重ね塗りは行わず AP 温存
-    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'inv_u', 'h', 20, 1, 1, 100, 'all', 5, '{}', 'invade', 2, ?)")
+    sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, auto_paint_strategy_faction_id, created_at) VALUES (1, 'inv_u', 'h', 20, 1, 1, 0, 'all', 5, '{}', 'invade', 2, ?)")
         .bind(&now)
         .execute(&state.pool).await.unwrap();
 
@@ -797,7 +797,7 @@ async fn auto_paint_increments_war_capture_counts() {
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_ap_mode, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES (1, 'ap_u1', 'h', 20, 1, 1, 100, 'ratio', 'targeted', 1, ?, 'invade', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_ap_mode, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES (1, 'ap_u1', 'h', 20, 1, 1, 0, 'reserve', 'targeted', 1, ?, 'invade', ?)",
     )
     .bind(&targets)
     .bind(&now)
@@ -889,7 +889,7 @@ async fn auto_paint_extinction_updates_candidates_and_removes_extinct_enemy() {
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES (1, 'ext_u1', 'h', 50, 1, 1, 100, 'targeted', 1, ?, 'default', ?), (2, 'ext_u2', 'h', 50, 1, 1, 100, 'all', 2, '{}', 'default', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_targets, auto_paint_strategy, created_at) VALUES (1, 'ext_u1', 'h', 50, 1, 1, 0, 'targeted', 1, ?, 'default', ?), (2, 'ext_u2', 'h', 50, 1, 1, 0, 'all', 2, '{}', 'default', ?)",
     )
     .bind(&u1_targets)
     .bind(&now)
@@ -983,7 +983,7 @@ async fn auto_paint_extinction_preserves_survivor_core_connectivity_on_cleared_o
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_pct, auto_paint_mode, auto_paint_strategy, created_at) VALUES (1, 'u1_ext', 'h', 50, 1, 1, 100, 'all', 'invade', ?), (2, 'u2_ext', 'h', 0, 2, 0, 50, 'all', 'default', ?), (3, 'u3_surv', 'h', 1, 3, 1, 100, 'all', 'default', ?)",
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, created_at) VALUES (1, 'u1_ext', 'h', 50, 1, 1, 0, 'all', 'invade', ?), (2, 'u2_ext', 'h', 0, 2, 0, 10, 'all', 'default', ?), (3, 'u3_surv', 'h', 1, 3, 1, 0, 'all', 'default', ?)",
     )
     .bind(&now)
     .bind(&now)

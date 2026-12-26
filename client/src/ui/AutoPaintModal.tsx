@@ -21,15 +21,12 @@ import {
   autoPaintPatchVersions,
   cloneAutoPaintTargets,
   formatAutoPaintApSummary,
-  normalizeAutoPaintPct,
   normalizeAutoPaintReserveAp,
   resolveAutoPaintStrategy,
 } from '../shared/autoPaint';
 import {
-  AutoPaintApMode,
   AutoPaintDraft,
   AutoPaintMode,
-  AutoPaintPctStep,
   AutoPaintRect,
   AutoPaintStrategy,
   AutoPaintTargets,
@@ -48,8 +45,6 @@ export interface AutoPaintClearDraftOptions {
 
 type AutoPaintFieldKey =
   | 'enabled'
-  | 'pct'
-  | 'ap_mode'
   | 'reserve_ap'
   | 'mode'
   | 'target_layers'
@@ -67,7 +62,7 @@ function isAutoPaintFieldEqual(a: AutoPaintDraft, b: AutoPaintDraft, key: AutoPa
 function describeSettings(draft: AutoPaintDraft) {
   const strategy = { default: 'デフォルト', invade: '侵攻', defend: '防衛' }[draft.strategy];
   const mode = draft.mode === 'all' ? `通常 / ${strategy} ${draft.strategy_faction_id ? '#' + draft.strategy_faction_id : ''}` : '範囲';
-  const ap = formatAutoPaintApSummary(draft.ap_mode, draft.pct, draft.reserve_ap);
+  const ap = formatAutoPaintApSummary(draft.reserve_ap);
   const color = (id?: number | null) => id == null ? '' : ` 色#${id}`;
   const coords = [
     ...draft.targets.rects.map(r => `(${r.x1},${r.y1})〜(${r.x2},${r.y2})${color(r.color_id)}`),
@@ -166,12 +161,6 @@ export function AutoPaintModal({
   );
   const [autoPaintEnabled, setAutoPaintEnabled] = useState<boolean>(
     resumed?.enabled ?? user?.auto_paint_enabled ?? false
-  );
-  const [autoPaintPct, setAutoPaintPct] = useState<AutoPaintPctStep>(() =>
-    normalizeAutoPaintPct(resumed?.pct ?? user?.auto_paint_pct)
-  );
-  const [autoPaintApMode, setAutoPaintApMode] = useState<AutoPaintApMode>(() =>
-    (resumed?.ap_mode ?? user?.auto_paint_ap_mode) === 'reserve' ? 'reserve' : 'ratio'
   );
   const [autoPaintReserveAp, setAutoPaintReserveAp] = useState<number | ''>(() =>
     normalizeAutoPaintReserveAp(resumed?.reserve_ap ?? user?.auto_paint_reserve_ap)
@@ -283,8 +272,6 @@ export function AutoPaintModal({
     [
       user?.auto_paint_version,
       user?.auto_paint_enabled,
-      user?.auto_paint_pct,
-      user?.auto_paint_ap_mode,
       user?.auto_paint_reserve_ap,
       user?.auto_paint_mode,
       user?.auto_paint_target_layers,
@@ -307,8 +294,6 @@ export function AutoPaintModal({
   const currentDraft: AutoPaintDraft = useMemo(
     () => ({
       enabled: autoPaintEnabled,
-      pct: autoPaintPct,
-      ap_mode: autoPaintApMode,
       reserve_ap: effectiveReserveAp,
       mode: autoPaintMode,
       target_layers: autoPaintTargetLayers,
@@ -318,8 +303,6 @@ export function AutoPaintModal({
     }),
     [
       autoPaintEnabled,
-      autoPaintPct,
-      autoPaintApMode,
       effectiveReserveAp,
       autoPaintMode,
       autoPaintTargetLayers,
@@ -343,8 +326,6 @@ export function AutoPaintModal({
       fieldVersionsRef.current = { ...resumed.fieldVersions };
       editBaseVersionRef.current = resumed.baseVersion ?? user?.auto_paint_version;
       setAutoPaintEnabled(resumed.enabled);
-      setAutoPaintPct(normalizeAutoPaintPct(resumed.pct));
-      setAutoPaintApMode(resumed.ap_mode === 'reserve' ? 'reserve' : 'ratio');
       setAutoPaintReserveAp(normalizeAutoPaintReserveAp(resumed.reserve_ap));
       setAutoPaintMode(resumed.mode);
       setAutoPaintTargetLayers(resumed.target_layers);
@@ -354,8 +335,6 @@ export function AutoPaintModal({
       const nextDirty = new Set<AutoPaintFieldKey>();
       const allKeys: AutoPaintFieldKey[] = [
         'enabled',
-        'pct',
-        'ap_mode',
         'reserve_ap',
         'mode',
         'target_layers',
@@ -381,8 +360,6 @@ export function AutoPaintModal({
     // 下書き解除直後は全項目を同期し、それ以外は未編集の項目だけサーバー最新設定へ追従させて編集中入力を保護する
     if (draftJustCleared) {
       setAutoPaintEnabled(savedBaseline.enabled);
-      setAutoPaintPct(savedBaseline.pct);
-      setAutoPaintApMode(savedBaseline.ap_mode);
       setAutoPaintReserveAp(savedBaseline.reserve_ap);
       setAutoPaintMode(savedBaseline.mode);
       setAutoPaintTargetLayers(savedBaseline.target_layers);
@@ -395,12 +372,6 @@ export function AutoPaintModal({
     } else {
       if (curForm.enabled === prevBase.enabled && !dirtyFieldsRef.current.has('enabled')) {
         setAutoPaintEnabled(savedBaseline.enabled);
-      }
-      if (curForm.pct === prevBase.pct && !dirtyFieldsRef.current.has('pct')) {
-        setAutoPaintPct(savedBaseline.pct);
-      }
-      if (curForm.ap_mode === prevBase.ap_mode && !dirtyFieldsRef.current.has('ap_mode')) {
-        setAutoPaintApMode(savedBaseline.ap_mode);
       }
       if (
         autoPaintReserveApRef.current !== '' &&
@@ -448,8 +419,6 @@ export function AutoPaintModal({
   useEffect(() => {
     const allKeys: AutoPaintFieldKey[] = [
       'enabled',
-      'pct',
-      'ap_mode',
       'reserve_ap',
       'mode',
       'target_layers',
@@ -656,8 +625,6 @@ export function AutoPaintModal({
     manual.setRectColor(null);
     setUndo(null);
     setAutoPaintEnabled(savedBaseline.enabled);
-    setAutoPaintPct(savedBaseline.pct);
-    setAutoPaintApMode(savedBaseline.ap_mode);
     setAutoPaintReserveAp(savedBaseline.reserve_ap);
     setAutoPaintMode(savedBaseline.mode);
     setAutoPaintTargetLayers(savedBaseline.target_layers);
@@ -672,8 +639,6 @@ export function AutoPaintModal({
 
   const handleSaveAutoPaint = async (
     enabled: boolean,
-    pct: AutoPaintPctStep,
-    apMode: AutoPaintApMode = autoPaintApMode,
     reserveAp: number = effectiveReserveAp,
     mode: AutoPaintMode = autoPaintMode,
     targetLayers: number = autoPaintTargetLayers,
@@ -698,7 +663,6 @@ export function AutoPaintModal({
       );
       return;
     }
-    const normalizedPct = normalizeAutoPaintPct(pct);
     const normalizedReserve = normalizeAutoPaintReserveAp(reserveAp);
     const patchPayload: Parameters<typeof api.updateAutoPaint>[0] = {
       expected_faction_id: user?.faction_id ?? 0,
@@ -709,12 +673,6 @@ export function AutoPaintModal({
       const dirty = dirtyFieldsRef.current;
       if (dirty.has('enabled') || enabled !== savedBaseline.enabled) {
         patchPayload.enabled = enabled;
-      }
-      if (dirty.has('pct') || normalizedPct !== savedBaseline.pct) {
-        patchPayload.pct = normalizedPct;
-      }
-      if (dirty.has('ap_mode') || apMode !== savedBaseline.ap_mode) {
-        patchPayload.ap_mode = apMode;
       }
       if (dirty.has('reserve_ap') || normalizedReserve !== savedBaseline.reserve_ap) {
         patchPayload.reserve_ap = normalizedReserve;
@@ -804,8 +762,6 @@ export function AutoPaintModal({
       if (mountedRef.current && isLatestModalSave && !isStaleResponse) {
         setResult('success');
         setAutoPaintEnabled(res.auto_paint_enabled);
-        setAutoPaintPct(normalizeAutoPaintPct(res.auto_paint_pct));
-        setAutoPaintApMode(res.auto_paint_ap_mode === 'reserve' ? 'reserve' : 'ratio');
         setAutoPaintReserveAp(normalizeAutoPaintReserveAp(res.auto_paint_reserve_ap));
         setAutoPaintMode(res.auto_paint_mode);
         setAutoPaintTargetLayers(res.auto_paint_target_layers);
@@ -851,8 +807,6 @@ export function AutoPaintModal({
             ? '重ね塗りなし'
             : `${effSavedLayers}層まで`;
       const apLabel = formatAutoPaintApSummary(
-        res.auto_paint_ap_mode === 'reserve' ? 'reserve' : 'ratio',
-        res.auto_paint_pct,
         res.auto_paint_reserve_ap
       );
       const modeAndStrategyLabel =
@@ -882,7 +836,7 @@ export function AutoPaintModal({
   };
 
   const save = (targets: AutoPaintTargets) => {
-    void handleSaveAutoPaint(autoPaintEnabled, autoPaintPct, autoPaintApMode,
+    void handleSaveAutoPaint(autoPaintEnabled,
       effectiveReserveAp, autoPaintMode, autoPaintTargetLayers, targets);
   };
   const editable = Boolean(user && myFactionId > 0 && allowAutoPaint && !isPhaseLocked && !busy);
@@ -1021,8 +975,6 @@ export function AutoPaintModal({
                         onClick={() => {
                           void handleSaveAutoPaint(
                             false,
-                            autoPaintPct,
-                            autoPaintApMode,
                             effectiveReserveAp,
                             autoPaintMode,
                             autoPaintTargetLayers,
@@ -1115,18 +1067,14 @@ export function AutoPaintModal({
                     />
                   )}
 
-                  {/* AP消費方式 */}
+                  {/* 温存AP */}
                   <AutoPaintApSection
-                    autoPaintApMode={autoPaintApMode}
-                    autoPaintPct={autoPaintPct}
                     autoPaintReserveAp={autoPaintReserveAp}
                     effectiveReserveAp={effectiveReserveAp}
                     savedBaselineReserveAp={savedBaseline.reserve_ap}
                     maxAp={user.max_ap}
                     busy={busy}
                     isPhaseLocked={isPhaseLocked}
-                    onChangeApMode={setAutoPaintApMode}
-                    onChangePct={setAutoPaintPct}
                     onChangeReserveAp={setAutoPaintReserveAp}
                   />
 

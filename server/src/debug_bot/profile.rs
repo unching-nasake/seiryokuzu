@@ -87,7 +87,7 @@ pub enum FactionApPlan {
     },
     /// 防衛または好機待機のため平時でも一定 AP を温存中
     DefenseReserve { target_ap: i64 },
-    /// 備蓄後の開戦直後（自動塗り 100% で一気に放出する期間）
+    /// 備蓄後の開戦直後（自動塗りの温存を0 APにして一気に放出する期間）
     OffensiveBurst { until_step: u64 },
 }
 

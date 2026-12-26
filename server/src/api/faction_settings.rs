@@ -1200,8 +1200,12 @@ pub async fn update_auto_paint(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(payload): Json<AutoPaintConfigPayload>,
+    Json(mut payload): Json<AutoPaintConfigPayload>,
 ) -> Response {
+    // 旧割合画面が添える非表示の温存額は、検証・競合判定・保存の対象外。
+    if payload.ap_mode == Some(crate::board::AutoPaintApMode::Ratio) {
+        payload.reserve_ap = None;
+    }
     let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
         Ok(id) => id,
         Err(r) => return r,
@@ -1279,7 +1283,7 @@ pub async fn update_auto_paint(
     let row = match sqlx::query(
         r#"
         SELECT u.faction_id, u.auto_paint_versions, u.auto_paint_enabled, u.auto_paint_pct,
-               u.auto_paint_ap_mode, u.auto_paint_reserve_ap,
+               u.auto_paint_reserve_ap,
                u.auto_paint_mode, u.auto_paint_target_layers, u.auto_paint_targets,
                u.auto_paint_strategy, u.auto_paint_strategy_faction_id,
                f.id AS active_faction_id, f.allow_auto_paint
@@ -1375,11 +1379,8 @@ pub async fn update_auto_paint(
         }
     }
 
-    let final_ap_mode = payload.ap_mode.unwrap_or_else(|| {
-        crate::board::AutoPaintApMode::from_db(
-            row.get::<String, _>("auto_paint_ap_mode").as_str(),
-        )
-    });
+    // 旧クライアントの割合指定は受理しても消費方式は戻さない。
+    let final_ap_mode = crate::board::AutoPaintApMode::Reserve;
     let final_reserve_ap = payload.reserve_ap.unwrap_or_else(|| {
         row.get::<i64, _>("auto_paint_reserve_ap")
             .clamp(0, crate::board::MAX_AUTO_PAINT_RESERVE_AP)

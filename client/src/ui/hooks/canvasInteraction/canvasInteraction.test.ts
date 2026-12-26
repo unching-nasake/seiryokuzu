@@ -40,7 +40,6 @@ function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
     username: 'tester',
     faction_id: 2,
     auto_paint_enabled: false,
-    auto_paint_pct: 0,
     permissions: {
       is_leader: false,
       is_vice_leader: false,

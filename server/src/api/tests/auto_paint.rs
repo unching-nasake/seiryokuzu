@@ -4,6 +4,51 @@ use crate::board::Board;
 use crate::db::init_memory_db;
 
 #[tokio::test]
+async fn migrate_schema_v39_rejects_only_stale_converted_fields() {
+    let pool = init_memory_db().await.unwrap();
+    let state = Arc::new(AppState::new(test_config(), pool,
+        Board::from_terrain(50, 50, &vec![1; 2500]), MapGenParams::default_with_seed(1), 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr = SocketAddr::from(([127, 0, 0, 32], 10000));
+    for token in ["legacy", "reserved"] {
+        insert_test_user(&state.pool, token, token).await;
+    }
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(1,1,'A',1,1,'x')",
+        "INSERT INTO faction_members(faction_id,user_id,joined_at) SELECT 1,id,'x' FROM users",
+        r#"UPDATE users SET faction_id=1, auto_paint_reserve_ap=45,
+           auto_paint_ap_mode=CASE username WHEN 'legacy' THEN 'ratio' ELSE 'reserve' END,
+           auto_paint_versions='{"version":7,"target_layers":3,"reserve_ap":5,"membership_reset":true}'"#,
+        "PRAGMA user_version=38",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    crate::db::migrate_test_db(&state.pool).await.unwrap();
+    let patch = |token, version, reserve_ap, target_layers| update_auto_paint(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token),
+        Json(AutoPaintConfigPayload {
+            expected_faction_id: Some(1), base_version: Some(version), reserve_ap, target_layers,
+            ..Default::default()
+        }),
+    );
+    let versions: String = sqlx::query_scalar("SELECT auto_paint_versions FROM users WHERE username='legacy'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&versions).unwrap(), serde_json::json!({
+        "version":8,"ap_mode":8,"reserve_ap":8,"target_layers":3,"membership_reset":true
+    }));
+    assert_eq!(patch("legacy", 7, Some(0), None).await.status(), StatusCode::CONFLICT);
+    assert_eq!(patch("legacy", 7, None, Some(2)).await.status(), StatusCode::OK);
+    for (token, version, amount) in [("legacy", 9, 100), ("reserved", 7, 45)] {
+        let me = body_2000_check(get_me(ConnectInfo(addr), State(state.clone()), auth_headers(token)).await).await;
+        assert_eq!(me["auto_paint_version"], version);
+        assert_eq!(me["auto_paint_reserve_ap"], amount);
+        let saved = patch(token, version, Some(0), None).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(body_2000_check(saved).await["auto_paint_reserve_ap"], 0);
+    }
+}
+
+#[tokio::test]
 async fn update_auto_paint_targeted_normalizes_and_validates() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
@@ -661,7 +706,7 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
     assert_eq!(me_json["auto_paint_ap_mode"], "reserve");
     assert_eq!(me_json["auto_paint_reserve_ap"], 60);
 
-    // 4. ap_mode を Ratio(100%) へ切り替え、reserve_ap を省略しても 60 が保持されること
+    // 4. 旧端末から割合指定が届いても温存60 APを維持する
     let res_ratio = update_auto_paint(
         ConnectInfo(addr),
         State(state.clone()),
@@ -688,8 +733,53 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
         .unwrap();
     let ratio_json: serde_json::Value = serde_json::from_slice(&ratio_body).unwrap();
     assert_eq!(ratio_json["auto_paint_pct"], 100);
-    assert_eq!(ratio_json["auto_paint_ap_mode"], "ratio");
+    assert_eq!(ratio_json["auto_paint_ap_mode"], "reserve");
     assert_eq!(ratio_json["auto_paint_reserve_ap"], 60);
+}
+
+#[tokio::test]
+async fn update_auto_paint_ap_mode_ignores_hidden_ratio_reserve() {
+    let pool = init_memory_db().await.unwrap();
+    let state = Arc::new(AppState::new(test_config(), pool,
+        Board::from_terrain(50, 50, &vec![1; 2500]), MapGenParams::default_with_seed(1), 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr = SocketAddr::from(([127, 0, 0, 32], 10000));
+    insert_test_user(&state.pool, "ap_mode_u", "tok_ap_mode").await;
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(1,1,'A',1,1,'x')",
+        "INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,1,'x')",
+        "UPDATE users SET faction_id=1, auto_paint_reserve_ap=60",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    // 旧端末が非表示の0を添えても、版の有無にかかわらず温存額とその版を維持する。
+    let mut version = 0;
+    let before = version;
+    for with_version in [false, true] {
+        let res = update_auto_paint(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ap_mode"),
+            Json(AutoPaintConfigPayload {
+                expected_faction_id: Some(1), base_version: with_version.then_some(version),
+                ap_mode: Some(crate::board::AutoPaintApMode::Ratio), pct: Some(25),
+                reserve_ap: Some(0), ..Default::default()
+            })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_2000_check(res).await;
+        assert_eq!(body["auto_paint_reserve_ap"], 60);
+        version = body["auto_paint_version"].as_u64().unwrap();
+    }
+    for (ap_mode, amount, base) in [
+        (None, 0, before),
+        (None, 60, version + 1),
+        (Some(crate::board::AutoPaintApMode::Reserve), 0, version + 2),
+    ] {
+        let res = update_auto_paint(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ap_mode"),
+            Json(AutoPaintConfigPayload {
+                expected_faction_id: Some(1), base_version: Some(base), ap_mode,
+                reserve_ap: Some(amount), ..Default::default()
+            })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_2000_check(res).await["auto_paint_reserve_ap"], amount);
+    }
 }
 
 #[tokio::test]
@@ -1470,7 +1560,8 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
         Json(AutoPaintConfigPayload {
             expected_faction_id: Some(1),
             enabled: Some(true),
-            pct: Some(100),
+            reserve_ap: Some(0),
+            target_layers: Some(1),
             mode: Some(crate::board::AutoPaintMode::All),
             base_version: Some(joined_ver),
             ..Default::default()
@@ -1571,6 +1662,8 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
             .await
             .unwrap();
     assert_eq!(db_enabled, 0);
+    assert_eq!(ap_before, 20);
+    let before = state.board.read().cells.clone();
 
     let changed = state.run_auto_paint_tick(1).await.unwrap();
     assert!(changed.is_empty());
@@ -1580,6 +1673,24 @@ async fn rejoin_then_faction_disables_allows_personal_off_with_version() {
         .await
         .unwrap();
     assert_eq!(ap_after, ap_before);
+    assert_eq!(state.board.read().cells, before);
+
+    // 同一盤面・APで個人設定だけをONに戻すと隣接する空き地を塗れる。
+    let on = update_auto_paint(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_rejoin_off_member"),
+        Json(AutoPaintConfigPayload {
+            expected_faction_id: Some(1), enabled: Some(true),
+            base_version: off_body["auto_paint_version"].as_u64(),
+            ..Default::default()
+        }),
+    ).await;
+    assert_eq!(on.status(), StatusCode::OK);
+    assert!(!state.run_auto_paint_tick(1).await.unwrap().is_empty());
+    assert!(state.board.read().cells.iter().zip(&before)
+        .any(|(new, old)| old.faction_id == 0 && new.faction_id == 1));
+    let ap_on: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = ?")
+        .bind(member_id).fetch_one(&state.pool).await.unwrap();
+    assert!(ap_on < ap_before);
 }
 
 #[tokio::test]

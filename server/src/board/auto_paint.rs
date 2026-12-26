@@ -12,12 +12,12 @@ pub const AUTO_PAINT_PCT_STEPS: [i64; 4] = [25, 50, 75, 100];
 /// 自動塗りの温存AP設定上限
 pub const MAX_AUTO_PAINT_RESERVE_AP: i64 = 9_999;
 
-/// 自動塗りのAP消費方式
+/// 旧クライアントとの通信用。割合指定も温存方式で処理する。
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoPaintApMode {
-    #[default]
     Ratio,
+    #[default]
     Reserve,
 }
 
@@ -55,18 +55,9 @@ pub fn normalize_auto_paint_pct(pct: i64) -> i64 {
     }
 }
 
-/// AP消費方式と現在APに応じた自動塗り予算APを計算する
-pub fn compute_auto_paint_budget(
-    cur_ap: i64,
-    ap_mode: AutoPaintApMode,
-    pct: i64,
-    reserve_ap: i64,
-) -> i64 {
-    let ap = cur_ap.max(0);
-    match ap_mode {
-        AutoPaintApMode::Ratio => (ap * normalize_auto_paint_pct(pct)) / 100,
-        AutoPaintApMode::Reserve => (ap - reserve_ap.max(0)).max(0),
-    }
+/// 補充後のAPから温存分を除いた額だけを自動塗りに使う。
+pub fn compute_auto_paint_budget(cur_ap: i64, reserve_ap: i64) -> i64 {
+    (cur_ap.max(0) - reserve_ap.max(0)).max(0)
 }
 
 /// 自動塗りの対象範囲モード

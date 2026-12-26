@@ -20,8 +20,8 @@ async fn overseas_paint_state(mode: &str, board: Board) -> AppState {
                  VALUES (1, 1, 2, 2, '2026')")
         .execute(&state.pool).await.unwrap();
     sqlx::query("INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled,
-                 auto_paint_pct, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at)
-                 VALUES (1, 'sailor', 'h', 1, 1, 1, 100, ?, 'invade', 1, ?, '2026')")
+                 auto_paint_reserve_ap, auto_paint_mode, auto_paint_strategy, auto_paint_target_layers, auto_paint_targets, created_at)
+                 VALUES (1, 'sailor', 'h', 1, 1, 1, 0, ?, 'invade', 1, ?, '2026')")
         .bind(mode).bind(targets.to_string()).execute(&state.pool).await.unwrap();
     state
 }

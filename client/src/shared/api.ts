@@ -7,8 +7,6 @@ import {
   AdminSeedFactionsResult,
   AdminStatus,
   ApConfig,
-  AutoPaintApMode,
-  AutoPaintPctStep,
   AutoPaintTargets,
   CellMetaResponse,
   CEASEFIRE_TERMS_DISPLAY_VERSION,
@@ -98,8 +96,6 @@ export interface NotificationsListResponse {
 export interface AutoPaintConfigResponse {
   ok: boolean;
   auto_paint_enabled: boolean;
-  auto_paint_pct: AutoPaintPctStep;
-  auto_paint_ap_mode: AutoPaintApMode;
   auto_paint_reserve_ap: number;
   auto_paint_mode: 'all' | 'targeted';
   auto_paint_target_layers: number;
@@ -581,8 +577,6 @@ export const api = {
   updateAutoPaint: (
     payload: {
       enabled?: boolean;
-      pct?: AutoPaintPctStep;
-      ap_mode?: AutoPaintApMode;
       reserve_ap?: number;
       mode?: 'all' | 'targeted';
       target_layers?: number;
