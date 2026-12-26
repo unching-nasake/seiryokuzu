@@ -220,9 +220,15 @@ async fn reconcile_board_and_db_repairs_members_leaders_diplomacy_sea_and_preser
     .unwrap();
 
     let ap_cfg = crate::state::ApConfig::default();
-    reconcile_board_and_db_on_startup(&pool, 1, &mut board, &ap_cfg)
-        .await
-        .unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,2,1,?)")
+        .bind(&now).execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        reconcile_board_and_db_on_startup(&pool, 1, &mut board, &ap_cfg).await.unwrap();
+        let events: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT faction_a,faction_b,json_extract(payload_json,'$.reason') FROM timelapse_events WHERE kind='protectorate_ended'",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(events, vec![(2, 1, "extinct".into())]);
+    }
 
     for sql in [
         "SELECT id FROM alliances",
