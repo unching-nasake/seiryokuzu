@@ -342,7 +342,7 @@ pub(in crate::state) async fn fetch_alliances_snapshot_json<'e>(
     let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
         "SELECT a.id, a.name, a.color_id, m.faction_id
          FROM alliances a
-         JOIN alliance_members m ON a.id = m.alliance_id
+         JOIN live_alliance_members m ON a.id = m.alliance_id AND a.season_id=m.season_id
          WHERE a.season_id = ?
          ORDER BY a.id ASC, m.designated DESC, m.id ASC",
     )
@@ -1515,4 +1515,21 @@ impl AppState {
             .await?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn both_recording_rosters_skip_extinct_leaders_before_first_tick() {
+    let pool = crate::db::init_memory_db().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at,is_extinct) VALUES
+          (1,1,'X',1,1,'x',1),(2,1,'A',2,2,'x',0),(3,1,'Y',3,3,'x',1)",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'同盟',1),(2,1,'消滅',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,2),(1,2,3)",
+    ] { sqlx::query(sql).execute(&mut *tx).await.unwrap(); }
+    let roster = fetch_alliances_snapshot_json(&mut *tx, 1).await.unwrap();
+    let snapshot = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(&mut tx, 1, 0).await.unwrap();
+    let expected = serde_json::json!([{"id":1,"name":"同盟","color_id":1,"members":[2]}]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&roster).unwrap(), expected);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&snapshot).unwrap()["alliances"], expected);
 }

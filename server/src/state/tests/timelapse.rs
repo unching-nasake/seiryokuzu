@@ -1317,12 +1317,17 @@ async fn capture_timelapse_records_alliance_history_only_on_change() {
     .unwrap();
     assert_eq!(count_after_empty, 0);
 
-    // 同盟作成
+    // 復旧で滅亡した旧盟主の席が初回 Tick まで残る。
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at,is_extinct) VALUES
+        (5,1,'X',5,5,'x',1),(10,1,'A',1,1,'x',0),(20,1,'B',2,2,'x',0)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, 1, '北盟', 3)")
         .execute(&state.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id, designated) VALUES (1, 1, 10, 1), (1, 1, 20, 0)")
+    sqlx::query("INSERT INTO alliance_members (season_id, alliance_id, faction_id, designated) VALUES (1, 1, 5, 1), (1, 1, 10, 0), (1, 1, 20, 0)")
         .execute(&state.pool)
         .await
         .unwrap();

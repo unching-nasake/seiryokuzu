@@ -1557,6 +1557,11 @@ async fn regenerate_map_clears_alliance_history_for_current_season_only() {
     .unwrap();
 
     // 現行シーズン (season_id=2) で旧同盟を作成して撮影
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES
+        (10,2,'旧A',1,1,'x'),(20,2,'旧B',2,2,'x')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO alliances (id, season_id, name, color_id) VALUES (1, 2, '旧北盟', 3)")
         .execute(&state.pool)
         .await

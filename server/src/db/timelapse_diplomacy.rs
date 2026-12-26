@@ -221,9 +221,9 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
         let am_rows = sqlx::query(
             r#"
             SELECT alliance_id, faction_id
-            FROM alliance_members
+            FROM live_alliance_members
             WHERE season_id = ?
-            ORDER BY alliance_id ASC, faction_id ASC
+            ORDER BY alliance_id, designated DESC, id
             "#,
         )
         .bind(season_id)
@@ -240,11 +240,12 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
         }
         for r in alliance_rows {
             let id: i64 = r.get("id");
+            let Some(members) = members_by_alliance.remove(&id) else { continue };
             alliances.push(TimelapseAllianceSnapshotEntry {
                 id,
                 name: r.get("name"),
                 color_id: r.get("color_id"),
-                members: members_by_alliance.remove(&id).unwrap_or_default(),
+                members,
             });
         }
     }

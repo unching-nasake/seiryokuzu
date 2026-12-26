@@ -957,6 +957,23 @@ describe('timelapse shared helpers', () => {
     });
   });
 
+  it('復旧後の生存席だけを履歴と外交のどちらからも同じ順位表に反映する', () => {
+    const alliances = [{ id: 1, name: '同盟', color_id: 1, members: [2] }];
+    const diplomacy = [{ from_frame_id: 1, state: { alliances } }];
+    const curr = { totalLandCells: 6, occupiedCells: 6, entries: [{ factionId: 2, territoryCount: 6 }] };
+    const factions = new Map([
+      [1, { id: 1, name: '旧盟主', color_id: 1 }],
+      [2, { id: 2, name: '後継', color_id: 2 }],
+    ]);
+    for (const history of [[], [{ from_frame_id: 1, alliances }]]) {
+      const roster = resolveTimelapseRankingAlliances(history, diplomacy, 1);
+      expect(resolveTimelapseAlliancesForFrame(history, 1, diplomacy)).toEqual(alliances);
+      const result = buildTimelapseAllianceLeaderboardRows(curr, null, factions, 1, roster!, null);
+      expect(result.totalAllianceCount).toBe(1);
+      expect(result.rows[0]).toMatchObject({ memberIds: [2], memberCount: 1, territoryCount: 6 });
+    }
+  });
+
   it('resolveTimelapseRankingAlliances がフレームごとに履歴を優先し、未記録と明示的空配列を区別する', () => {
     // 履歴がフレーム5から始まる録画（途中から開始）
     const history = [
