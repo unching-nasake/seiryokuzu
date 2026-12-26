@@ -534,6 +534,99 @@ describe('MultiSelectBar', () => {
     }
     expect(props.onCancelRun).toHaveBeenCalledTimes(1);
   });
+
+  it('折りたたみ中でも重ね塗りの進捗(completed/total回)を表示し、完了・中断・エラー後や通常複数マス実行も正しく切り替える', async () => {
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      running: false,
+    });
+    await flushEffects();
+
+    const collapseBtn = container.findButtons().find((b) => b.textContent.includes('▼ 畳む'))!;
+    collapseBtn.click();
+    await flushEffects();
+    const aside = container.findAll((el) => el.tagName === 'ASIDE')[0];
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    // 1. 1マス重ね塗り: selectedCount は 1 のまま progress のみ進行
+    renderBar({
+      ...props,
+      selectedCount: 1,
+      running: true,
+      progress: {
+        total: 99,
+        completed: 36,
+        succeeded: 36,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 2, y: 3 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('残り 1 マス (36/99回)');
+    expect(container.findButtons().find((b) => b.textContent.includes('中断'))).toBeDefined();
+
+    renderBar({
+      ...props,
+      selectedCount: 1,
+      running: true,
+      progress: {
+        total: 99,
+        completed: 37,
+        succeeded: 37,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 2, y: 3 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('残り 1 マス (37/99回)');
+
+    // 2. 完了・中断・エラー後 (running: false) は progress が残っていても通常表示に戻る
+    renderBar({
+      ...props,
+      selectedCount: 1,
+      running: false,
+      progress: {
+        total: 99,
+        completed: 37,
+        succeeded: 37,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 2, y: 3 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('選択 1 / 100 マス');
+    expect(container.textContent).not.toContain('(37/99回)');
+
+    // 3. 通常の複数マス実行
+    renderBar({
+      ...props,
+      selectedCount: 3,
+      running: true,
+      progress: {
+        total: 5,
+        completed: 2,
+        succeeded: 2,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 4, y: 5 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('残り 3 マス (2/5回)');
+  });
 });
 
 it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {

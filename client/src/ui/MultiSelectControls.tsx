@@ -329,7 +329,11 @@ export function MultiSelectBar({
             })()}
           </span>
           <span style={{ fontSize: '12px', fontWeight: 700 }}>
-            {running ? `残り ${selectedCount} マス` : `選択 ${selectedCount} / ${maxCells} マス`}
+            {running
+              ? collapsed && progress && progress.total > 0
+                ? `残り ${selectedCount} マス (${progress.completed}/${progress.total}回)`
+                : `残り ${selectedCount} マス`
+              : `選択 ${selectedCount} / ${maxCells} マス`}
           </span>
           {!running && selectedCount > 0 && (
             <span
