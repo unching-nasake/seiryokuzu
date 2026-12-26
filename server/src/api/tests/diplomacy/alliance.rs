@@ -892,6 +892,15 @@ async fn legal_alliance_switch_through_api_and_real_tick_truce_expiry() {
         } else {
             (u_aid, format!("tok_lsw_{join_attackers_alliance}_5"))
         };
+        state.init_vapid_keys().await.unwrap();
+        let mut queue = state.take_push_receiver().unwrap();
+        let target: i64 = sqlx::query_scalar("SELECT leader_user_id FROM factions WHERE id=3")
+            .fetch_one(&state.pool).await.unwrap();
+        let (tx, mut ws) = tokio::sync::mpsc::channel(16);
+        state.register_ws_user_sender(target, format!("tok_lsw_{join_attackers_alliance}_3"), tx);
+        let held = if join_attackers_alliance {
+            Some(state.push_tx.try_reserve_many(state.push_tx.max_capacity()).unwrap())
+        } else { None };
         let inv_resp = change_alliance(
             ConnectInfo(addr),
             State(state.clone()),
@@ -903,6 +912,16 @@ async fn legal_alliance_switch_through_api_and_real_tick_truce_expiry() {
         )
         .await;
         assert_eq!(inv_resp.status(), StatusCode::OK);
+        let mut notice = None;
+        while let Ok(frame) = ws.try_recv() {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+                if value["type"] == "alliance_invited" { notice = Some(value); }
+            }
+        }
+        assert_eq!(notice.unwrap()["push_queued"], !join_attackers_alliance);
+        if join_attackers_alliance { assert!(queue.try_recv().is_err()); }
+        else { assert_eq!(queue.try_recv().unwrap().user_ids, vec![target]); }
+        drop(held);
         let invite_id: i64 = sqlx::query_scalar(
             "SELECT id FROM alliance_invites WHERE season_id=1 AND alliance_id=? AND faction_id=3",
         )

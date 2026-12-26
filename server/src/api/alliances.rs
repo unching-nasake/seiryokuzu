@@ -1061,11 +1061,15 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             state.send_event_to_users(&users, encode_event_json(r#"{"type":"alliance_request_notice"}"#));
             continue;
         }
+        let push_queued = state.enqueue_push_to_users(
+            &users, title, &body, "faction", format!("alliance-{title}-{fid}"),
+        ) > 0;
         state.send_event_to_users(&users, encode_event_json(&json!({
+            "push_queued": push_queued,
             "type":if invite { "alliance_invited" } else { "alliance_notice" },
             "invited":recipient,"title":title,"message":body
         }).to_string()));
-        state.enqueue_push_to_users(&users, title, body, "faction", format!("alliance-{title}-{fid}"));
+
     }
 
     let event = encode_event_json(if private && request_action {

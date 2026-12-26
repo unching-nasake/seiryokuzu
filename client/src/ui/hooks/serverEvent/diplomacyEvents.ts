@@ -62,13 +62,13 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   if (e.type === 'alliance_notice') {
     // 旧サーバーからの申請本文も直接表示しない。
     if (typeof e.title === 'string' && e.title.startsWith('同盟加盟申請')) return true;
-    deps.pushNotification('faction', e.title, e.message, 'info', { pushTarget: true });
+    deps.pushNotification('faction', e.title, e.message, 'info', { pushTarget: e.push_queued !== false });
     return true;
   }
   if (e.type === 'alliance_invited') {
     const u = deps.stateRef.current.user;
     if (u && u.faction_id === e.invited) {
-      deps.pushNotification('faction', '同盟招待', e.message ?? '同盟への招待が届きました。通知から確認できます。', 'info', { pushTarget: true });
+      deps.pushNotification('faction', '同盟招待', e.message ?? '同盟への招待が届きました。通知から確認できます。', 'info', { pushTarget: e.push_queued !== false });
     }
     return true;
   }

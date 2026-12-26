@@ -1139,6 +1139,10 @@ it.each(['active', 'absent', 'unregistered', 'expired', 'offline', 'timeout', 'c
       expect(shown.mock.calls[0][0]).toContain('解除後');
     }
     if (mode === 'active') {
+      controller.pushNotification('faction', '同盟招待', '満杯', 'info', { pushTarget: false, skipToast: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown).toHaveBeenCalledOnce();
+      shown.mockClear();
       // WebSocket のみの通知は、購読が有効でも照合せず表示する。
       controller.syncEndgameBoostAndNotify(false, 1);
       controller.syncEndgameBoostAndNotify(true, 1);
