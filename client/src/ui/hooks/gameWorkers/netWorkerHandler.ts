@@ -416,6 +416,11 @@ function finalizeDirtyRectUpdate(
   deps: NetWorkerHandlerDeps,
   buf: SharedBoardBuffers,
   msg: {
+    recolorOnly?: boolean;
+    bufferGen?: number;
+    boardVersion?: number;
+    boardWidth?: number;
+    boardHeight?: number;
     gpuDirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
     numeric?: number;
     dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number; numeric?: number }>;
@@ -562,15 +567,25 @@ function finalizeDirtyRectUpdate(
     }
   }
   deps.scheduleActiveInspectRefresh();
-  const diffRectsForPlan =
-    msg.dirtyRects && msg.dirtyRects.length > 0
-      ? msg.dirtyRects
-      : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
-  (
-    params.scheduleMultiSelectPlanRef.current as (
-      dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
-    ) => void
-  )(diffRectsForPlan);
+  // 通常塗りの指定色は選択側にあり、現盤面の色バイトは料金・受益国・順序に影響しない。
+  // Worker が全セルを照合した現世代の連続差分だけを除外する。
+  const keepPaintPlan =
+    params.stateRef.current.actionMode === 0 && msg.recolorOnly === true &&
+    !msg.repackOnly && params.boardSyncedRef?.current === true &&
+    Number.isSafeInteger(msg.bufferGen) && msg.bufferGen === params.bufferGenRef.current &&
+    Number.isSafeInteger(msg.boardVersion) &&
+    msg.boardWidth === buf.boardWidth && msg.boardHeight === buf.boardHeight;
+  if (!keepPaintPlan) {
+    const diffRectsForPlan =
+      msg.dirtyRects && msg.dirtyRects.length > 0
+        ? msg.dirtyRects
+        : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
+    (
+      params.scheduleMultiSelectPlanRef.current as (
+        dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
+      ) => void
+    )(diffRectsForPlan);
+  }
   if (params.cessionEditActiveRef.current) {
     params.scheduleAutoPaintSummaryRefreshRef.current();
   } else if (

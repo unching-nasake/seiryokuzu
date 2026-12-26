@@ -1,3 +1,5 @@
+import { makeDeps } from './hooks/gameWorkers/netWorkerHandler.testHelpers';
+import { createNetWorkerMessageHandler } from './hooks/gameWorkers/netWorkerHandler';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { FakeDocument } from './testFakeDom';
@@ -6,6 +8,7 @@ import { buildWarAdjacencyMap } from '../shared/encirclement';
 import { DEFAULT_COST_CONFIG } from '../shared/multiPaint';
 import {
   CELL_BYTES,
+  FALLBACK_PATCH_STRIDE,
   DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   type UserProfile,
@@ -576,6 +579,89 @@ describe('computeMultiSelectPlanDelayMs', () => {
     expect(computeMultiSelectPlanDelayMs(1000, 1150)).toBe(0);
     expect(computeMultiSelectPlanDelayMs(1000, 1300)).toBe(0);
   });
+});
+
+it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず、混合・世代不明なら再計算する SAB=%s', sab => {
+  vi.useFakeTimers();
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', { setTimeout, clearTimeout });
+  const host = doc.body as unknown as Element;
+  const requests: number[] = [];
+  const worker = {
+    postMessage(msg: { type: string; requestId: number }) {
+      if (msg.type === 'planMultiSelect') requests.push(msg.requestId);
+    },
+  };
+  const user = { faction_id: 1, ap: 20, permissions: { can_recolor: true } };
+  const state = {
+    user, boardWidth: 1000, boardHeight: 500, actionMode: 0, season: { phase: 'active' },
+    diplomacy: { wars: [] }, factions: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, initial_core_used: 0 })),
+  };
+  vi.stubGlobal('self', { crossOriginIsolated: sab });
+  const buffers = createBoardBuffers(1000, 500);
+  buffers.rawCells[1001 * CELL_BYTES] = 1;
+  const deps = {
+    user, actionMode: 0, seasonPhase: 'active', stateRef: { current: state },
+    logicWorkerRef: { current: worker }, buffersRef: { current: buffers }, boardSyncedRef: { current: true },
+    timelapseModeRef: { current: false }, autoPaintEditActiveRef: { current: false },
+    selectedInfoRef: { current: null }, notifyInspectListeners: vi.fn(), setSelectedCell: vi.fn(),
+    setEyedropperActive: vi.fn(), setPaintPaletteOpen: vi.fn(), requestOverlayRedraw: vi.fn(),
+    addToast: vi.fn(),
+  };
+  let controller!: ReturnType<typeof useMultiSelectController>;
+  function Host() {
+    controller = useMultiSelectController(deps as unknown as UseMultiSelectControllerDeps);
+    return null;
+  }
+  try {
+    act(() => render(h(Host, {}), host));
+    act(() => controller.enterMultiSelectMode());
+    const plan = {
+      ...controller.multiSelectPlan!,
+      skipped: [{ x: 1, y: 1, key: 1001, reason: '隣接なし' }],
+    };
+    act(() => { controller.addMultiSelectCells([{ x: 1, y: 1 }]); });
+    vi.advanceTimersByTime(50);
+    act(() => { controller.applyMultiSelectPlanResult(requests[0], plan); });
+    expect(controller.multiSelectPlanPending).toBe(false);
+
+    expect(buffers.sabEnabled).toBe(sab);
+    const { deps: network } = makeDeps({
+      buffersRef: deps.buffersRef, boardSyncedRef: deps.boardSyncedRef,
+      scheduleMultiSelectPlanRef: controller.scheduleMultiSelectPlanRef,
+    });
+    Object.assign(network.params.stateRef.current, state);
+    const handler = createNetWorkerMessageHandler(network, vi.fn());
+    const send = (boardVersion: number, recolorOnly: boolean, bufferGen?: number) => {
+      const patch = new Uint8Array(FALLBACK_PATCH_STRIDE);
+      patch[5] = boardVersion;
+      if (!recolorOnly) patch[6] = 1;
+      if (sab) buffers.rawCells.set(patch.subarray(4, 4 + CELL_BYTES));
+      act(() => handler({ data: {
+        type: sab ? 'dirtyRect' : 'dirtyRectFallback', boardVersion, recolorOnly, bufferGen,
+        boardWidth: 1000, boardHeight: 500, minX: 0, minY: 0, maxX: 0, maxY: 0,
+        writtenSeq: boardVersion * 2, count: 1, encirclementInvalidatedCells: [],
+        dirtyCells: patch.slice(0, 12).buffer, patchBytes: patch.buffer,
+      }} as MessageEvent));
+      vi.advanceTimersByTime(200);
+    };
+    for (let i = 1; i <= 10; i++) send(i, true, 1);
+    expect(requests).toHaveLength(1);
+    expect(controller.multiSelectPlan).toBe(plan);
+    expect(controller.multiSelectPlanPending).toBe(false);
+    send(11, false, 1);
+    expect(requests).toHaveLength(2);
+    controller.handleRequestExecuteMultiSelect();
+    expect(deps.addToast).not.toHaveBeenCalled();
+    send(12, true);
+    expect(requests).toHaveLength(3);
+    expect(controller.applyMultiSelectPlanResult(requests[1], plan)).toBe(false);
+  } finally {
+    render(null, host);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 it('盤面の連続更新では150msで再見積を送り、最新の応答まで表示を保持して操作を止める', () => {
