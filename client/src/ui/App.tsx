@@ -2685,6 +2685,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         authGenRef={authGenRef}
         isAutoPaintSessionCurrent={isAutoPaintSessionCurrent}
         onAutoPaintSaved={syncUserAutoPaint}
+        refreshPointHistory={() => fetchServerNotificationsRef.current({ force: true })}
         forceRefreshMetadata={forceRefreshMetadata}
         handleJoinRequestResolved={handleJoinRequestResolved}
         startAutoPaintEditFromModal={startAutoPaintEditFromModal}

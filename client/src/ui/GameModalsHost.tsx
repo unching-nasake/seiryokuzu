@@ -179,6 +179,7 @@ export interface GameModalsHostProps {
   isAutoPaintSessionCurrent?: (expected: AutoPaintSyncExpectation) => boolean;
   onAutoPaintSaved: (res: AutoPaintConfigResponse, expected?: AutoPaintSyncExpectation) => void;
   forceRefreshMetadata: () => Promise<void>;
+  refreshPointHistory?: () => Promise<void>;
   handleJoinRequestResolved: (applicantUserId: number, requestId: number) => void;
   startAutoPaintEditFromModal: (
     draft: AutoPaintDraft,
@@ -382,7 +383,7 @@ export function GameModalsHost({
   authGenRef,
   isAutoPaintSessionCurrent,
   onAutoPaintSaved,
-  forceRefreshMetadata,
+  forceRefreshMetadata, refreshPointHistory,
   handleJoinRequestResolved,
   startAutoPaintEditFromModal,
   recordRecentColor,
@@ -568,6 +569,7 @@ export function GameModalsHost({
               setFactionCreateDraft(null);
               setModal(null);
             }}
+            onRefreshHistory={refreshPointHistory}
             onRefresh={forceRefreshMetadata}
             onJoinRequestResolved={handleJoinRequestResolved}
             onStartCessionEdit={(dir) => startCessionEdit(dir)}

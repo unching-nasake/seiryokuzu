@@ -905,11 +905,20 @@ export const api = {
         headers: confirmedHeaders(actor),
         body: JSON.stringify({ accept }),
       }
-    ),
+    ).then(result => {
+      if (result?.ok !== true || result.accepted !== accept ||
+          (accept && (!Number.isSafeInteger(result.amount) || result.amount! <= 0))) {
+        throw new ApiError(200, '支払要求の応答を確認できませんでした');
+      }
+      return result;
+    }),
   cancelPointProposal: (proposalId: number, actor: ConfirmedActor) =>
     request<{ ok: boolean }>(`/api/diplomacy/points/proposals/${proposalId}/cancel`, {
       method: 'POST',
       headers: confirmedHeaders(actor),
+    }).then(result => {
+      if (result?.ok !== true) throw new ApiError(200, '取下げの応答を確認できませんでした');
+      return result;
     }),
 
   // 管理者ページ用 API

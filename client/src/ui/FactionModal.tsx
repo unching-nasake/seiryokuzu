@@ -88,6 +88,7 @@ export interface FactionModalProps {
   }) => void;
   onClose: () => void;
   onRefresh: () => Promise<void>;
+  onRefreshHistory?: () => Promise<void>;
   onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
   onStartAbandonEdit?: () => void;
@@ -147,7 +148,7 @@ export function FactionModal({
   onCaptureFactionCreateSelection,
   onFactionCreated,
   onClose,
-  onRefresh,
+  onRefresh, onRefreshHistory,
   onJoinRequestResolved,
   onStartCessionEdit,
   onStartAbandonEdit,
@@ -948,6 +949,7 @@ export function FactionModal({
                 pointApGrantCooldownTicks={pointApGrantCooldownTicks}
                 pointSettlementIntervalTicks={pointSettlementIntervalTicks}
                 nextPointSettlementInTicks={nextPointSettlementInTicks}
+                onRefreshHistory={onRefreshHistory}
                 pendingDistributionOpRef={pendingDistributionOpRef}
                 isPhaseLocked={isPhaseLocked}
                 busy={busy}

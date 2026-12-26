@@ -118,6 +118,7 @@ export interface FactionPointsPanelProps {
   setBusy: (busy: boolean) => void;
   onReloadDetail: (fid: number, silent?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onRefreshHistory?: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
@@ -145,7 +146,7 @@ export function FactionPointsPanel({
   mountedRef,
   setBusy,
   onReloadDetail,
-  onRefresh,
+  onRefresh, onRefreshHistory,
   onToast,
 }: FactionPointsPanelProps) {
   const [confirmDistOpen, setConfirmDistOpen] = useState(false);
@@ -301,6 +302,7 @@ export function FactionPointsPanel({
     fn: () => Promise<T>,
     successMsg: string | ((result: T) => string),
     opts?: {
+      proposalResponse?: boolean;
       allowWhenPhaseLocked?: boolean;
       onSuccess?: () => void;
       onKnownError?: (err: unknown) => void;
@@ -322,6 +324,14 @@ export function FactionPointsPanel({
       if (err instanceof PendingStorageError) {
         notifyTransfers();
         onToast(err.message, 'error');
+        return;
+      }
+      if (opts?.proposalResponse && (isUnknownMutationError(err) || (err instanceof ApiError && err.status === 404))) {
+        onToast('支払要求の処理結果は未確認です。履歴・要対応一覧・残高を確認してください。', 'error');
+        await Promise.allSettled([
+          onRefresh(), onRefreshHistory?.(),
+          mountedRef.current ? onReloadDetail(myFactionId, true) : undefined,
+        ]);
         return;
       }
       if (isUnknownMutationError(err)) {
@@ -1107,7 +1117,8 @@ export function FactionPointsPanel({
                       onClick={() =>
                         void runAction(
                           () => api.respondPointProposal(p.id, true, actor),
-                          `「${p.to_faction_name}」へ ${formatPayment(p.amount)}${pointUnit} を支払いました`
+                          `「${p.to_faction_name}」へ ${formatPayment(p.amount)}${pointUnit} を支払いました`,
+                          { proposalResponse: true }
                         )
                       }
                     >
@@ -1120,7 +1131,8 @@ export function FactionPointsPanel({
                       onClick={() =>
                         void runAction(
                           () => api.respondPointProposal(p.id, false, actor),
-                          `「${p.to_faction_name}」からの要求を却下しました`
+                          `「${p.to_faction_name}」からの要求を却下しました`,
+                          { proposalResponse: true }
                         )
                       }
                     >
@@ -1178,7 +1190,8 @@ export function FactionPointsPanel({
                     onClick={() =>
                       void runAction(
                         () => api.cancelPointProposal(p.id, actor),
-                        `「${p.from_faction_name}」へのポイント要求を取り下げました`
+                        `「${p.from_faction_name}」へのポイント要求を取り下げました`,
+                        { proposalResponse: true }
                       )
                     }
                   >

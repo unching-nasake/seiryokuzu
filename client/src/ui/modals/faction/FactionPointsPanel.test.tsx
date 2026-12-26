@@ -1562,3 +1562,37 @@ it.each(['lost', 'invalid'])('AP確定後の %s から親モーダルを再生�
   await vi.waitFor(() => expect(localStorage.length).toBe(0));
   expect([writes, reads]).toEqual([1, 2]);
 });
+
+it.each(['承認（支払）', '却下', '取り下げ'])('%sの不明応答と404は履歴・一覧・詳細を再取得する', async (label) => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  onTestFinished(() => { render(null, root); vi.unstubAllGlobals(); });
+  const refresh = vi.fn(async () => {});
+  const toast = vi.fn();
+  const outgoing = label === '取り下げ';
+  const fetch = vi.fn().mockRejectedValueOnce(new Error('不達'))
+    .mockResolvedValueOnce(Response.json({ error: '消滅' }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ error: '権限不足' }, { status: 403 }));
+  vi.stubGlobal('fetch', fetch);
+  act(() => render(h(FactionPointsPanel, {
+    actor: { id: 10, logout_id: 'tok', faction_id: 1 },
+    detail: { id: 1, points: 300, members: [] } as unknown as FactionDetail, factions: [],
+    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
+      { id: 7, from_faction_id: outgoing ? 2 : 1, to_faction_id: outgoing ? 1 : 2,
+        amount: 100, from_faction_name: '甲', to_faction_name: '乙', created_at: '2026' },
+    ] }, myFactionId: 1, canManage: true, isPhaseLocked: false, busy: false,
+    mountedRef: { current: true }, busyRef: { current: false }, setBusy: vi.fn(),
+    onRefreshHistory: refresh, onRefresh: refresh, onReloadDetail: refresh, onToast: toast,
+  }), root));
+  const button = findAll(root as unknown as FakeEl, n => n.tagName === 'BUTTON' && n.textContent === label)[0];
+  for (const count of [1, 2, 3]) {
+    await act(async () => { emit(button, 'click'); });
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(count));
+    expect(toast.mock.lastCall![0]).not.toContain('操作ID');
+    if (count < 3) {
+      expect(toast.mock.lastCall![0]).toContain('未確認');
+      expect(refresh).toHaveBeenCalledTimes(count * 3);
+    } else expect(toast.mock.lastCall![0]).toContain('権限不足');
+  }
+});
