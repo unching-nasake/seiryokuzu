@@ -395,6 +395,7 @@ pub struct AppState {
     pub diplomacy_cache_epoch: AtomicU64,
     pub timelapse_frames_refresh_lock: tokio::sync::Mutex<()>,
     pub timelapse_frames_epoch: AtomicU64,
+    pub timelapse_season_epochs: parking_lot::Mutex<HashMap<i64, u64>>,
     pub timelapse_frames_cache:
         parking_lot::RwLock<std::collections::HashMap<i64, (Instant, Bytes)>>,
     /// 勢力別発進港海域キャッシュ（単セル塗り時の無関係勢力・包囲クラスタ奪取での全破棄を防ぐ）
@@ -746,6 +747,7 @@ impl AppState {
             diplomacy_cache_epoch: AtomicU64::new(0),
             timelapse_frames_refresh_lock: tokio::sync::Mutex::new(()),
             timelapse_frames_epoch: AtomicU64::new(0),
+            timelapse_season_epochs: Default::default(),
             timelapse_frames_cache: parking_lot::RwLock::new(std::collections::HashMap::new()),
             faction_port_seas_global_version: AtomicU64::new(0),
             faction_port_seas_versions: DashMap::new(),

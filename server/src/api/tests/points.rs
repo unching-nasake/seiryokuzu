@@ -185,6 +185,7 @@ async fn legacy_refill_all_ap_returns_410_gone_for_new_op_and_replays_saved_op()
 #[tokio::test]
 async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and_idempotency() {
     let (state, uid_leader_a, uid_member_a, _, _) = setup_points_api_state().await;
+    let version = state.recording_version(1);
     let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
 
     // 3人目（オフライン想定）を追加
@@ -350,6 +351,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     )
     .await;
     assert_eq!(st_ok, StatusCode::OK, "body_ok={body_ok}");
+    assert_eq!(state.recording_version(1), version);
     assert_eq!(body_ok["distributed"], true);
     assert_eq!(body_ok["spent_points"], 10_000);
     assert_eq!(body_ok["remaining_points"], 0);
@@ -767,6 +769,7 @@ fn ap_distribution_range_and_sampler_include_both_endpoints() {
 #[tokio::test]
 async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     let (state, payer, _, requester, guest) = setup_points_api_state().await;
+    let version = state.recording_version(1);
     let addr: SocketAddr = "127.0.0.1:12346".parse().unwrap();
 
     // 一般メンバーは送金 403
@@ -862,6 +865,7 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
+    assert_eq!(state.recording_version(1), version);
     assert_eq!(body["remaining_points"], 450);
     let event: serde_json::Value = serde_json::from_slice(&events.try_recv().unwrap()[1..]).unwrap();
     assert_eq!(event["affected_faction_ids"], serde_json::json!([1, 2]));

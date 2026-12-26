@@ -1432,12 +1432,33 @@ async fn public_archive_reads_and_exports_only_selected_season() {
     assert_eq!(data["seasons"][0]["season_id"], 2);
     assert_eq!(data["seasons"][1]["season_number"], 7);
     let archived = || axum::extract::Query(TimelapseQuery { season_id: Some(1), ..Default::default() });
-    let frames = list_timelapse_frames(archived(), ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    // メモリDBの単一接続を保持し、過去一覧が版を記録してから現シーズンを更新する。
+    let connection = state.pool.acquire().await.unwrap();
+    let pending = list_timelapse_frames(archived(), ConnectInfo(addr), State(state.clone()), HeaderMap::new());
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("DB取得前に完了"),
+        _ = tokio::task::yield_now() => {}
+    }
+    assert!(state.timelapse_frames_refresh_lock.try_lock().is_err());
+    state.invalidate_timelapse_frames(Some(2));
+    drop(connection);
+    let frames = pending.await;
     let data: serde_json::Value = serde_json::from_slice(
         &axum::body::to_bytes(frames.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(data["season"]["max_layers"], 8);
     assert_eq!(data["frames"].as_array().unwrap().len(), 2);
     let frame = data["frames"][1]["id"].as_i64().unwrap();
+    let before = state.recording_version(1);
+    let payload = state.timelapse_frames_cache.read()[&1].1.clone();
+    state.invalidate_factions_only_cache();
+    state.invalidate_factions_cache();
+    state.capture_timelapse_frame(2).await.unwrap();
+    assert_eq!(state.recording_version(1), before);
+    let again = list_timelapse_frames(archived(), ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(state.timelapse_frames_cache.read()[&1].1.as_ptr(), payload.as_ptr());
     for (sid, expected) in [(Some(1), 200), (None, 404), (Some(3), 404), (Some(0), 400)] {
         let res = get_timelapse_frame(axum::extract::Query(TimelapseQuery { season_id: sid, ..Default::default() }),
             ConnectInfo(addr), State(state.clone()), HeaderMap::new(), Path(frame)).await;

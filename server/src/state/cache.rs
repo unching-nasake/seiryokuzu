@@ -245,15 +245,25 @@ impl AppState {
         self.invalidate_encirclement_cache();
         self.invalidate_online_users_cache();
         self.invalidate_diplomacy_cache();
-        self.invalidate_timelapse_frames(None);
+        self.invalidate_timelapse_frames(Some(self.current_season_id()));
+    }
+
+    pub fn recording_version(&self, season: i64) -> (u64, u64) {
+        let epochs = self.timelapse_season_epochs.lock();
+        (self.timelapse_frames_epoch.load(Ordering::Acquire),
+            epochs.get(&season).copied().unwrap_or(0))
     }
 
     pub fn invalidate_timelapse_frames(&self, season: Option<i64>) {
         let mut cache = self.timelapse_frames_cache.write();
-        self.timelapse_frames_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut epochs = self.timelapse_season_epochs.lock();
         if let Some(id) = season {
+            let epoch = epochs.entry(id).or_default();
+            *epoch = epoch.wrapping_add(1);
             cache.remove(&id);
         } else {
+            self.timelapse_frames_epoch.fetch_add(1, Ordering::AcqRel);
+            epochs.clear();
             cache.clear();
         }
     }

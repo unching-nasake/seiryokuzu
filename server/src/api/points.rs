@@ -775,7 +775,7 @@ where
         }
 
         let ap_ver = state.next_global_ap_version();
-        state.invalidate_factions_cache();
+        state.invalidate_factions_only_cache();
         for (member_uid, next_ap) in plan.updates {
             let ev = serde_json::json!({
                 "type": "ap_synced",
@@ -1015,7 +1015,7 @@ pub async fn send_faction_points(
             return api_internal_err("ポイント送金TXコミット失敗", e);
         }
         state.send_event_to_users(&party_uids, encode_event_json(POINT_REQUEST_NOTICE_EVENT_JSON));
-        state.invalidate_factions_cache();
+        state.invalidate_factions_only_cache();
         state.invalidate_diplomacy_cache();
         state.broadcast_event_frame(encode_event_json(
             &serde_json::json!({
@@ -1493,7 +1493,7 @@ pub async fn respond_point_proposal(
             if let Err(e) = tx.commit().await {
                 return api_internal_err("ポイント要求承認TXコミット失敗", e);
             }
-            state.invalidate_factions_cache();
+            state.invalidate_factions_only_cache();
             state.invalidate_diplomacy_cache();
             state.broadcast_event_frame(encode_event_json(
                 &serde_json::json!({

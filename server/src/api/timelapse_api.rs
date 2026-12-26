@@ -330,7 +330,8 @@ pub async fn list_timelapse_frames(
     if let Some(response) = cached() {
         return response;
     }
-    let epoch = state.timelapse_frames_epoch.load(std::sync::atomic::Ordering::Acquire);
+    let requested = query.season_id.unwrap_or_else(|| state.current_season_id());
+    let epoch = state.recording_version(requested);
     let (mut snapshot, season) = match timelapse_snapshot(&state, query).await {
         Ok(result) => result,
         Err(r) => return r,
@@ -408,7 +409,7 @@ pub async fn list_timelapse_frames(
     {
         let mut cache = state.timelapse_frames_cache.write();
         // 読み取り中にフレーム追加や保存期間変更があれば古い一覧を再登録しない。
-        if state.timelapse_frames_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
+        if season_id == requested && state.recording_version(season_id) == epoch {
             if cache.len() >= 4 && !cache.contains_key(&season_id) {
                 if let Some((&oldest, _)) = cache.iter().min_by_key(|(_, (at, _))| *at) {
                     cache.remove(&oldest);
