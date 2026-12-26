@@ -2,7 +2,7 @@ use super::*;
 use super::candidates::{compute_adjacent_tier_and_count, FactionCandidates};
 use super::mode_all::run_all_mode_for_user;
 use super::mode_targeted::run_targeted_mode_for_user;
-use super::preprocess::{preprocess_auto_paint_board, AutoPaintPreprocessResult};
+use super::preprocess::{preprocess_for_consumers, AutoPaintPreprocessResult};
 use super::sim_context::{AutoPaintUser, SimCaches, SimConfig, SimWorld, UserTurnState};
 use crate::board::{
     compute_auto_paint_budget, normalize_auto_paint_pct,
@@ -540,6 +540,7 @@ impl AppState {
 
         let mut active_all_factions = HashSet::new();
         let mut active_auto_paint_factions = HashSet::new();
+        let mut proximity_consumers = HashSet::new();
         let mut support_consumer_factions = HashSet::new();
         let mut faction_core_used: HashMap<i64, u32> = HashMap::new();
         let mut users = Vec::with_capacity(rows.len());
@@ -620,6 +621,9 @@ impl AppState {
                 active_auto_paint_factions.insert(fid);
                 if mode == AutoPaintMode::All && strategy != AutoPaintStrategy::Defend {
                     active_all_factions.insert(fid);
+                }
+                if mode != AutoPaintMode::All || strategy != AutoPaintStrategy::Defend {
+                    proximity_consumers.insert(fid);
                 }
                 if user.targets.alliance_support != Some(false)
                     && !(mode == AutoPaintMode::All && strategy == AutoPaintStrategy::Defend)
@@ -733,6 +737,7 @@ impl AppState {
                 &support_consumer_factions,
                 &active_all_factions,
             );
+            proximity_consumers.extend(extra_tracking_factions.iter().copied());
             active_auto_paint_factions.extend(extra_tracking_factions);
             tmp_board.support = support;
             if let Some(topo) = cached_topology {
@@ -769,10 +774,11 @@ impl AppState {
             } = if active_auto_paint_factions.is_empty() {
                 AutoPaintPreprocessResult::default()
             } else {
-                preprocess_auto_paint_board(
+                preprocess_for_consumers(
                     &tmp_board,
                     &active_auto_paint_factions,
                     &active_all_factions,
+                    &proximity_consumers,
                     &wars,
                     &cost_cfg,
                     true,
