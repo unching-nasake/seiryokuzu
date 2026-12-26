@@ -1,3 +1,4 @@
+import { createGeographySignal } from './hooks/useProtectorateConnectivity';
 import { handleSeasonRulesServerEvent } from './hooks/serverEvent/seasonRulesEvents';
 import type { ServerEventDeps } from './hooks/serverEvent/types';
 import { h, render } from 'preact';
@@ -481,4 +482,36 @@ it('開発・送金は当事者だけ詳細を更新し、連続通知を末尾�
   } finally {
     act(() => render(null, root));
   }
+});
+
+it('ポイント表示中は領有・中核の変化を自国と保護国に限定して集約する', async () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const signal = createGeographySignal();
+  const get = vi.spyOn(api, 'getFactionDetail').mockResolvedValue(detail(2, '自国'));
+  try {
+    await act(async () => render(h(FactionModal, {
+      user: { id: 1, faction_id: 2, permissions: {} }, refreshSeq: 0, factions: [],
+      initialTab: 'points', subscribeGeography: signal.subscribe,
+      diplomacy: { wars: [], ceasefire_proposals: [], protectorates: [
+        { id: 1, suzerain_faction_id: 2, protectorate_faction_id: 3 },
+      ] }, initialCoreQuota: 0, phase: 'active',
+    } as unknown as FactionModalProps), root));
+    get.mockClear();
+    signal.notify([4]);
+    signal.notify([]);
+    expect(get).not.toHaveBeenCalled();
+    let finish!: (d: FactionDetail) => void;
+    get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ ...detail(2, '最新'), settlement_upkeep: 123, settlement_net: -123 });
+    signal.notify([2]);
+    signal.notify([3]);
+    signal.notify([3]);
+    expect(get).toHaveBeenCalledOnce();
+    await act(async () => { finish(detail(2, '更新前')); });
+    expect(get).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('占領地維持費-123'));
+    expect(doc.body.textContent).toContain('純増減-123');
+  } finally { act(() => render(null, root)); }
 });

@@ -23,14 +23,18 @@ pub const MAX_POINT_UNIT_LEN: usize = 2;
 
 /// 勢力ポイント単位文字列の前後空白を除去し、空文字・文字数上限・制御文字を検証して返す
 pub fn normalize_and_validate_point_unit(raw: &str) -> Result<String, String> {
+    validate_point_unit_length(raw, MAX_POINT_UNIT_LEN)
+}
+
+pub(crate) fn validate_point_unit_length(raw: &str, limit: usize) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("ポイント単位を入力してください".into());
     }
-    if trimmed.chars().count() > MAX_POINT_UNIT_LEN {
+    if trimmed.chars().count() > limit {
         return Err(format!(
             "ポイント単位は {} 文字以内で入力してください",
-            MAX_POINT_UNIT_LEN
+            limit
         ));
     }
     if trimmed.chars().any(|c| c.is_control()) {

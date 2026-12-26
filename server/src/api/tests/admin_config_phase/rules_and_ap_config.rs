@@ -1262,6 +1262,12 @@ async fn admin_update_all_config_updates_point_unit_and_enforces_max_len_2() {
     let (state, headers, addr) = setup_phase_admin().await;
     let mut rx = state.broadcast_tx.subscribe();
 
+    for unit in ["ポイント", "12345678", "PT"] {
+        crate::db::save_setting(&state.pool, "point_unit", unit).await.unwrap();
+        assert_eq!(crate::db::load_point_unit(&state.pool).await.unwrap(), unit);
+    }
+    crate::db::save_setting(&state.pool, "point_unit", "💰️").await.unwrap();
+
     // デフォルト「💰️」(2コードポイント) は許可、3文字は拒否
     assert!(crate::state::normalize_and_validate_point_unit("💰️").is_ok());
     assert!(crate::state::normalize_and_validate_point_unit("PT").is_ok());

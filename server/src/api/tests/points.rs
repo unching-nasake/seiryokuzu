@@ -230,6 +230,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
         expected_refill_max: Some(100),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(3),
+        expected_cooldown_ticks: Some(10),
     };
 
     // 操作ID必須（欠落時は 400）
@@ -292,6 +293,17 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     assert_eq!(st_br, StatusCode::CONFLICT);
     assert_eq!(b_br["code"], "point_distribution_range_changed");
 
+    let mut stale = logout_headers("tok_la");
+    stale.insert("x-idempotency-key", HeaderValue::from_static("dist-old-cooldown"));
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
+    let rejected = distribute_faction_ap_with_sampler(
+        addr, Arc::clone(&state), stale, 1,
+        DistributeFactionApPayload { expected_cooldown_ticks: Some(0), ..base_payload() },
+        |_, _, _| panic!("待機変更時に抽選しない"),
+    ).await;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 10;
+
     // 確認後の人数変更 -> 409 point_distribution_members_changed、消費なし
     let mut h_bad_mem = logout_headers("tok_la");
     h_bad_mem.insert("x-idempotency-key", HeaderValue::from_static("dist-bad-mem"));
@@ -317,6 +329,8 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     let draw_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let draw_calls_1 = Arc::clone(&draw_calls);
 
+    let (full_tx, mut full_rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(uid_member_offline, "tok_mo".to_string(), full_tx);
     let mut h_ok = logout_headers("tok_la");
     h_ok.insert("x-idempotency-key", HeaderValue::from_static("dist-ok-1"));
     let (st_ok, body_ok) = response_json(
@@ -364,6 +378,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     }
     state.unregister_ws_user_sender(uid_leader_a, conn_id);
     assert!(saw_ap_sync);
+    assert!(take_history_notice(&mut full_rx));
 
     let mut saw_pts_ev = false;
     while let Ok(frame) = bcast_rx.try_recv() {
@@ -377,6 +392,7 @@ async fn distribute_faction_ap_validates_role_conditions_floor_division_caps_and
     assert!(saw_pts_ev);
 
     // 価格・人数・CD状態が変わった後に同一操作IDで再送しても再抽選・二重課金せず保存済み結果を返す
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
     state.game_rules.write().point_ap_distribution_cost = 50_000;
     sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks = 0, points = 100000 WHERE id = 1")
         .execute(&state.pool)
@@ -457,6 +473,7 @@ async fn distribute_check_only_cancels_late_original_purchase_preventing_double_
         expected_refill_max: Some(50),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(2),
+        expected_cooldown_ticks: None,
     };
 
     // 1) 購入Aを排他取得前でゲート保留する
@@ -613,6 +630,7 @@ async fn distribute_faction_ap_zero_actual_skips_charge_cooldown_and_saves_resul
         expected_refill_max: Some(50),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(2),
+        expected_cooldown_ticks: None,
     };
     let mut h_op = logout_headers("tok_la");
     h_op.insert("x-idempotency-key", HeaderValue::from_static("dist-zero-1"));
@@ -694,6 +712,7 @@ async fn distribute_faction_ap_rejects_missing_or_invalid_expected_fields() {
         expected_refill_max: Some(50),
         expected_distribution_ticks: Some(100),
         expected_member_count: Some(2),
+        expected_cooldown_ticks: None,
     };
     for (key, bad_payload) in [
         ("dist-miss-min", DistributeFactionApPayload { expected_refill_min: None, ..base_payload() }),
@@ -884,6 +903,15 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // 滅亡確定から物理削除までの間も、当事者一覧に要求を出さない。
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=2").execute(&state.pool).await.unwrap();
+    let (status, hidden) = response_json(
+        get_diplomacy(ConnectInfo(addr), State(Arc::clone(&state)), auth_headers("tok_la")).await,
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hidden["point_proposals"], serde_json::json!([]));
+    sqlx::query("UPDATE factions SET is_extinct=0 WHERE id=2").execute(&state.pool).await.unwrap();
 
     // GET /api/diplomacy: 当事勢力は見えるが、未ログイン・無所属は空配列
     let (status, dip_a) = response_json(
@@ -1279,11 +1307,28 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
     assert_eq!(status, StatusCode::OK, "resp={resp_body}");
 }
 
+fn take_history_notice(rx: &mut tokio::sync::mpsc::Receiver<axum::body::Bytes>) -> bool {
+    let mut count = 0;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() == Some(&OP_SERVER_EVENT_JSON) {
+            let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            if ev["type"] == "point_request_notice" { count += 1; }
+        }
+    }
+    assert!(count <= 1);
+    count == 1
+}
+
 #[tokio::test]
 async fn send_is_idempotent_per_operation_id() {
-    let (state, _, _, _, _) = setup_points_api_state().await;
+    let (state, _, _, recipient, guest) = setup_points_api_state().await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(recipient, "tok_lb".into(), tx);
+    let (tx, mut unrelated) = tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(guest, "tok_gu".into(), tx);
     let addr: SocketAddr = "127.0.0.5:12348".parse().unwrap();
 
+    sqlx::query("UPDATE factions SET points=300 WHERE id=1").execute(&state.pool).await.unwrap();
     // 送金: 同一 ID 再送は再引落ししない、別 ID は意図的な追加送金として通る
     let mut h_send1 = logout_headers("tok_la");
     h_send1.insert("x-idempotency-key", HeaderValue::from_static("op-send-1"));
@@ -1294,14 +1339,14 @@ async fn send_is_idempotent_per_operation_id() {
             h_send1.clone(),
             Json(PointTransferPayload {
                 target_faction_id: 2,
-                amount: 30,
+                amount: 100,
             }),
         )
         .await,
     )
     .await;
     assert_eq!(ss1, StatusCode::OK);
-    assert_eq!(sb1["remaining_points"], 470);
+    assert_eq!(sb1["remaining_points"], 200);
     let b_pts_after_first: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 2")
         .fetch_one(&state.pool)
         .await
@@ -1312,17 +1357,21 @@ async fn send_is_idempotent_per_operation_id() {
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(b_pts_after_first, 40);
+    assert_eq!(b_pts_after_first, 110);
     assert!(notif_count_after_first > 0);
+    assert!(take_history_notice(&mut rx));
+    assert!(!take_history_notice(&mut unrelated));
 
+    let mut check = h_send1.clone();
+    check.insert("x-point-op-check-only", HeaderValue::from_static("1"));
     let (ss2, sb2) = response_json(
         send_faction_points(
             ConnectInfo(addr),
             State(Arc::clone(&state)),
-            h_send1.clone(),
+            check,
             Json(PointTransferPayload {
                 target_faction_id: 2,
-                amount: 30,
+                amount: 100,
             }),
         )
         .await,
@@ -1341,7 +1390,10 @@ async fn send_is_idempotent_per_operation_id() {
     .await
     .unwrap();
     assert_eq!(b_pts_after_replay, b_pts_after_first);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT points FROM factions WHERE id=1").fetch_one(&state.pool).await.unwrap(), 200);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM point_mutation_ops WHERE op_id='op-send-1'").fetch_one(&state.pool).await.unwrap(), 1);
     assert_eq!(notif_count_after_replay, notif_count_after_first);
+    assert!(!take_history_notice(&mut rx));
 
     let (ss_conflict, _) = response_json(
         send_faction_points(
@@ -1367,14 +1419,14 @@ async fn send_is_idempotent_per_operation_id() {
             h_send2,
             Json(PointTransferPayload {
                 target_faction_id: 2,
-                amount: 30,
+                amount: 100,
             }),
         )
         .await,
     )
     .await;
     assert_eq!(ss3, StatusCode::OK);
-    assert_eq!(sb3["remaining_points"], 440);
+    assert_eq!(sb3["remaining_points"], 100);
 }
 
 #[tokio::test]
@@ -1886,4 +1938,46 @@ async fn check_before_transfer_blocks_late_original() {
         assert_eq!(call("op-replacement", true).await, result);
         assert_eq!(call("op-replacement", false).await, result);
     }
+}
+
+#[tokio::test]
+async fn distribute_reconfirms_changed_cooldown_before_spending_and_replays_original_terms() {
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let addr = "127.0.0.1:13260".parse().unwrap();
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_ap_distribution_cost = 100;
+        rules.point_ap_distribution_ticks = 1;
+        rules.point_ap_grant_cooldown_ticks = 0;
+    }
+    sqlx::query("UPDATE users SET ap = 0 WHERE faction_id=1").execute(&state.pool).await.unwrap();
+    let payload = |ticks| DistributeFactionApPayload {
+        expected_cost: Some(100),
+        expected_refill_min: Some(state.current_ap_config().refill_min),
+        expected_refill_max: Some(state.current_ap_config().refill_max),
+        expected_distribution_ticks: Some(1),
+        expected_member_count: Some(2),
+        expected_cooldown_ticks: Some(ticks),
+    };
+    let mut h = logout_headers("tok_la");
+    h.insert("x-idempotency-key", HeaderValue::from_static("dist-confirm-cooldown"));
+    let old = payload(0);
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 1000;
+    let stale = distribute_faction_ap_with_sampler(addr, state.clone(), h.clone(), 1, old,
+        |_, _, _| panic!("再確認前に抽選しない")).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let read = || sqlx::query_as::<_,(i64,i64,i64,i64)>("SELECT points,ap_grant_cooldown_ticks,
+        (SELECT SUM(ap) FROM users WHERE faction_id=1),
+        (SELECT COUNT(*) FROM user_notifications WHERE title='APチャージ') FROM factions WHERE id=1");
+    assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (500,0,0,0));
+    let (status, result) = response_json(distribute_faction_ap_with_sampler(
+        addr, state.clone(), h.clone(), 1, payload(1000), |_, _, _| 10).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (400,1000,10,2));
+    state.game_rules.write().point_ap_grant_cooldown_ticks = 0;
+    h.insert("x-point-op-check-only", HeaderValue::from_static("1"));
+    let replay = response_json(distribute_faction_ap_with_sampler(
+        addr, state.clone(), h, 1, payload(1000), |_, _, _| panic!("再抽選")).await).await;
+    assert_eq!(replay, (StatusCode::OK, result));
+    assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (400,1000,10,2));
 }

@@ -89,6 +89,7 @@ export interface FactionModalProps {
   onClose: () => void;
   refreshAlliance?: (resolved?: { id: number; generation?: string | null }) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onRefreshHistory?: () => Promise<void>;
   onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
   onStartAbandonEdit?: () => void;
@@ -149,7 +150,7 @@ export function FactionModal({
   onFactionCreated,
   onClose,
   refreshAlliance,
-  onRefresh,
+  onRefresh, onRefreshHistory,
   onJoinRequestResolved,
   onStartCessionEdit,
   onStartAbandonEdit,
@@ -308,6 +309,19 @@ export function FactionModal({
       .join(',');
     return `${pct}|${rels}`;
   }, [myFactionId, diplomacy.protectorate_point_tribute_pct, diplomacy.protectorates]);
+
+  useLayoutEffect(() => {
+    if (factionTab !== 'points' || timelapseMode || !subscribeGeography || myFactionId <= 0) return;
+    const related = new Set([myFactionId]);
+    for (const rel of diplomacy.protectorates ?? []) {
+      if (rel.suzerain_faction_id === myFactionId) related.add(rel.protectorate_faction_id);
+    }
+    return subscribeGeography(ids => {
+      if (ids && !ids.some(id => related.has(id))) return;
+      if (detailRunning.current) pointsPending.current = true;
+      else void loadFactionDetail(myFactionId, true);
+    });
+  }, [factionTab, timelapseMode, subscribeGeography, myFactionId, diplomacy.protectorates, loadFactionDetail]);
 
   const prevFactionIdRef = useRef<number>(-1);
   const prevRefreshSeqRef = useRef<number>(refreshSeq);
@@ -937,6 +951,7 @@ export function FactionModal({
                 pointApGrantCooldownTicks={pointApGrantCooldownTicks}
                 pointSettlementIntervalTicks={pointSettlementIntervalTicks}
                 nextPointSettlementInTicks={nextPointSettlementInTicks}
+                onRefreshHistory={onRefreshHistory}
                 pendingDistributionOpRef={pendingDistributionOpRef}
                 isPhaseLocked={isPhaseLocked}
                 busy={busy}

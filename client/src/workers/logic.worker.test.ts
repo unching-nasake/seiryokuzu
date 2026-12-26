@@ -88,6 +88,22 @@ async function setupLogicWorker(boardSize: number, raw: Uint8Array, height = boa
 }
 
 describe('logic.worker inspectCell', () => {
+  it('同期待ちの開発度を伏せ、正式Lv2→3で費用も同時に更新する', async () => {
+    const raw = new Uint8Array(4 * CELL_BYTES);
+    setBoardCell(raw, 2, 0, 0, { factionId: 1, isCore: true, layers: 10 });
+    const { mockSelf, inspect } = await setupLogicWorker(2, raw);
+    const send = (data: object) => mockSelf.onmessage!({ data } as MessageEvent);
+    send({ type: 'devSnapshot', boardWidth: 2, boardHeight: 2, devBytes: new Uint8Array([2,0,0,0]).buffer });
+    expect(inspect({}).development).toBeUndefined();
+    send({ type: 'devReady', ready: true });
+    expect(inspect({})).toMatchObject({ development: 2, nextDevApCost: 100 });
+    send({ type: 'patchDevFallback', boardWidth: 2, boardHeight: 2, count: 1,
+      patchBytes: new Uint8Array([0,0,0,0,3]).buffer });
+    expect(inspect({})).toMatchObject({ development: 3, nextDevApCost: 150 });
+    send({ type: 'devReady', ready: false });
+    expect(inspect({}).nextDevApCost).toBeUndefined();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });

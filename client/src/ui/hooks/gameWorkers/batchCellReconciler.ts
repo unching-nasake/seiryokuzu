@@ -39,7 +39,9 @@ export interface BatchCellReconciler {
     boardVersion?: number
   ) => boolean;
   /** 開発度スナップショット到着時に現行の接続・バッファ世代と一致する場合のみ同期済みとして記録する */
-  noteDevSnapshot: (bufferGen?: number, wsConnSeq?: number) => boolean;
+  noteDevSnapshot: (bufferGen?: number, wsConnSeq?: number, version?: number | null) => boolean;
+  noteDevDiff: (version: number) => void;
+  invalidateDev: () => void;
   /** 差分盤面到着時に boardVersion を記録する */
   noteDiff: (boardVersion?: number) => void;
   /** 保留中の一括塗り結果不明セルを最新盤面と照合し、選択解除・復元・再試行を行う */
@@ -127,6 +129,11 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
   let latestBufferGen: number | null = null;
   let boardSnapshotSynced = true;
   let devSnapshotSynced = false;
+  let latestDevVersion: number | null = null;
+  const invalidateDev = () => {
+    latestDevVersion = null;
+    devSnapshotSynced = false;
+  };
 
   const noteBoardVersion = (boardVersion?: number, wsConnSeq?: number, isSnapshot = false) => {
     if (isSnapshot && typeof wsConnSeq === 'number' && Number.isFinite(wsConnSeq)) {
@@ -157,7 +164,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     }
     boardSnapshotSynced = synced;
     // 新しい全量盤面到着後は、対応する正式な開発度スナップショット到着まで isDevelop の照合を保留する
-    devSnapshotSynced = false;
+    invalidateDev();
     noteBoardVersion(boardVersion, wsConnSeq, true);
   };
 
@@ -187,7 +194,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     return true;
   };
 
-  const noteDevSnapshot = (bufferGen?: number, wsConnSeq?: number): boolean => {
+  const noteDevSnapshot = (bufferGen?: number, wsConnSeq?: number, version?: number | null): boolean => {
     if (
       typeof bufferGen === 'number' &&
       Number.isFinite(bufferGen) &&
@@ -204,6 +211,7 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     ) {
       return false;
     }
+    latestDevVersion = version ?? null;
     devSnapshotSynced = true;
     return true;
   };
@@ -273,11 +281,12 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
         entry.successSnapshotGen !== undefined && entry.successSnapshotGen > 0;
       const confirmedByPostSuccessSnapshot =
         entry.successSnapshotGen !== undefined && latestSnapshotGen > entry.successSnapshotGen;
+      const version = entry.isDevelop ? latestDevVersion : latestBoardVersion;
       const confirmedByBoardVersion =
         entry.successBoardVersion !== undefined &&
-        latestBoardVersion !== null &&
+        version !== null &&
         (entry.successWsConnSeq === undefined || entry.successWsConnSeq === latestWsConnSeq) &&
-        latestBoardVersion >= entry.successBoardVersion;
+        version >= entry.successBoardVersion;
       // 成功応答に盤面差分が追いつくまでは、操作反映前の盤面が目標層に見えていても確定しない。
       // 成功応答後に取得開始した全盤面または確定版以上の盤面なら現在の所有者・層数で確定する。
       // ただし版・snapshotGen ともに未設定の旧形式テスト/応答は full スナップショット到着時に判定する。
@@ -458,10 +467,11 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
           typeof wsConnSeq === 'number' && Number.isFinite(wsConnSeq)
             ? wsConnSeq
             : (latestWsConnSeq ?? undefined);
+        const version = sent.mode === 3 ? latestDevVersion : latestBoardVersion;
         const alreadyConfirmedByVersion =
-          latestBoardVersion !== null &&
+          version !== null &&
           (effectiveConnSeq === undefined || effectiveConnSeq === latestWsConnSeq) &&
-          latestBoardVersion >= boardVersion;
+          version >= boardVersion;
         if (!alreadyConfirmedByVersion) {
           deps.unknownBatchCellsRef?.current.set(coordKey, {
             recheck: 'success',
@@ -503,7 +513,9 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
         if (off + CELL_BYTES <= buf.rawCells.length) {
           const snap = sabTrySnapshotRead(buf.ctrl, () => ({
             factionId: buf.rawCells[off + 4] | (buf.rawCells[off + 5] << 8),
-            layers: buf.rawCells[off + 2],
+            layers: sent.mode === 3
+              ? (devSnapshotSynced && boardSnapshotSynced ? buf.devCells?.[off / CELL_BYTES] ?? 0 : 0)
+              : buf.rawCells[off + 2],
           }));
           if (snap.ok) {
             liveCell = snap.value;
@@ -546,6 +558,10 @@ export function createBatchCellReconciler(deps: BatchCellReconcilerDeps): BatchC
     noteSnapshot,
     noteBoardReconcileReady,
     noteDevSnapshot,
+    invalidateDev,
+    noteDevDiff(version) {
+      if (devSnapshotSynced && Number.isFinite(version)) latestDevVersion = Math.max(latestDevVersion ?? 0, version);
+    },
     noteDiff,
     reconcile,
     reconcileDelayedActionResult,

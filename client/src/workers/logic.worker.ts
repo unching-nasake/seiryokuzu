@@ -202,6 +202,7 @@ interface SetEncirclementTicksMsg {
 
 type LogicInbound =
   | { type: 'captureAutoPaint'; params: CaptureRequest; reply: MessagePort }
+  | { type: 'devReady'; ready: boolean }
   | { type: 'devSnapshot'; boardWidth: number; boardHeight: number; devBytes: ArrayBuffer }
   | { type: 'patchDevFallback'; boardWidth: number; boardHeight: number; count: number; patchBytes: ArrayBuffer }
   | InitMsg
@@ -224,6 +225,7 @@ let seaSupplySupport: SeaSupplySupport | undefined;
 let boardWidth = DEFAULT_BOARD_SIZE;
 let boardHeight = DEFAULT_BOARD_SIZE;
 let rawCells: Uint8Array<ArrayBufferLike> | null = null;
+let devReady = false;
 let devCells: Uint8Array<ArrayBufferLike> | null = null;
 let ctrl: Int32Array | undefined;
 let captureId: number | undefined;
@@ -1206,9 +1208,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       needsWarConfirm,
       blockedReason,
       blockedHelp,
-      development: cellDev,
-      incomePerTick,
-      nextDevApCost,
+      ...(devReady && cellDev > 0 ? { development: cellDev, incomePerTick, nextDevApCost } : {}),
       inspectMode: mode,
       ...(typeof msg.conditionKey === 'string' ? { inspectConditionKey: msg.conditionKey } : {}),
     },
@@ -1615,6 +1615,9 @@ if (typeof self !== 'undefined') {
       }
       break;
     }
+    case 'devReady':
+      devReady = msg.ready;
+      break;
     case 'devSnapshot': {
       if (msg.boardWidth !== boardWidth || msg.boardHeight !== boardHeight) break;
       const arr = new Uint8Array(msg.devBytes);

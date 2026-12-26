@@ -1,6 +1,10 @@
+import { onTestFinished } from 'vitest';
+import { FactionModal, type FactionModalProps } from '../../FactionModal';
+vi.mock('../../useModalFocusTrap', () => ({ useModalFocusTrap: () => {} }));
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { describe, expect, it, vi } from 'vitest';
+import { reserveOperation } from './pendingPoints';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiplomacyState, FactionDetail, FactionSummary } from '../../../shared/protocol';
 import { handleDiplomacyServerEvent } from '../../hooks/serverEvent/diplomacyEvents';
 import type { ServerEventDeps } from '../../hooks/serverEvent/types';
@@ -35,6 +39,18 @@ const emit = (el: FakeEl, type: string, value?: string) => {
   if (typeof prop === 'function') (prop as (e: unknown) => void).call(el, ev);
 };
 
+beforeEach(() => {
+  const data = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    get length() { return data.size; },
+    key: (i: number) => [...data.keys()][i],
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => data.set(k, v),
+    removeItem: (k: string) => data.delete(k),
+  });
+  vi.stubGlobal('navigator', { locks: { request: (_: string, fn: () => void) => fn() } });
+});
+
 describe('FactionPointsPanel & diplomacy_updated', () => {
   it('K/M表記・決算内訳・赤字AP半減警告・APチャージボタン・受信/送信要求を表示する', ({
     onTestFinished,
@@ -64,7 +80,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ap_refill_halved: true,
       point_settlement_interval_ticks: 10,
       next_point_settlement_in_ticks: 4,
-      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_cost: 1_099_999,
       point_ap_distribution_ticks: 100,
       point_ap_grant_cooldown_ticks: 10,
       ap_grant_cooldown_ticks: 3,
@@ -82,7 +98,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ceasefire_proposals: [],
       truces: [],
       point_proposals: [
-        { id: 1, from_faction_id: 1, to_faction_id: 2, from_faction_name: '赤国', to_faction_name: '青国', amount: 300, created_at: '2026' },
+        { id: 1, from_faction_id: 1, to_faction_id: 2, from_faction_name: '赤国', to_faction_name: '青国', amount: 1_000_001, created_at: '2026' },
         { id: 2, from_faction_id: 2, to_faction_id: 1, from_faction_name: '青国', to_faction_name: '赤国', amount: 1_500, created_at: '2026' },
       ],
     };
@@ -123,9 +139,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(text).toContain('10KG');
     expect(text).toContain('1,000〜5,000 AP');
     expect(text).toContain('残り 3 Tick');
-    expect(text).toContain('300G');
+    expect(text).toContain('1,000,001G');
+    expect(text).toContain('1,099,999G');
     expect(text).toContain('残高不足');
-    expect(text).toContain('1.5KG');
+    expect(text).toContain('1,500G');
     expect(text).toContain('取り下げ');
     expect(text).not.toContain('満杯');
 
@@ -221,6 +238,11 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(confirmText).toContain('1,000〜5,000 AP');
     expect(confirmText).toContain('2人');
     expect(confirmText).toContain('個人AP上限');
+    expect(confirmText).toContain('購入後の待機は 10 Tick');
+    act(() => render(h(FactionPointsPanel, { ...baseProps, pointApGrantCooldownTicks: 1000 }), root));
+    expect(root.textContent).not.toContain('実行する');
+    act(() => render(h(FactionPointsPanel, baseProps), root));
+    act(() => emit(openBtn, 'click'));
 
     const execBtn = findAll(
       root as unknown as FakeEl,
@@ -330,6 +352,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       expectedDistributionTicks: number;
       expectedMemberCount: number;
     };
+    expect(firstOpts).toHaveProperty("expectedCooldownTicks", detail.point_ap_grant_cooldown_ticks);
     expect(firstOpts.expectedCost).toBe(10_000);
     expect(firstOpts.expectedDistributionTicks).toBe(100);
     expect(firstOpts.expectedMemberCount).toBe(2);
@@ -342,7 +365,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
         h(FactionPointsPanel, {
           ...baseProps,
           seasonId: 1,
-          pendingDistributionOpRef: sharedPendingRef,
+          pendingDistributionOpRef: { current: null },
           detail: {
             ...detail,
             points: 0,
@@ -369,7 +392,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       emit(checkBtn, 'click');
       await new Promise((r) => setTimeout(r, 0));
     });
-    expect(sharedPendingRef.current?.opId).toBe(firstOpts.idempotencyKey);
+    expect(localStorage.length).toBe(1);
 
     // 2回目の照合で保存済み成功が返り、checkOnly: true・元のID・元の確認条件が使われ、終了後はクリアされる
     await act(async () => {
@@ -388,7 +411,15 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(checkOpts.expectedDistributionTicks).toBe(100);
     expect(checkOpts.expectedMemberCount).toBe(2);
     expect(checkOpts.checkOnly).toBe(true);
-    expect(sharedPendingRef.current).toBeNull();
+    expect(localStorage.length).toBe(0);
+    act(() => render(h(FactionPointsPanel, {
+      ...baseProps, pointUnit: 'PT', pointApDistributionCost: 1_099_999,
+      detail: { ...detail, points: 2_000_000 },
+    }), root));
+    const purchase = findAll(root as unknown as FakeEl, n => n.tagName === 'BUTTON' && n.textContent === 'APチャージ')[0];
+    act(() => emit(purchase, 'click'));
+    expect(root.textContent).toContain('1,099,999PT を消費');
+
   });
 
   it('見積もり未取得中は購入ボタンを無効化して送信せず、取得後に全条件を送る', async ({ onTestFinished }) => {
@@ -680,6 +711,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       emit(execBtn, 'click');
       await Promise.resolve();
     });
+    await vi.waitFor(() => expect(onToast).toHaveBeenCalled());
     const toastMsg = String(onToast.mock.calls[0]?.[0] ?? '');
     expect(toastMsg).toContain('1人あたり割当（上限適用前）: 500 AP');
     expect(toastMsg).toContain('実付与合計: 100 AP');
@@ -865,7 +897,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     const pendingRef = {
       current: {
-        scopeKey: '10:1:1',
+        scopeKey: '10:1:1:0:',
         opId: 'frozen-op-1',
         expectedCost: 10_000,
         expectedRefillMin: 5,
@@ -916,7 +948,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 2) 未処理404の確認
     pendingRef.current = {
-      scopeKey: '10:1:1',
+      scopeKey: '10:1:1:0:',
       opId: 'frozen-op-2',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -924,7 +956,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       expectedDistributionTicks: 100,
       expectedMemberCount: 2,
     };
-    distSpy.mockRejectedValueOnce(new ApiError(404, 'not found'));
+    distSpy.mockRejectedValueOnce(new ApiError(404, 'not found', 'point_op_not_found', { cancelled: true }));
     act(() => render(h(FactionPointsPanel, { ...baseProps, pendingDistributionOpRef: pendingRef }), root));
     const checkBtn2 = findAll(
       root as unknown as FakeEl,
@@ -944,7 +976,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 3) 開催中は「同じ条件で再試行」が同じ操作ID・確認条件のまま checkOnly なしで送れる（凍結時は無効）
     pendingRef.current = {
-      scopeKey: '10:1:1',
+      scopeKey: '10:1:1:0:',
       opId: 'retry-op-1',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -968,6 +1000,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     )[0];
     expect(retryBtnFrozen.disabled).toBe(true);
 
+    distSpy.mockRejectedValueOnce(new ApiError(403, '権限がありません'));
     distSpy.mockResolvedValueOnce({
       ok: true,
       distributed: true,
@@ -998,6 +1031,11 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       (n) => String(n.tagName ?? '').toUpperCase() === 'BUTTON' && (n.textContent ?? '') === '同じ条件で再試行'
     )[0];
     expect(retryBtnActive.disabled).toBe(false);
+    await act(async () => {
+      emit(retryBtnActive, 'click');
+      await Promise.resolve();
+    });
+    expect(pendingRef.current?.opId).toBe('retry-op-1');
     await act(async () => {
       emit(retryBtnActive, 'click');
       await Promise.resolve();
@@ -1093,7 +1131,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           return nodes('BUTTON').find(b => b.textContent === (request ? '要求する' : '送金する'))!;
         };
         const initial = open();
-        act(() => emit(initial, 'click'));
+        await act(async () => emit(initial, 'click'));
         expect(writes).toHaveBeenCalledOnce();
         act(() => render(null, root));
         const reopened = open();
@@ -1133,6 +1171,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     )[0];
     await act(async () => {
       emit(sendBtn, 'click');
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
       await sendSpy.mock.results[0].value.catch(() => {});
     });
     expect(sendSpy).toHaveBeenCalledTimes(1);
@@ -1161,6 +1200,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       expect(checks()).toHaveLength(0);
       return;
     }
+    expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('l-10');
+    clearStoredPendingSendOpsForTests();
+    act(() => render(h(FactionPointsPanel, { ...baseProps, diplomacy: { ...baseProps.diplomacy, map_generation: 8 } }), root));
+    expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, seasonId: 2 }), root));
     expect(checks()).toHaveLength(0);
     // 2) タブ往復・モーダル再表示を模擬してアンマウント→再マウント、さらに別入力を行っても未確定送金は残る
@@ -1185,6 +1228,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    await vi.waitFor(() => expect(baseProps.busyRef.current).toBe(false));
     const secondOpId = sendSpy.mock.calls[1][3]?.idempotencyKey;
     expect(secondOpId).toBeTruthy();
     expect(secondOpId).not.toBe(firstOpId);
@@ -1457,4 +1501,104 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     );
     expect(root.textContent ?? '').toContain('12Tごと / 残6T');
   });
+});
+
+it('別タブの同じ送金意図を拒否し保存失敗時には送信に進まない', async ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const op = { scopeKey: '1:2:3:4', opId: 'first', amount: 100, targetFactionId: 2 };
+  const allowed = (ops: typeof op[]) => !ops.some(x => x.amount === op.amount && x.targetFactionId === 2);
+  await reserveOperation('send', op, allowed);
+  await expect(reserveOperation('send', { ...op, opId: 'second' }, allowed)).rejects.toThrow('照会');
+  vi.stubGlobal('localStorage', { length: 0, setItem() { throw new Error('quota'); } });
+  await expect(reserveOperation('send', op, allowed)).rejects.toThrow('送信を中止');
+});
+
+it.each(['lost', 'invalid'])('AP確定後の %s から親モーダルを再生成し同一IDだけを照会する', async (failure) => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  onTestFinished(() => { render(null, root); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  vi.spyOn(api, 'getFactionDetail').mockResolvedValue({
+    id: 1, name: '自国', color_id: 1, leader_user_id: 10, initial_core_used: 0, territory_count: 1,
+    core_count: 1, allow_auto_paint: true, points: 300, point_ap_distribution_cost: 100,
+    point_ap_distribution_ticks: 1, point_ap_grant_cooldown_ticks: 0, ap_grant_cooldown_ticks: 0,
+    members: [{ user_id: 10, username: 'L', is_leader: true, is_vice_leader: false, joined_gen: 1 }],
+  });
+  let id = '';
+  let writes = 0;
+  let reads = 0;
+  const result = { ok: true, distributed: true, spent_points: 100, remaining_points: 200,
+    drawn_total_ap: 10, member_count: 1, per_member_ap: 10, actual_total_ap: 10, effective_max_ap: 100,
+    cooldown_ticks: 0, min_total_ap: 10, max_total_ap: 10, distribution_ticks: 1 };
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, opts: RequestInit) => {
+    const headers = new Headers(opts.headers);
+    const key = headers.get('x-idempotency-key')!;
+    if (headers.has('x-point-op-check-only')) {
+      if (!id || key !== id) throw new Error('ID不一致');
+      return Response.json(++reads === 1 ? { ...result, actual_total_ap: 11 } : result);
+    }
+    writes++;
+    id = key;
+    if (failure === 'lost') throw new Error('応答喪失');
+    return Response.json({});
+  }));
+  const toast = vi.fn();
+  const open = () => act(async () => render(h(FactionModal, {
+    user: { id: 10, logout_id: 'tok', faction_id: 1, permissions: { is_leader: true } },
+    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], map_generation: 2 },
+    factions: [], initialTab: 'points', seasonId: 1, phase: 'active', initialCoreQuota: 0,
+    apRefillMin: 10, apRefillMax: 10, onToast: toast, onRefresh: async () => {},
+  } as unknown as FactionModalProps), root));
+  const click = async (label: string) => {
+    const button = () => findAll(root as unknown as FakeEl, n => n.tagName === 'BUTTON' && n.textContent === label)[0];
+    await vi.waitFor(() => expect(button()?.disabled, label).toBe(false));
+    await act(async () => { emit(button(), 'click'); });
+  };
+  await open();
+  await click('APチャージ');
+  await click('実行する');
+  await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+  expect(localStorage.length).toBe(1);
+  act(() => render(null, root));
+  await open();
+  await click('前回の結果を確認');
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  expect(localStorage.length).toBe(1);
+  await click('前回の結果を確認');
+  await vi.waitFor(() => expect(localStorage.length).toBe(0));
+  expect([writes, reads]).toEqual([1, 2]);
+});
+
+it.each(['承認（支払）', '却下', '取り下げ'])('%sの不明応答と404は履歴・一覧・詳細を再取得する', async (label) => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  onTestFinished(() => { render(null, root); vi.unstubAllGlobals(); });
+  const refresh = vi.fn(async () => {});
+  const toast = vi.fn();
+  const outgoing = label === '取り下げ';
+  const fetch = vi.fn().mockRejectedValueOnce(new Error('不達'))
+    .mockResolvedValueOnce(Response.json({ error: '消滅' }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ error: '権限不足' }, { status: 403 }));
+  vi.stubGlobal('fetch', fetch);
+  act(() => render(h(FactionPointsPanel, {
+    actor: { id: 10, logout_id: 'tok', faction_id: 1 },
+    detail: { id: 1, points: 300, members: [] } as unknown as FactionDetail, factions: [],
+    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
+      { id: 7, from_faction_id: outgoing ? 2 : 1, to_faction_id: outgoing ? 1 : 2,
+        amount: 100, from_faction_name: '甲', to_faction_name: '乙', created_at: '2026' },
+    ] }, myFactionId: 1, canManage: true, isPhaseLocked: false, busy: false,
+    mountedRef: { current: true }, busyRef: { current: false }, setBusy: vi.fn(),
+    onRefreshHistory: refresh, onRefresh: refresh, onReloadDetail: refresh, onToast: toast,
+  }), root));
+  const button = findAll(root as unknown as FakeEl, n => n.tagName === 'BUTTON' && n.textContent === label)[0];
+  for (const count of [1, 2, 3]) {
+    await act(async () => { emit(button, 'click'); });
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(count));
+    expect(toast.mock.lastCall![0]).not.toContain('操作ID');
+    if (count < 3) {
+      expect(toast.mock.lastCall![0]).toContain('未確認');
+      expect(refresh).toHaveBeenCalledTimes(count * 3);
+    } else expect(toast.mock.lastCall![0]).toContain('権限不足');
+  }
 });

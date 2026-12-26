@@ -597,7 +597,8 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
     }
   });
 
-  it('中核マスの開発度は項目名「開発度」と開発値のみを表示し、詳細ツールチップでは現行ルール(40)の中核産出を使う', () => {
+  it('中核マスの開発度は項目名「開発度」と開発値のみを表示し、詳細ツールチップでは現行ルール(40)の中核産出を使う', async () => {
+    vi.useFakeTimers();
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
     vi.stubGlobal('window', globalThis);
@@ -614,7 +615,7 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
     const baseProps = {
       subscribeInspect: () => () => {},
       getActiveInfo: () => cell,
-      selectedCell: null,
+      selectedCell: cell,
       factionMap: new Map([[7, { id: 7, name: '赤帝国', color_id: 1 }]]),
       alliances: [],
       season: {
@@ -628,8 +629,15 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
       onTogglePinFaction: vi.fn(),
     } as unknown as Parameters<typeof HoverInspectorPanel>[0];
 
+    const meta = vi.spyOn(api, 'getCellMeta').mockResolvedValue({
+      season_id: 1, x: 1, y: 2, faction_id: 7, is_core: true,
+      development: 2, settlement_income: 111, next_dev_ap_cost: 100,
+      painter_user_id: 1, painter_username: 'alice',
+    });
     try {
       act(() => render(h(HoverInspectorPanel, baseProps), root));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(meta).toHaveBeenCalledOnce();
       const allStrong = (node: unknown): HTMLElement[] => {
         const el = node as { tagName?: string; childNodes?: unknown[] };
         const result: HTMLElement[] = [];
@@ -647,11 +655,17 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
       expect(devStrong).toBeDefined();
       expect(devStrong!.getAttribute('title')).toContain('+200');
       expect(devStrong!.getAttribute('title')).not.toContain('+10');
+      expect(devStrong!.getAttribute('title')).toContain('次 150AP');
+      cell.development = 0;
+      act(() => render(h(HoverInspectorPanel, { ...baseProps, getActiveInfo: () => cell as never }), root));
+      expect(root.textContent).toContain('開発度同期中');
+      expect(root.textContent).not.toContain('開発度1');
     } finally {
       render(null, root);
       clearCellMetaCache();
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 

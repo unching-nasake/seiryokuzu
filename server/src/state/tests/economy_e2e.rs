@@ -652,6 +652,7 @@ async fn economy_full_lifecycle_e2e() {
                 expected_refill_max: Some(ap_cfg_dist.refill_max),
                 expected_distribution_ticks: Some(100),
                 expected_member_count: Some(2),
+                expected_cooldown_ticks: None,
             },
             |_, _, _| 3_001,
         )

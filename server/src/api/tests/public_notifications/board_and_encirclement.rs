@@ -1359,3 +1359,33 @@ async fn adjacent_core_cell_requires_wars_but_not_protectorates() {
     assert_eq!(body["settlement_upkeep"], 2);
     assert_eq!(state.detail_snapshots.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
+
+#[tokio::test]
+async fn overseas_detail_rejects_port_loss_and_creation_after_snapshot() {
+    let pool = init_memory_db().await.unwrap();
+    let mut terrain = vec![1u8; 50 * 50];
+    terrain[100..150].fill(0);
+    let mut board = Board::from_terrain(50, 50, &terrain);
+    let port = board.idx(20, 1);
+    let island = board.idx(10, 3);
+    for idx in [port, island] {
+        board.cells[idx].faction_id = 2;
+        board.cells[idx].layers = 1;
+    }
+    board.cells[port].set_core(true);
+    let state = Arc::new(AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1));
+    let addr: SocketAddr = "127.0.0.1:41211".parse().unwrap();
+    for next in [false, true] {
+        let other = state.clone();
+        let gate = Arc::new(move || {
+            let mut board = other.board.write();
+            board.cells[port].set_core(next);
+            other.bump_board_version_n(1);
+        });
+        let resp = crate::api::public::DETAIL_GATE.scope(gate, get_board_cell(
+            ConnectInfo(addr), State(state.clone()), HeaderMap::new(),
+            Query(BoardCellQuery { x: 10, y: 3 }),
+        )).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+    }
+}

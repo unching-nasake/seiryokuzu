@@ -64,7 +64,8 @@ export async function saveLiveMapImage(
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('PNGに変換できません');
   if (!isCurrent() || renderer.boardRevision !== revision || renderer.overlayMode !== mode ||
-      renderer.hasPendingBoardUpload || (mode === 7 && renderer.developmentRevision !== devRevision)) {
+      renderer.hasPendingBoardUpload || (mode === 7 &&
+        (renderer.hasPendingDevelopmentUpload || renderer.developmentRevision !== devRevision))) {
     throw new Error('保存中に盤面が変わりました');
   }
   downloadBlob(filename, blob);

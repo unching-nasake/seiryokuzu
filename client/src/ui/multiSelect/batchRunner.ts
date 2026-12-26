@@ -1,4 +1,5 @@
 import { computeWarScopeVersion } from '../../shared/diplomacy';
+import { developmentSynced } from '../../renderer/mapDevelopment';
 import {
   resolveSeaSupplySupport,
   resolveSupport,
@@ -293,7 +294,9 @@ export async function executeMultiSelectBatch(
     ctx.addToast('サーバーと接続されていません。再接続後に再度お試しください', 'error');
     return;
   }
-  if (ctx.boardSyncedRef && !ctx.boardSyncedRef.current) {
+  const ready = () => (!ctx.boardSyncedRef || ctx.boardSyncedRef.current) &&
+    (opts.mode !== 2 || developmentSynced(ctx.buffersRef.current?.devCells, ctx.wsGenRef.current, ctx.boardSyncConnSeqRef?.current));
+  if (!ready()) {
     ctx.addToast('盤面を同期中です。同期完了後に再度お試しください', 'info');
     return;
   }
@@ -383,7 +386,7 @@ export async function executeMultiSelectBatch(
     ) {
       return '通信が切断されたため一括実行を中断しました';
     }
-    if (ctx.boardSyncedRef && !ctx.boardSyncedRef.current) {
+    if (!ready()) {
       return '盤面を再同期中のため一括実行を中断しました';
     }
     if (ctx.glContextStatusRef && ctx.glContextStatusRef.current !== 'ok') {
@@ -955,9 +958,11 @@ export async function executeMultiSelectBatch(
           decision.confirmWar ? decision.warTargetFactionId : undefined,
           {
             selectionGen: stepSelectionGen,
-            targetLayer: opts.mode === 0 ? step.finalTargetLayer : null,
+            targetLayer: opts.mode === 1 ? null : step.finalTargetLayer,
             expectedNextLayer: nextExpectedLayer,
-            maxLayers: maxLayersLimit,
+            maxLayers: opts.mode === 2
+              ? (ctx.stateRef.current.season.game_rules?.max_development ?? 100)
+              : maxLayersLimit,
           },
           startFactionId,
           expectedCostAp,
@@ -1320,7 +1325,7 @@ export async function executeMultiSelectBatch(
       plan.alreadySatisfied &&
       plan.alreadySatisfied.length > 0 &&
       effectiveTargetLayers !== null &&
-      (!ctx.boardSyncedRef || ctx.boardSyncedRef.current)
+      ready()
     ) {
       const latestMyFactionId = ctx.stateRef.current.user?.faction_id ?? 0;
       const buf = ctx.buffersRef.current;

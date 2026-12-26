@@ -1,3 +1,4 @@
+import { pendingOperations, reserveOperation, forgetOperation, PendingStorageError } from './pendingPoints';
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type ConfirmedActor } from '../../../shared/api';
 import { formatPointsShort, formatPointsSigned } from '../../../shared/pointFormat';
@@ -13,6 +14,8 @@ import {
   PALETTE_HEX,
 } from '../../../shared/protocol';
 
+const formatPayment = (amount: number) => amount.toLocaleString('ja-JP');
+
 export interface PendingDistributionOp {
   scopeKey: string;
   opId: string;
@@ -21,6 +24,7 @@ export interface PendingDistributionOp {
   expectedRefillMax?: number;
   expectedDistributionTicks: number;
   expectedMemberCount: number;
+  expectedCooldownTicks?: number;
 }
 
 export interface PendingSendOp {
@@ -45,31 +49,17 @@ const transferListeners = new Set<() => void>();
 const notifyTransfers = () => transferListeners.forEach(listener => listener());
 
 const MAX_PENDING_SEND_OPS_PER_SCOPE = 10;
-const pendingSendOpsByScope = new Map<string, PendingSendOp[]>();
+const sending = new Set<string>();
 const pendingRequestOpsByScope = new Map<string, PendingRequestOp[]>();
 
 function getStoredPendingSendOps(scopeKey: string): PendingSendOp[] {
-  return pendingSendOpsByScope.get(scopeKey) ?? [];
-}
-
-function addStoredPendingSendOp(op: PendingSendOp): void {
-  const existing = pendingSendOpsByScope.get(op.scopeKey) ?? [];
-  const next = [...existing.filter((item) => item.opId !== op.opId), op].slice(
-    -MAX_PENDING_SEND_OPS_PER_SCOPE
-  );
-  pendingSendOpsByScope.set(op.scopeKey, next);
-  notifyTransfers();
+  return pendingOperations<PendingSendOp>('send', scopeKey)
+    .map(op => ({ ...op, inFlight: sending.has(op.opId) }));
 }
 
 function removeStoredPendingSendOp(scopeKey: string, opId: string): void {
-  const existing = pendingSendOpsByScope.get(scopeKey);
-  if (!existing) return;
-  const next = existing.filter((item) => item.opId !== opId);
-  if (next.length === 0) {
-    pendingSendOpsByScope.delete(scopeKey);
-  } else {
-    pendingSendOpsByScope.set(scopeKey, next);
-  }
+  sending.delete(opId);
+  forgetOperation('send', scopeKey, opId);
   notifyTransfers();
 }
 
@@ -100,7 +90,7 @@ function removeStoredPendingRequestOp(scopeKey: string, opId: string): void {
 
 /** テスト用: モジュール保持中の未確定直接送金・支払要求IDを初期化する */
 export function clearStoredPendingSendOpsForTests(): void {
-  pendingSendOpsByScope.clear();
+  sending.clear();
   pendingRequestOpsByScope.clear();
 }
 
@@ -128,6 +118,7 @@ export interface FactionPointsPanelProps {
   setBusy: (busy: boolean) => void;
   onReloadDetail: (fid: number, silent?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onRefreshHistory?: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
 
@@ -155,7 +146,7 @@ export function FactionPointsPanel({
   mountedRef,
   setBusy,
   onReloadDetail,
-  onRefresh,
+  onRefresh, onRefreshHistory,
   onToast,
 }: FactionPointsPanelProps) {
   const [confirmDistOpen, setConfirmDistOpen] = useState(false);
@@ -163,18 +154,24 @@ export function FactionPointsPanel({
   const [transferAmountInput, setTransferAmountInput] = useState('');
   const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
   const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
-  const distScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}`;
-  const sendScopeKey = `${actor.id}:${actor.logout_id ?? ''}:${myFactionId}:${seasonId ?? 0}`;
+  const distScopeKey = `${actor.id}:${myFactionId}:${seasonId ?? 0}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
+  // 外交データの世代はサーバー再起動や同一シーズン内の再生成でも切り替わる。
+  const sendScopeKey = distScopeKey;
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
     const update = () => bumpPendingTick(n => n + 1);
     transferListeners.add(update);
-    return () => { transferListeners.delete(update); };
+    globalThis.addEventListener?.('storage', update);
+    return () => {
+      transferListeners.delete(update);
+      globalThis.removeEventListener?.('storage', update);
+    };
   }, []);
-  const activePendingDist =
+  const savedDist = pendingOperations<PendingDistributionOp>('ap', distScopeKey)[0];
+  const activePendingDist = savedDist ?? (
     pendingDistOpRef.current && pendingDistOpRef.current.scopeKey === distScopeKey
       ? pendingDistOpRef.current
-      : null;
+      : null);
   const activePendingSends = getStoredPendingSendOps(sendScopeKey);
   const activePendingRequests = getStoredPendingRequestOps(sendScopeKey);
 
@@ -241,9 +238,9 @@ export function FactionPointsPanel({
   const cooldown = detail.ap_grant_cooldown_ticks ?? 0;
   const memberCount = detail.members.length;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setConfirmDistOpen(false);
-  }, [myFactionId, distCost, distTicks, apRefillMin, apRefillMax, memberCount]);
+  }, [myFactionId, distCost, distTicks, apRefillMin, apRefillMax, memberCount, cooldownConfig, distScopeKey]);
 
   const otherFactions = useMemo(
     () => factions.filter((f) => f.id !== myFactionId),
@@ -305,6 +302,7 @@ export function FactionPointsPanel({
     fn: () => Promise<T>,
     successMsg: string | ((result: T) => string),
     opts?: {
+      proposalResponse?: boolean;
       allowWhenPhaseLocked?: boolean;
       onSuccess?: () => void;
       onKnownError?: (err: unknown) => void;
@@ -323,6 +321,19 @@ export function FactionPointsPanel({
       }
       await onRefresh().catch(() => {});
     } catch (err) {
+      if (err instanceof PendingStorageError) {
+        notifyTransfers();
+        onToast(err.message, 'error');
+        return;
+      }
+      if (opts?.proposalResponse && (isUnknownMutationError(err) || (err instanceof ApiError && err.status === 404))) {
+        onToast('支払要求の処理結果は未確認です。履歴・要対応一覧・残高を確認してください。', 'error');
+        await Promise.allSettled([
+          onRefresh(), onRefreshHistory?.(),
+          mountedRef.current ? onReloadDetail(myFactionId, true) : undefined,
+        ]);
+        return;
+      }
       if (isUnknownMutationError(err)) {
         opts?.onUnknownError?.();
         onToast(
@@ -345,8 +356,10 @@ export function FactionPointsPanel({
     }
   };
 
-  const clearPendingDistOp = () => {
-    pendingDistOpRef.current = null;
+  const clearPendingDistOp = (op: PendingDistributionOp) => {
+    forgetOperation('ap', op.scopeKey, op.opId);
+    if (pendingDistOpRef.current?.opId === op.opId) pendingDistOpRef.current = null;
+    notifyTransfers();
     if (mountedRef.current) bumpPendingTick((n) => n + 1);
   };
 
@@ -364,7 +377,7 @@ export function FactionPointsPanel({
     if (!res.distributed) {
       return `${prefix ? `${prefix}: ` : ''}実配布APが0のため消費・待機は発生しませんでした（抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人）`;
     }
-    return `${prefix ? `${prefix}（` : ''}実付与合計: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人 / 1人あたり割当（上限適用前）: ${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPointsShort(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
+    return `${prefix ? `${prefix}（` : ''}実付与合計: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人 / 1人あたり割当（上限適用前）: ${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPayment(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
   };
 
   const handleConfirmDistribute = () => {
@@ -377,23 +390,27 @@ export function FactionPointsPanel({
       expectedRefillMax: apRefillMax,
       expectedDistributionTicks: distTicks,
       expectedMemberCount: memberCount,
+      expectedCooldownTicks: cooldownConfig,
     };
-    pendingDistOpRef.current = op;
-    if (mountedRef.current) bumpPendingTick((n) => n + 1);
     void runAction(
-      () =>
-        api.distributeFactionAp(myFactionId, actor, {
+      async () => {
+        await reserveOperation('ap', op, pending => !pending.length);
+        pendingDistOpRef.current = op;
+        notifyTransfers();
+        return api.distributeFactionAp(myFactionId, actor, {
           idempotencyKey: op.opId,
           expectedCost: op.expectedCost,
           expectedRefillMin: op.expectedRefillMin,
           expectedRefillMax: op.expectedRefillMax,
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
-        }),
+          expectedCooldownTicks: op.expectedCooldownTicks,
+        });
+      },
       (res) => formatDistResultToast(res, res.distributed ? 'APチャージを完了しました' : undefined),
       {
         onSuccess: () => {
-          clearPendingDistOp();
+          clearPendingDistOp(op);
           if (mountedRef.current) setConfirmDistOpen(false);
         },
         onUnknownError: () => {
@@ -403,7 +420,7 @@ export function FactionPointsPanel({
           }
         },
         onKnownError: (err) => {
-          clearPendingDistOp();
+          clearPendingDistOp(op);
           if (mountedRef.current && err instanceof ApiError && err.status === 409) {
             setConfirmDistOpen(false);
           }
@@ -424,19 +441,21 @@ export function FactionPointsPanel({
           expectedRefillMax: op.expectedRefillMax,
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
+          expectedCooldownTicks: op.expectedCooldownTicks,
           checkOnly: true,
         }),
       (res) => formatDistResultToast(res, '前回のAPチャージは確定済みでした'),
       {
         allowWhenPhaseLocked: true,
         onSuccess: () => {
-          clearPendingDistOp();
+          clearPendingDistOp(op);
         },
         onUnknownError: () => {
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: (err) => {
-          clearPendingDistOp();
+          if (!isCancelledTransfer(err)) return;
+          clearPendingDistOp(op);
           if (err instanceof ApiError && err.status === 404) {
             onToast(
               '前回の操作は未処理でした。最新の条件を確認して改めて実行してください',
@@ -460,20 +479,23 @@ export function FactionPointsPanel({
           expectedRefillMax: op.expectedRefillMax,
           expectedDistributionTicks: op.expectedDistributionTicks,
           expectedMemberCount: op.expectedMemberCount,
+          expectedCooldownTicks: op.expectedCooldownTicks,
         }),
       (res) => formatDistResultToast(res, res.distributed ? 'APチャージを完了しました' : undefined),
       {
         onSuccess: () => {
-          clearPendingDistOp();
+          clearPendingDistOp(op);
           if (mountedRef.current) setConfirmDistOpen(false);
         },
         onUnknownError: () => {
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: (err) => {
-          clearPendingDistOp();
-          if (mountedRef.current && err instanceof ApiError && err.status === 409) {
-            setConfirmDistOpen(false);
+          // 再試行の拒否だけでは初回の成否は不明。サーバーが取消を確定した場合だけ解除する。
+          if (err instanceof ApiError && err.status === 409 && err.code === 'point_op_cancelled' &&
+              (err.data as { cancelled?: unknown } | undefined)?.cancelled === true) {
+            clearPendingDistOp(op);
+            if (mountedRef.current) setConfirmDistOpen(false);
           }
         },
       }
@@ -494,11 +516,13 @@ export function FactionPointsPanel({
       amount,
     };
     void runAction(
-      () => {
-        addStoredPendingSendOp({ ...op, inFlight: true });
+      async () => {
+        await reserveOperation('send', op, canStartTransfer);
+        sending.add(op.opId);
+        notifyTransfers();
         return api.sendFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
       },
-      `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} を送金しました`,
+      `「${targetName}」へ ${formatPayment(amount)}${pointUnit} を送金しました`,
       {
         onSuccess: () => {
           removeStoredPendingSendOp(op.scopeKey, op.opId);
@@ -508,7 +532,8 @@ export function FactionPointsPanel({
           }
         },
         onUnknownError: () => {
-          addStoredPendingSendOp(op);
+          sending.delete(op.opId);
+          notifyTransfers();
           if (mountedRef.current) bumpPendingTick((n) => n + 1);
         },
         onKnownError: () => {
@@ -529,7 +554,7 @@ export function FactionPointsPanel({
           idempotencyKey: op.opId,
           checkOnly: true,
         }),
-      `前回の送金は確定済みでした（「${targetName}」へ ${formatPointsShort(op.amount)}${pointUnit}）`,
+      `前回の送金は確定済みでした（「${targetName}」へ ${formatPayment(op.amount)}${pointUnit}）`,
       {
         allowWhenPhaseLocked: true,
         onSuccess: () => {
@@ -572,7 +597,7 @@ export function FactionPointsPanel({
         addStoredPendingRequestOp({ ...op, inFlight: true });
         return api.requestFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
       },
-      `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} の支払いを要求しました`,
+      `「${targetName}」へ ${formatPayment(amount)}${pointUnit} の支払いを要求しました`,
       {
         onSuccess: () => {
           removeStoredPendingRequestOp(op.scopeKey, op.opId);
@@ -603,7 +628,7 @@ export function FactionPointsPanel({
           idempotencyKey: op.opId,
           checkOnly: true,
         }),
-      `前回の支払要求は確定済みでした（「${targetName}」へ ${formatPointsShort(op.amount)}${pointUnit}）`,
+      `前回の支払要求は確定済みでした（「${targetName}」へ ${formatPayment(op.amount)}${pointUnit}）`,
       {
         allowWhenPhaseLocked: true,
         onSuccess: () => {
@@ -759,7 +784,7 @@ export function FactionPointsPanel({
         <div class="muted-note" style={{ marginBottom: '6px' }}>
           消費ポイント:{' '}
           <strong title={`${distCost.toLocaleString()} ${pointUnit}`}>
-            {formatPointsShort(distCost)}
+            {formatPayment(distCost)}
             {pointUnit}
           </strong>
           （総AP抽選範囲: {rangeLabel} / 対象: {memberCount}人） ／ クールダウン: {cooldownConfig} Tick
@@ -811,11 +836,11 @@ export function FactionPointsPanel({
           >
             <div>
               <strong>
-                {formatPointsShort(distCost)}
+                {formatPayment(distCost)}
                 {pointUnit}
               </strong>{' '}
               を消費して、総AP抽選範囲 <strong>{rangeLabel}</strong>（{distTicks} Tick分）を対象メンバー{' '}
-              <strong>{memberCount}人</strong> へAPチャージ（均等配布）しますか？
+              <strong>{memberCount}人</strong> へAPチャージ（均等配布）しますか？ 購入後の待機は {cooldownConfig} Tick です。
             </div>
             <div class="muted-note">
               ※ 抽選総量を対象人数で切り捨て等分します。個人AP上限で切り捨てられた分や余りは再配分されないため、実際の付与量は抽選値より少なくなる場合があります。
@@ -854,7 +879,7 @@ export function FactionPointsPanel({
           <div class="muted-note" style={{ marginTop: '4px', color: '#fca5a5' }}>
             ポイントが{' '}
             <span title={`${(distCost - points).toLocaleString()} ${pointUnit}`}>
-              {formatPointsShort(distCost - points)}
+              {formatPayment(distCost - points)}
               {pointUnit}
             </span>{' '}
             不足しています。
@@ -901,7 +926,7 @@ export function FactionPointsPanel({
                 <div>
                   「<strong>{labelName}</strong>」へ{' '}
                   <strong title={`${op.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(op.amount)}
+                    {formatPayment(op.amount)}
                     {pointUnit}
                   </strong>
                 </div>
@@ -956,7 +981,7 @@ export function FactionPointsPanel({
                 <div>
                   「<strong>{labelName}</strong>」へ{' '}
                   <strong title={`${op.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(op.amount)}
+                    {formatPayment(op.amount)}
                     {pointUnit}
                   </strong>{' '}
                   の支払要求
@@ -1075,7 +1100,7 @@ export function FactionPointsPanel({
                   )}
                   <strong>{p.to_faction_name}</strong> から{' '}
                   <strong title={`${p.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(p.amount)}
+                    {formatPayment(p.amount)}
                     {pointUnit}
                   </strong>{' '}
                   の支払い要求
@@ -1094,7 +1119,8 @@ export function FactionPointsPanel({
                       onClick={() =>
                         void runAction(
                           () => api.respondPointProposal(p.id, true, actor),
-                          `「${p.to_faction_name}」へ ${formatPointsShort(p.amount)}${pointUnit} を支払いました`
+                          `「${p.to_faction_name}」へ ${formatPayment(p.amount)}${pointUnit} を支払いました`,
+                          { proposalResponse: true }
                         )
                       }
                     >
@@ -1107,7 +1133,8 @@ export function FactionPointsPanel({
                       onClick={() =>
                         void runAction(
                           () => api.respondPointProposal(p.id, false, actor),
-                          `「${p.to_faction_name}」からの要求を却下しました`
+                          `「${p.to_faction_name}」からの要求を却下しました`,
+                          { proposalResponse: true }
                         )
                       }
                     >
@@ -1152,7 +1179,7 @@ export function FactionPointsPanel({
                   )}
                   <strong>{p.from_faction_name}</strong> へ{' '}
                   <strong title={`${p.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(p.amount)}
+                    {formatPayment(p.amount)}
                     {pointUnit}
                   </strong>{' '}
                   を要求中
@@ -1165,7 +1192,8 @@ export function FactionPointsPanel({
                     onClick={() =>
                       void runAction(
                         () => api.cancelPointProposal(p.id, actor),
-                        `「${p.from_faction_name}」へのポイント要求を取り下げました`
+                        `「${p.from_faction_name}」へのポイント要求を取り下げました`,
+                        { proposalResponse: true }
                       )
                     }
                   >

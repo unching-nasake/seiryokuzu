@@ -1124,7 +1124,7 @@ pub async fn get_board_cell(
         state.dev_snapshot_version.load(std::sync::atomic::Ordering::Acquire),
         state.diplomacy_cache_epoch.load(std::sync::atomic::Ordering::Acquire),
     );
-    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid, development, local) = {
+    let (season_id, map_gen, ux, uy, is_land, faction_id, is_core, painter_uid, development, local, detail_version) = {
         let board = state.board.read();
         let season_id = state.current_season_id();
         let map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
@@ -1149,7 +1149,7 @@ pub async fn get_board_cell(
                 })
             });
         (season_id, map_gen, ux, uy, cell.is_land(), cell.faction_id, cell.is_core(), painter, dev,
-            adjacent.then(|| (cell, versions())))
+            adjacent.then_some(cell), versions())
     };
 
     let (painter_user_id, painter_username) = if is_land && faction_id != 0 && painter_uid != 0 {
@@ -1412,11 +1412,11 @@ pub async fn get_board_cell(
                 Ok(data) => data,
                 Err(e) => return api_internal_err("マス詳細用外交情報の取得失敗", e),
             };
-            if let Some((cell, version)) = local {
+            if let Some(cell) = local {
                 let board = state.board.read();
                 if state.current_season_id() != season_id
                     || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
-                    || versions() != version || ux >= board.width || uy >= board.height
+                    || versions() != detail_version || ux >= board.width || uy >= board.height
                     || board.cells[board.idx(ux, uy)] != cell
                     || board.development_at(ux, uy) != development || board.painter_at(ux, uy) != painter_uid
                 {
@@ -1457,6 +1457,8 @@ pub async fn get_board_cell(
                 let sc_req = rules_cfg.supply_cut_abandon_ticks;
                 let rules_bg = rules_cfg;
                 let cost_bg = cost_cfg;
+                #[cfg(test)]
+                let gate = DETAIL_GATE.try_with(Arc::clone).ok();
                 let detail_res = tokio::task::spawn_blocking(move || {
                     // ロック内では状態照合とスナップショット取得のみ行い、重い維持費・補給・港計算はロック外で実行する
                     let (cell_idx, cells_snap, dev_snap, width, height, topo, enc_snap) = {
@@ -1482,7 +1484,7 @@ pub async fn get_board_cell(
                         }
                         let cell_idx = board.idx(ux, uy);
                         #[cfg(test)]
-                        state.detail_snapshots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        state_bg.detail_snapshots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let topo = board.get_or_build_terrain_topology();
                         let enc_snap = board.cell_encirclement.clone();
                         (
@@ -1495,6 +1497,8 @@ pub async fn get_board_cell(
                             enc_snap,
                         )
                     };
+                    #[cfg(test)]
+                    if let Some(gate) = gate { gate(); }
                     // 単一マスの内訳には決算後の上納額を使わない。港の資格は下の補給判定で確認する。
                     let targets = std::collections::HashSet::from([faction_id]);
                     let econ = crate::board::compute_board_economy(
@@ -1589,6 +1593,12 @@ pub async fn get_board_cell(
                 .await;
                 match detail_res {
                     Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
+                        // 港キャッシュは現盤面を参照する。外交取得前から診断完了まで同じ版だけを返す。
+                        if versions() != detail_version || state.current_season_id() != season_id
+                            || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen
+                        {
+                            return api_err(StatusCode::CONFLICT, "マスの状態が更新されました。再取得してください");
+                        }
                         if let Some(next_enc) = synced_enc {
                             // 供給状態と同じスナップショットから包囲表示を同期し、旧「完全包囲」と新「補給切れ」の混在を防ぐ
                             // （診断枠待ち encirclement_pending 時は未確定表示のまま維持する）
@@ -1654,6 +1664,7 @@ pub async fn get_board_cell(
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static DETAIL_GATE: Arc<dyn Fn() + Send + Sync>;
     pub(crate) static ENCIRCLEMENT_READ_GATE: Arc<tokio::sync::Barrier>;
 }
 

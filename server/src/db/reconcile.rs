@@ -439,9 +439,6 @@ async fn cleanup_orphaned_diplomacy_records(
             OR EXISTS (SELECT 1 FROM protectorates p WHERE p.season_id = ?1 AND p.protectorate_faction_id = protectorate_proposals.protectorate_faction_id))",
         "DELETE FROM protectorate_cooldowns WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM factions WHERE season_id = ?1 AND id = protectorate_cooldowns.faction_id)",
-        "DELETE FROM point_transfer_proposals WHERE season_id = ?1 AND (
-            NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = point_transfer_proposals.from_faction_id)
-            OR NOT EXISTS (SELECT 1 FROM factions WHERE season_id = ?1 AND id = point_transfer_proposals.to_faction_id))",
         "DELETE FROM campaigns WHERE season_id = ?1 AND NOT EXISTS (
             SELECT 1 FROM diplomacy_wars WHERE season_id = ?1 AND war_id = campaigns.id)",
     ] {
@@ -525,8 +522,8 @@ async fn cleanup_orphaned_diplomacy_records(
         DELETE FROM point_transfer_proposals
         WHERE season_id = ?
           AND (
-              from_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)
-              OR to_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ?)
+              from_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ? AND is_extinct = 0)
+              OR to_faction_id NOT IN (SELECT id FROM factions WHERE season_id = ? AND is_extinct = 0)
           )
         "#,
     )
