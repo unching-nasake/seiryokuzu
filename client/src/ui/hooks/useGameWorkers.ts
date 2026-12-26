@@ -940,7 +940,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       clearScheduledInspectRefresh();
       clearInspectFailRetries();
       if (hoverInspectFailedRef) hoverInspectFailedRef.current = false;
-      encSync.clearScheduledEncirclementRefresh();
+      encSync.resetAdoptedBoardVersion();
       cleanupTimelapseOnUnmount();
       cancelPendingMetadataRefresh();
       clearUserInitRetry();
