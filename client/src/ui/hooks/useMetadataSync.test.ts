@@ -323,9 +323,14 @@ it.each(['公開先行', '本人先行', '旧本人', 'refresh', '初回503', '�
       await vi.advanceTimersByTimeAsync(0);
       expect(setUser).toHaveBeenCalledTimes(mode === '本人先行' ? 1 : 0);
       resolveDiplomacy({ ...stateRef.current.diplomacy, season_id: 9, map_generation: 4,
+        point_proposals: [{ id: 3 }], ceasefire_schedules: [{ id: 4 }],
+        ceasefire_proposals: [{ id: 5, terms: [{ amount: 10 }], terms_version: 'v' }],
         protectorates: [], viewer_user_id: 7, viewer_faction_id: 2, alliance_invites: [{ id: 1 }] } as never);
       await vi.advanceTimersByTimeAsync(0);
-      expect(setDiplomacy).toHaveBeenCalledWith(expect.objectContaining({ alliance_invites: [] }));
+      expect(setDiplomacy).toHaveBeenCalledWith(expect.objectContaining({
+        alliance_invites: [], point_proposals: [], ceasefire_schedules: [],
+        ceasefire_proposals: [{ id: 5 }],
+      }));
       for (const mode of [4,6,4,6]) sync.ensureMapMetadata(mode);
       for (const request of [api.getSeasonStatus, api.getMe, api.listFactions, api.getDiplomacy, display]) {
         expect(request).toHaveBeenCalledOnce();

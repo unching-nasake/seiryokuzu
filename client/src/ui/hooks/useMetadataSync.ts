@@ -153,6 +153,11 @@ function publicDiplomacy(data: DiplomacyState): DiplomacyState {
     alliance_rejoin_remaining_ticks: 0,
     protectorate_proposals: [],
     protectorate_rejoin_remaining_ticks: 0,
+    point_proposals: [],
+    ceasefire_schedules: [],
+    ceasefire_proposals: (data.ceasefire_proposals ?? []).map(
+      ({ terms, terms_version, ...proposal }) => proposal
+    ),
     cession_proposals: [],
   };
 }
