@@ -272,6 +272,7 @@ export function handleCessionPointerDown(
       pointerId: e.pointerId,
       mode: strokeMode,
       visited,
+      cameraVersion: renderer.cameraVersion,
       lastX: bx,
       lastY: by,
       isTouch: e.pointerType !== 'mouse',
@@ -347,7 +348,9 @@ export function handleCessionPointerMove(
       if (tx !== cessionStroke.lastX || ty !== cessionStroke.lastY) {
         cessionStroke.movedCell = true;
       }
-      const pts = strokeSegment(cessionStroke.lastX, cessionStroke.lastY, tx, ty, bw, bh);
+      const pts = cessionStroke.cameraVersion === renderer.cameraVersion
+        ? strokeSegment(cessionStroke.lastX, cessionStroke.lastY, tx, ty, bw, bh) : [rawPos];
+      cessionStroke.cameraVersion = renderer.cameraVersion;
       cessionStroke.lastX = tx;
       cessionStroke.lastY = ty;
       const candidateKeys: number[] = [];

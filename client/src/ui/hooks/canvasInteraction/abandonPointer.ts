@@ -159,6 +159,7 @@ export function handleAbandonPointerDown(
       pointerId: e.pointerId,
       mode: strokeMode,
       visited,
+      cameraVersion: renderer.cameraVersion,
       lastX: bx,
       lastY: by,
       isTouch: e.pointerType !== 'mouse',
@@ -222,7 +223,9 @@ export function handleAbandonPointerMove(
       if (tx !== stroke.lastX || ty !== stroke.lastY) {
         stroke.movedCell = true;
       }
-      const pts = strokeSegment(stroke.lastX, stroke.lastY, tx, ty, bw, bh);
+      const pts = stroke.cameraVersion === renderer.cameraVersion
+        ? strokeSegment(stroke.lastX, stroke.lastY, tx, ty, bw, bh) : [rawPos];
+      stroke.cameraVersion = renderer.cameraVersion;
       stroke.lastX = tx;
       stroke.lastY = ty;
       const candidateKeys: number[] = [];

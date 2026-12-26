@@ -34,6 +34,7 @@ export interface AbandonCellStrokeState {
   pointerId: number;
   mode: 'add' | 'remove';
   visited: Set<number>;
+  cameraVersion?: number;
   lastX: number;
   lastY: number;
   isTouch?: boolean;

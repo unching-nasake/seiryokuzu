@@ -1296,6 +1296,16 @@ describe('executeSingleCellAction', () => {
     handleCessionPointerMove(deps, pointer(1e9, 0), r);
     expect(selectedKeysRef.current).toEqual(new Set([0, 1, 2, 3]));
     handleCessionPointerUp(deps, pointer(1e9, 0));
+    selectedKeysRef.current.delete(3);
+    for (const remove of [true, false]) {
+      handleCessionPointerDown(deps, pointer(0, 0), false);
+      Object.assign(r, { cameraVersion: remove ? 1 : 2 });
+      handleCessionPointerMove(deps, pointer(2, 0), r);
+      expect(selectedKeysRef.current).toEqual(new Set(remove ? [1] : [0, 2]));
+      handleCessionPointerMove(deps, pointer(1, 0), r);
+      expect(selectedKeysRef.current).toEqual(new Set(remove ? [] : [0, 1, 2]));
+      handleCessionPointerUp(deps, pointer(1, 0));
+    }
     selectedKeysRef.current.clear();
     deps.cessionEditToolRef.current = 'rect';
     handleCessionPointerDown(deps, pointer(0, -4), false);
