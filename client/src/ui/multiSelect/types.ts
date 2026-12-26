@@ -141,6 +141,7 @@ export interface MultiSelectRectDragState {
 export interface MultiSelectCellStrokeState {
   active: boolean;
   pointerId: number;
+  pointerType: string;
   mode: 'add' | 'remove';
   visited: Set<number>;
   lastX: number;

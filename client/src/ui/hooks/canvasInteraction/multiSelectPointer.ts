@@ -261,6 +261,7 @@ export function handleMultiSelectPointerDown(
       const stroke: MultiSelectCellStrokeState = {
         active: true,
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: strokeMode,
         visited: new Set([k]),
         lastX: rawPos.x,
@@ -523,9 +524,9 @@ export function handleMultiSelectPointerUp(deps: MultiSelectPointerDeps, e: Poin
 
   const multiStroke = deps.multiSelectCellStrokeRef.current;
   if (multiStroke && multiStroke.active && multiStroke.pointerId === e.pointerId) {
-    // 最後の移動イベントから指を離すまでの区間も補間する。
+    // 同じ入力の主ボタンを通常解放した場合だけ終点まで補間する。
     const renderer = deps.rendererRef.current;
-    if (e.pointerType === 'touch' && renderer) {
+    if (renderer && e.pointerType === multiStroke.pointerType && e.button === 0 && e.buttons === 0) {
       handleMultiSelectPointerMove(deps, e, renderer);
     }
     deps.multiSelectCellStrokeRef.current = null;

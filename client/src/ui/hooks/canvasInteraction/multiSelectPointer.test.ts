@@ -3,6 +3,7 @@ import { MAX_MULTI_SELECT_CELLS, cellKey, resolveMultiSelectMaxCells } from '../
 import { CELL_BYTES } from '../../../shared/protocol';
 import { createBoardBuffers } from '../../../shared/sab';
 import {
+  cancelMultiSelectPointer,
   handleMultiSelectClusterClick,
   handleMultiSelectPointerDown,
   handleMultiSelectPointerMove,
@@ -40,7 +41,10 @@ function setup(max = 10) {
 
 describe('複数選択のマスを指でなぞる', () => {
   const touch = (x: number, y = 0) =>
-    ({ pointerId: 1, pointerType: 'touch', clientX: x, clientY: y }) as PointerEvent;
+    ({ pointerId: 1, pointerType: 'touch', clientX: x, clientY: y, button: 0, buttons: 0 }) as PointerEvent;
+
+  const pointer = (pointerType: string, x: number, buttons: number, button = 0) =>
+    ({ ...touch(x), pointerType, buttons, button }) as PointerEvent;
 
   function setupStroke(width = 5, height = 1) {
     const deps = setup();
@@ -119,18 +123,36 @@ describe('複数選択のマスを指でなぞる', () => {
     expect([...cells.keys()].sort()).toEqual(removing ? [] : [0, 1, 2, 4]);
   });
 
-  it('飛び越したマスと指を離した位置まで追加し、逆になぞると解除できる', () => {
+  it.each(['touch', 'mouse', 'pen'])('%s の通常解放まで補間し、取消後は補間しない', type => {
     const { deps, cells, renderer } = setupStroke();
-    handleMultiSelectPointerDown(deps, touch(0), false);
-    handleMultiSelectPointerMove(deps, touch(2), renderer);
+    handleMultiSelectPointerDown(deps, pointer(type, 0, 1), false);
+    handleMultiSelectPointerMove(deps, pointer(type, 2, 1), renderer);
     expect([...cells.keys()]).toEqual([0, 1, 2]);
-    handleMultiSelectPointerMove(deps, touch(3), renderer);
-    handleMultiSelectPointerUp(deps, touch(4));
+    handleMultiSelectPointerUp(deps, pointer(type, 4, 0));
     expect([...cells.keys()]).toEqual([0, 1, 2, 3, 4]);
-    handleMultiSelectPointerDown(deps, touch(4), false);
-    handleMultiSelectPointerMove(deps, touch(2), renderer);
-    handleMultiSelectPointerUp(deps, touch(0));
+    handleMultiSelectPointerDown(deps, pointer(type, 0, 1), false);
+    handleMultiSelectPointerMove(deps, pointer(type, 2, 1), renderer);
+    expect([...cells.keys()]).toEqual([3, 4]);
+    handleMultiSelectPointerUp(deps, pointer(type, 4, 0));
     expect(cells.size).toBe(0);
+    handleMultiSelectPointerDown(deps, pointer(type, 0, 1), false);
+    handleMultiSelectPointerMove(deps, pointer(type, 2, 1), renderer);
+    cancelMultiSelectPointer(deps, 1);
+    handleMultiSelectPointerUp(deps, pointer(type, 4, 0));
+    expect([...cells.keys()]).toEqual([0, 1, 2]);
+  });
+
+  it('別ポインター・別入力種別・右ボタン解放・世代失効では終点を追加しない', () => {
+    for (const event of [
+      { ...pointer('mouse', 4, 0), pointerId: 2 },
+      pointer('pen', 4, 0), pointer('mouse', 4, 0, 2), pointer('mouse', 4, 0),
+    ]) {
+      const { deps, gen, cells } = setupStroke();
+      handleMultiSelectPointerDown(deps, pointer('mouse', 0, 1), false);
+      if (event.pointerId === 1 && event.pointerType === 'mouse' && event.button === 0) gen.current++;
+      handleMultiSelectPointerUp(deps, event as PointerEvent);
+      expect([...cells.keys()]).toEqual([0]);
+    }
   });
 
   it('別操作で世代が変わったら以降のマスを選択しない', () => {
@@ -399,6 +421,7 @@ describe('複数選択の矩形選択（海マス除外と上限計数）', () =
       deps.multiSelectCellStrokeRef.current = {
         active: true,
         pointerId: 3,
+        pointerType: 'touch',
         mode: 'add',
         visited: new Set([1]),
         lastX: 1,
