@@ -1272,3 +1272,51 @@ it('外交GETの遅延・503・旧応答は灰色の同盟地図を保存せず�
     vi.unstubAllGlobals();
   }
 });
+
+it('加盟承認後の全体同期とWS再取得の503を検出し、古い応答から申請を戻さない', async () => {
+  const { makeDeps } = await import('./gameWorkers/netWorkerHandler.testHelpers');
+  vi.stubGlobal('window', globalThis);
+  try {
+    const { deps } = makeDeps({ notifSeqRef: { current: 0 } });
+    const p = deps.params;
+    const user = { id: 1, logout_id: 'a', faction_id: 1, ap: 50, permissions: {} };
+    const current = { viewer_user_id: 1, viewer_faction_id: 1, alliance_generation: 'g',
+      wars: [], truces: [], ceasefire_proposals: [], alliance_requests: [{ id: 4, faction_id: 2, alliance_id: 1 }] };
+    Object.assign(p.stateRef.current, { user, diplomacy: current });
+    const sync = useMetadataSync({
+      ...p, resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {},
+      unmountedRef: { current: false }, seasonInitializedRef: { current: true },
+      authGenRef: { current: 0 }, apVersionRef: { current: 0 }, discountDebtVersionRef: { current: 0 },
+      fetchServerNotificationsRef: { current: vi.fn() }, syncWebPushSubscriptionRef: { current: vi.fn() },
+      notifServerSyncedKeyRef: { current: '' }, onlineCountFromWsRef: { current: false },
+      knownSeasonIdRef: { current: null }, knownEndgameSeasonIdRef: { current: null },
+      knownEndgameBoostRef: { current: false }, onlineCountWsGenRef: { current: 0 },
+      browserNotifEnabledRef: { current: false }, webPushSyncedUserIdRef: { current: null },
+      hydrateNotificationsIfReady: vi.fn(), syncPhaseAndNotify: vi.fn(), syncEndgameBoostAndNotify: vi.fn(),
+      restoreBrowserNotifOnAuth: vi.fn(), reconcileJoinRequestNotifications: vi.fn(),
+      userInitializedRef: { current: true }, appliedDiplomacySeqRef: { current: -1 },
+      setDiplomacy: vi.fn(), reconcileCeasefireNotifications: vi.fn(), reconcileCessionNotifications: vi.fn(),
+      setSeason: vi.fn(), setFactions: vi.fn(), setUser: vi.fn(), setOnlineUserCount: vi.fn(),
+      autoPaintVersionRef: { current: 0 }, preReloadFactionIdRef: { current: 0 },
+    } as unknown as Parameters<typeof useMetadataSync>[0]);
+    vi.spyOn(api, 'getMe').mockResolvedValue(user as never);
+    vi.spyOn(api, 'listFactions').mockResolvedValue([]);
+    vi.spyOn(api, 'getSeasonStatus').mockResolvedValue(p.stateRef.current.season);
+    let release!: (data: DiplomacyState) => void;
+    vi.spyOn(api, 'getDiplomacy')
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockRejectedValueOnce(new ApiError(503, 'busy'))
+      .mockRejectedValueOnce(new ApiError(503, 'busy'))
+      .mockResolvedValue({ ...current, alliance_requests: [] });
+    const stale = sync.refreshDiplomacyNow();
+    await expect(sync.refreshAlliance({ id: 4, generation: 'g' })).rejects.toThrow('同盟情報');
+    await sync.refreshDiplomacyNow();
+    release(current);
+    await stale;
+    expect(p.stateRef.current.diplomacy.alliance_requests).toEqual([]);
+    await expect(sync.refreshAlliance()).resolves.toBeUndefined();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

@@ -15,7 +15,7 @@ interface Props {
   locked: boolean;
   maxNameLen?: number;
   invitesOnly?: boolean;
-  onRefresh: () => Promise<void>;
+  onRefresh: (resolved?: { id: number; generation?: string | null }) => Promise<void>;
   onToast: (message: string, kind: 'error' | 'success') => void;
 }
 
@@ -135,7 +135,18 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   const mine = alliances.find(a => a.members.includes(fid));
   const suzerainId = getSuzerainId(diplomacy, fid);
   const invites = diplomacy.alliance_invites ?? [];
-  const requests = diplomacy.alliance_requests ?? [];
+  const [settled, setSettled] = useState<Set<string>>(() => new Set());
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const requestKey = (id: number) => JSON.stringify([logoutId, fid, diplomacy.alliance_generation, id]);
+  const requests = (diplomacy.alliance_requests ?? []).filter(r => !settled.has(requestKey(r.id)));
+  const reload = async (id?: number) => {
+    try {
+      await onRefresh(id == null ? undefined : { id, generation: diplomacy.alliance_generation });
+      setRefreshFailed(false);
+    } catch {
+      setRefreshFailed(true);
+    }
+  };
   const unavailable = suzerainId !== null ? '保護国となっている勢力は同盟に加盟・設立できません'
     : locked ? '現在は同盟操作ができません' : busy ? '処理中です'
     : !diplomacy.alliance_generation ? '同盟情報を再取得してください' : '';
@@ -145,14 +156,20 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   const act = async (action: AllianceAction, warning?: string) => {
     if (disabled || !manage || (warning && !window.confirm(warning))) return;
     setBusy(true);
+    let resolved: number | undefined;
     try {
       await api.changeAlliance(action, { logout_id: logoutId, faction_id: fid }, diplomacy.alliance_generation);
       setTarget(0);
-      onToast('同盟情報を更新しました', 'success');
+      if (action.action === 'review') {
+        resolved = action.request_id;
+        const key = requestKey(action.request_id);
+        setSettled(prev => new Set(prev).add(key));
+      }
+      onToast(action.action === 'review' && action.approve ? '加盟申請を承認しました' : '同盟情報を更新しました', 'success');
     } catch (err) {
       onToast((err as Error).message, 'error');
     } finally {
-      await onRefresh().catch(() => onToast('同盟情報の再取得に失敗しました', 'error'));
+      await reload(resolved);
       setBusy(false);
     }
   };
@@ -170,7 +187,10 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       <button class="btn" disabled={disabled} onClick={() => act({action:'respond', invite_id:i.id, accept:false})}>辞退</button></>}
     </div>;
   });
-  if (invitesOnly) return <>{incoming}</>;
+  const refreshWarning = refreshFailed && <p role="alert">同盟一覧を更新できませんでした。
+    <button class="btn" disabled={disabled} onClick={() => reload()}>一覧を再取得</button>
+  </p>;
+  if (invitesOnly) return <>{refreshWarning}{incoming}</>;
   if (!mine) {
     const pending = requests.find(r => r.faction_id === fid);
     const selected = alliances.find(a => a.id === (pending?.alliance_id ?? destination));
@@ -180,6 +200,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       : joinWarReason(selected, fid, '交戦相手が加盟しています'));
     return <>
       <div class="section-title">同盟未加盟</div>
+      {refreshWarning}
       {incoming}
       <div class="section-title">同盟への加盟申請</div>
       {!manage && <p>申請・取り下げは勢力主・副主が行えます。</p>}
@@ -220,7 +241,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
     if (members.has(w.faction_a)) opponents.add(w.faction_b);
     if (members.has(w.faction_b)) opponents.add(w.faction_a);
   }
-  const received = incomingAllianceRequests(diplomacy, fid);
+  const received = incomingAllianceRequests({ ...diplomacy, alliance_requests: requests }, fid);
   for (const r of received) taken.add(r.faction_id);
   const outgoing = invites.filter(i => i.alliance_id === mine.id);
   const cannotInvite = disabled || full(mine) || outgoing.length >= INVITE_LIMIT;
@@ -239,6 +260,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       <AllianceForm key={JSON.stringify([mine.id, fid, logoutId])}
         mine={mine} alliances={alliances} maxNameLen={maxNameLen} disabled={disabled} act={act} />
     </details>}
+    {refreshWarning}
     {manage && mine.members.some(id => !memberSeatOf(mine, id)) && <p>
       加盟席を確認できません。<button class="btn" disabled={disabled}
         onClick={() => onRefresh().catch(() => onToast('同盟情報の再取得に失敗しました', 'error'))}>最新の加盟席を取得</button>

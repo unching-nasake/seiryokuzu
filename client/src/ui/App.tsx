@@ -1001,6 +1001,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     metadataError,
     registrationPolicyStatus,
     diplomacyLoaded,
+    refreshAlliance,
     acceptedDiplomacyGenRef,
     boardGenerationRef,
     refreshMetadata,
@@ -2700,6 +2701,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         authGenRef={authGenRef}
         isAutoPaintSessionCurrent={isAutoPaintSessionCurrent}
         onAutoPaintSaved={syncUserAutoPaint}
+        refreshAlliance={refreshAlliance}
         forceRefreshMetadata={forceRefreshMetadata}
         handleJoinRequestResolved={handleJoinRequestResolved}
         startAutoPaintEditFromModal={startAutoPaintEditFromModal}

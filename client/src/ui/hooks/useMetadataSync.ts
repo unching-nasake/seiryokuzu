@@ -1457,6 +1457,26 @@ export function useMetadataSync({
   );
 
   const forceRefreshMetadata = useCallback(() => refreshMetadata(true), [refreshMetadata]);
+  const refreshAlliance = useCallback(async (resolved?: { id: number; generation?: string | null }) => {
+    const current = stateRef.current.diplomacy;
+    if (resolved && resolved.generation && current.alliance_generation === resolved.generation) {
+      // 確定済み申請は一覧の再取得やモーダルの開き直しを待たず除外する。
+      const next = { ...current,
+        alliance_requests: current.alliance_requests?.filter(r => r.id !== resolved.id) };
+      stateRef.current = { ...stateRef.current, diplomacy: next };
+      setDiplomacy(next);
+    }
+    const start = diplomacyGenRef.current;
+    const viewer = stateRef.current.user;
+    await forceRefreshMetadata();
+    const latest = stateRef.current.diplomacy;
+    if (acceptedDiplomacyGenRef.current <= start ||
+        acceptedDiplomacyGenRef.current !== diplomacyGenRef.current ||
+        latest.viewer_user_id !== viewer?.id || latest.viewer_faction_id !== viewer?.faction_id ||
+        !latest.alliance_generation) {
+      throw new Error('同盟情報の再取得に失敗しました');
+    }
+  }, [forceRefreshMetadata, stateRef, setDiplomacy]);
   forceRefreshMetadataRef.current = forceRefreshMetadata;
 
   // ティック同期・定期補充時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
@@ -1627,6 +1647,7 @@ export function useMetadataSync({
     scheduleListFactions,
     scheduleUserRefresh,
     refreshDiplomacyNow,
+    refreshAlliance,
     acceptedDiplomacyGenRef,
     boardGenerationRef,
     scheduleDiplomacyRefreshNow,

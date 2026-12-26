@@ -314,3 +314,41 @@ it.each([1, 2])('勢力%dの消滅直後も残存席で操作する', async remo
   show(fid, true, { alliances: [{ ...alliance, members: [fid, 3], member_seats: [11] }] });
   expect(root.findButtons().find(b => b.textContent === '除名')!.disabled).toBe(true);
 });
+
+it('承認確定後の一覧失敗では承認を繰り返さず再取得する', async () => {
+  const post = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  const refresh = vi.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue(undefined);
+  const toast = vi.fn();
+  const showPending = () => render(<AlliancePanel fid={1} manage locked={false} factions={[]}
+    diplomacy={{ alliances: [alliance], wars: [], truces: [], ceasefire_proposals: [],
+      alliance_generation: 'g', alliance_requests: [{ id: 2, alliance_id: 1, faction_id: 3 }] }}
+    onRefresh={refresh} onToast={toast} />, root as unknown as Element);
+  showPending();
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '承認')!.click();
+    await post.mock.results[0].value;
+    await refresh.mock.results[0].value.catch(() => {});
+  });
+  expect(toast).toHaveBeenCalledWith('加盟申請を承認しました', 'success');
+  expect(root.textContent).toContain('一覧を更新できませんでした');
+  showPending();
+  expect(root.findButtons().some(b => ['承認', '却下'].includes(b.textContent))).toBe(false);
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '一覧を再取得')!.click();
+    await refresh.mock.results[1].value;
+  });
+  expect(refresh).toHaveBeenNthCalledWith(1, { id: 2, generation: 'g' });
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(root.textContent).not.toContain('一覧を更新できませんでした');
+});
+
+it('承認POSTの拒否時は未確定の申請を残す', async () => {
+  const post = vi.spyOn(api, 'changeAlliance').mockRejectedValue(new Error('拒否'));
+  show(1, true, { alliance_generation: 'g', alliance_requests: [{ id: 2, alliance_id: 1, faction_id: 3 }] });
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '承認')!.click();
+    await post.mock.results[0].value.catch(() => {});
+  });
+  expect(root.findButtons().some(b => b.textContent === '承認')).toBe(true);
+});
