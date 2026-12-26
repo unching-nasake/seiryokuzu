@@ -1760,7 +1760,10 @@ export function planMultiSelectExecution(
   // 補給切れを追跡しない設定では、解囲した時点で同じ成分の経過が消える。
   // 変更境界に接する経過ありの成分だけを辿り、受け取ったマップは変更しない。
   const clearedTicks = new Set<number>();
+  // この手の反映後から次の仮取得までだけ有効。分断・外交・港の変更をまたがない。
+  const enclosedNow = new Set<number>();
   const clearRelievedTicks = (step: PaintCandidate) => {
+    enclosedNow.clear();
     const ticks = params.encirclementTicksMap;
     if (!warAdjMap || !ticks?.size || params.supplyCutAbandonTicks !== 0 ||
         step.kind === 'reinforce' || !remainingCount) return;
@@ -1775,15 +1778,21 @@ export function planMultiSelectExecution(
     const seen = new Set<number>();
     neighbors(step.key, key => {
       const owner = ticks.get(key)?.ownerFactionId;
-      if (!owner || seen.has(key) || clearedTicks.has(key) || ownerAt(key) !== owner) return;
+      if (!owner || enclosedNow.has(key) || seen.has(key) || clearedTicks.has(key) || ownerAt(key) !== owner) return;
+      let component: readonly number[] | undefined;
       const enclosed = isCellEncircled(rawCells, boardWidth, key % boardWidth,
         Math.floor(key / boardWidth), warAdjMap, encScanCache, {
           keys: virtualAcquired, factionId: params.myFactionId, alliedOwners: virtualAllies,
           extinctFactions: extinct,
-        }, boardHeight, virtualSeaSupplySupport ?? params.seaSupplySupport);
+        }, boardHeight, virtualSeaSupplySupport ?? params.seaSupplySupport, cells => { component = cells; });
+      if (enclosed && component) {
+        for (const cell of component) enclosedNow.add(cell);
+        return;
+      }
       const queue = [key];
       seen.add(key);
       for (const cell of queue) {
+        encScanCache.onEncirclementVisit?.();
         if (!enclosed) clearedTicks.add(cell);
         neighbors(cell, n => {
           if (seen.has(n) || ticks.get(n)?.ownerFactionId !== owner || ownerAt(n) !== owner) return;
@@ -2000,7 +2009,7 @@ export function planMultiSelectExecution(
       const appliedEncPct =
         potentialEncPct > 0 &&
         warAdjMap &&
-        isCellEncircled(
+        (enclosedNow.has(chosen.key) || isCellEncircled(
           rawCells,
           boardWidth,
           chosen.x,
@@ -2017,7 +2026,7 @@ export function planMultiSelectExecution(
             : undefined,
           boardHeight,
           virtualSeaSupplySupport ?? params.seaSupplySupport
-        )
+        ))
           ? potentialEncPct
           : 0;
       if (appliedEncPct > 0) {

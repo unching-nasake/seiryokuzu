@@ -212,6 +212,7 @@ export interface FactionChunkIndexSnapshot {
 export interface EncirclementScanCache {
   /** 探索量の回帰検証用 */
   onSupplyVisit?: () => void;
+  onEncirclementVisit?: () => void;
   onInitialSupplyComplete?: () => void;
   /** 確定盤面の自領 inspect 専用。仮想塗りや補給条件が異なる探索には渡さない。 */
   alliedSupply?: Map<number, { group: SupplyGroup; dependencies: Set<number>; keys: Set<number> }>;
@@ -1418,7 +1419,8 @@ export function isCellEncircled(
   cache?: EncirclementScanCache,
   virtualOwned?: VirtualOwnedOverride,
   boardHeight: number = boardWidth,
-  seaSupplySupport?: SeaSupplySupport
+  seaSupplySupport?: SeaSupplySupport,
+  onCompleteComponent?: (cells: readonly number[]) => void
 ): boolean {
   if (
     boardWidth <= 0 ||
@@ -1473,6 +1475,7 @@ export function isCellEncircled(
   let head = 0;
   while (head < queue.length) {
     const idx = queue[head++];
+    cache?.onEncirclementVisit?.();
     const cx = idx % boardWidth;
     const cy = (idx - cx) / boardWidth;
 
@@ -1526,6 +1529,7 @@ export function isCellEncircled(
     }
   }
 
+  onCompleteComponent?.(queue);
   if (borderEnemyFids.size === 0) return false;
   if (!areEnemiesSameFactionOrAlliance(owner, borderEnemyFids, seaSupplySupport)) {
     return false;

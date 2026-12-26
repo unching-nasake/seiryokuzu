@@ -1955,3 +1955,23 @@ it('同寸法再接続で旧Lv5を退け正式同期後は両方のLv1から開�
   beginMapDevelopment(devCells, { ...source, snapshotGen: 5 });
   expect(plan()).toBeNull();
 });
+
+it('50万マスの1万セル包囲を100手の各盤面で一度だけ探索する', () => {
+  const w = 1000, h = 500;
+  const buf = new Uint8Array(w * h * CELL_BYTES);
+  const ticks = new Map<number, {ownerFactionId: number; ticks: number}>();
+  for (let y = 0; y <= 101; y++) for (let x = 0; x <= 101; x++) {
+    const border = !x || !y || x === 101 || y === 101;
+    setCell(buf, w, x, y, { land: true, factionId: border ? 1 : 2, layers: 1, isCore: border });
+    if (!border) ticks.set(y*w+x, { ownerFactionId: 2, ticks: 4 });
+  }
+  const cache = createEncirclementScanCache(w, h);
+  let visits = 0;
+  cache.onEncirclementVisit = () => visits++;
+  const plan = planMultiSelectExecution(buf, w, Array.from({length: 100}, (_, i) => ({x: i+1, y: 1})),
+    baseParams({ encirclementCache: cache, warFactionIds: new Set([2]), allWarPairs: [[1,2]],
+      supplyCutAbandonTicks: 0, encirclementCaptureTicks: 5, encirclementTicksMap: ticks,
+      initialCoreRemaining: 0, availableAp: 0 }), () => 1, () => 1, h);
+  expect(plan.executable).toHaveLength(100);
+  expect(visits).toBe(995050);
+});
