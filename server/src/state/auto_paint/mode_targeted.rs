@@ -845,6 +845,64 @@ fn reinforce_supply(board: &Board, x: usize, y: usize, fid: u16,
 }
 
 #[test]
+fn targeted_reinforce_turn_keeps_ap_and_rechecks_new_supply() {
+    use super::simulate::connectivity_scheduling_tests::{make_user, make_world_and_cfg};
+    let mut terrain = vec![1;500000];
+    terrain[1000..2000].fill(0);
+    let mut board = Board::from_terrain(1000,500,&terrain);
+    for y in 2..102 {
+        for x in 0..100 {
+            let c = &mut board.cells[y*1000+x];
+            c.faction_id = 1;
+            c.layers = 1;
+            c.color_id = 1;
+            board.mark_chunk_dirty(x,y);
+        }
+    }
+    for (x,y,fid) in [(101,101,1),(100,2,2),(40,0,3)] {
+        let c = &mut board.cells[y*1000+x];
+        c.faction_id = fid;
+        c.layers = 1;
+        c.set_core(true);
+        board.mark_chunk_dirty(x,y);
+    }
+    let (mut cfg,mut world,_) = make_world_and_cfg(board,[1].into(),[1,2,3].into(),[(1,2)].into(),HashMap::new());
+    let mut user = make_user(1,1,AutoPaintMode::Targeted,AutoPaintStrategy::Default,None,100);
+    user.can_recolor = true;
+    let mut rng = rand::thread_rng();
+    let mut turn = UserTurnState::new(100,100);
+    let mut targets = (0..100).map(|x| (x,2)).collect();
+    crate::board::SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+    cfg.sim_started = std::time::Instant::now();
+    run_targeted_reinforce(&cfg,&mut world,&user,2,&mut targets,&HashMap::new(),&mut turn,&mut rng);
+    assert_eq!(crate::board::SUPPLY_SEARCHES.with(|v| v.borrow().len()),1);
+    assert!(targets.is_empty() && world.changed_cells.is_empty());
+    assert_eq!((turn.remaining_ap,turn.budget,turn.reinforced),(100,100,0));
+    world.board.support.insert((1,2),vec![1,3].into());
+    for x in [0,1] {
+        if x == 1 {
+            world.board.support.clear();
+            // 拡張によって内陸の自国中核と連結した直後の盤面。
+            let bridge = &mut world.board.cells[101100];
+            bridge.faction_id = 1;
+            bridge.layers = 1;
+            world.board.mark_chunk_dirty(100,101);
+        }
+        let expected = world.board.evaluate_action(x,2,1,ActionMode::Paint,1).unwrap();
+        let before = turn.remaining_ap;
+        cfg.sim_started = std::time::Instant::now();
+        run_targeted_reinforce(&cfg,&mut world,&user,2,&mut vec![(x,2)],
+            &HashMap::from([((x,2),7)]),&mut turn,&mut rng);
+        let cell = world.board.cells[2000+x];
+        assert_eq!((cell.layers,cell.color_id),(2,7));
+        assert_eq!(turn.remaining_ap,before-i64::from(expected.cost));
+        assert_eq!(turn.budget,turn.remaining_ap);
+        assert_eq!(world.changed_cells.len(),x+1);
+        assert_eq!((turn.reinforced,turn.recolored),(x+1,x+1));
+    }
+}
+
+#[test]
 fn targeted_component_supply() {
     let mut b = Board::from_terrain(1000, 500, &vec![1; 500000]);
     for y in 0..100 {
