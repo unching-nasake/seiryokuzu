@@ -85,7 +85,7 @@ pub use cleanup::{
 };
 #[cfg(test)]
 pub use cleanup::{checkpoint_wal_periodic, cleanup_old_data};
-pub(crate) use factions::reconcile_auto_paint_for_factions_in_tx;
+pub(crate) use factions::{reconcile_auto_paint_for_factions_in_tx, remove_faction_at_tick, RemovalReason};
 pub use factions::{
     annex_faction_in_tx_at_tick, dissolve_faction_in_tx_at_tick, increment_war_captures_in_tx,
     reconcile_auto_paint_after_war_end_in_tx, upsert_faction_history_tx, war_pair,

@@ -2115,6 +2115,12 @@ describe('timelapse shared helpers', () => {
       .toBe('青国 と 赤国 が不可侵満了で交戦開始');
     expect(formatTimelapseEventSummary({ ...resumed, kind: 'truce_expired',
       payload: { a:1, b:2, resumed_war:true } }, fmap, 2).text).toBe('赤国・青国 の不可侵期間が終了');
+    for (const [reason, label] of [['dissolved', '自主解散'], ['admin_deleted', '管理者による削除'],
+      ['leader_deleted', '勢力主の削除'], ['annexed', '併合'], ['extinct', '滅亡']]) {
+      const summary = formatTimelapseEventSummary({ ...events[1], payload: { reason } }, fmap, 2);
+      expect(summary.badge).toBe('終戦');
+      expect(summary.text).toContain(label + 'により終戦');
+    }
     const endedSummary = formatTimelapseEventSummary(events[1], fmap, 2);
     expect(endedSummary.badge).toBe('停戦');
     expect(endedSummary.text).toContain('戦績 5-2');
