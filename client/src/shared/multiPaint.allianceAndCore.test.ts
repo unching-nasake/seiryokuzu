@@ -111,6 +111,15 @@ describe('multiPaint (alliance & core)', () => {
     expect(joined.skipped.map((s) => [s.x, s.y])).toEqual([[0, 1]]);
     expect(joined.skipped[0].reason).toContain('保護期間中');
 
+    const neutral = { x: 1, y: 0 };
+    const peaceful = plan({ allianceGroups: [] }, [cells[0], cells[1], neutral]).withoutWar!;
+    expect(peaceful.blockedCount).toBe(0);
+    expect(peaceful.executable.map(({ x, y }) => ({ x, y }))).toEqual([neutral]);
+    expect(peaceful.totalCostAp).toBe(peaceful.executable[0].costAp);
+    expect(peaceful.executable[0].needsWarConfirm).toBe(false);
+    const distant = plan({ allianceGroups: [] }, [cells[0], cells[1], { x: 3, y: 1 }]);
+    expect(distant.withoutWar!.blockedCount).toBe(1);
+
     // 宗主国 3 単独選択では保護中のまま拒否
     const suzAlone = plan({}, [{ x: 1, y: 2 }]);
     expect(suzAlone.executable).toHaveLength(0);
