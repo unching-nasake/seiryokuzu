@@ -42,6 +42,68 @@ async fn setup_two_faction_with_members(ap1: i64, ap2: i64) -> AppState {
     state
 }
 
+#[tokio::test]
+async fn low_cap_bot_can_paint_after_refill_without_spending_planned_savings() {
+    let state = setup_two_faction_with_members(20, 20).await;
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
+    {
+        let mut ap = state.ap_config.write();
+        ap.max_ap = 20;
+        ap.initial_ap = 20;
+        ap.refill_min = 1;
+        ap.refill_max = 1;
+        ap.validate().unwrap();
+    }
+    // 自国中核の隣に1 APの空き地を1つだけ残す。もう一方は人間の設定を維持する。
+    let mut terrain = vec![0; 10000];
+    for i in [1010, 1011, 8080] {
+        terrain[i] = 1;
+    }
+    let mut board = Board::from_terrain(100, 100, &terrain);
+    for (i, fid) in [(1010, 1), (8080, 2)] {
+        board.cells[i].faction_id = fid;
+        board.cells[i].color_id = fid as u8;
+        board.cells[i].layers = 1;
+        board.cells[i].set_core(true);
+    }
+    let mut summary = strategy::BoardSummary::from_board(&board);
+    *state.board.write() = board;
+    sqlx::query("UPDATE users SET auto_paint_target_layers=1")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count=1, core_count=1, initial_core_used=1, ever_had_territory=1")
+        .execute(&state.pool).await.unwrap();
+    let mut conn = state.pool.acquire().await.unwrap();
+    for (war, danger, plan, points, cap, expected) in [
+        (false, false, Some(FactionApPlan::DefenseReserve { target_ap: 30 }), 0, 20, 20),
+        (true, true, None, 0, 20, 0),
+        (true, false, Some(FactionApPlan::OffensiveBurst { until_step: 5 }), 0, 20, 0),
+        (true, false, None, 0, 10000, 25),
+        (true, false, None, 0, 20, 10),
+        (false, false, None, -1, 10000, 50),
+        (false, false, None, -1, 20, 10),
+    ] {
+        summary.core_threatened_by.clear();
+        if danger {
+            summary.core_threatened_by.entry(1).or_default().insert(2);
+        }
+        let wars = if war { HashSet::from([(1, 2)]) } else { HashSet::new() };
+        let plans = plan.into_iter().map(|p| (1, p)).collect();
+        strategy::apply_auto_paint_strategy_updates(
+            &mut conn, 1, &summary, &HashMap::new(), &wars, &HashMap::new(), &plans,
+            None, &HashMap::from([(1, points)]), &HashSet::from([2]), cap,
+        ).await.unwrap();
+        let reserves: Vec<i64> = sqlx::query_scalar("SELECT auto_paint_reserve_ap FROM users ORDER BY id")
+            .fetch_all(&mut *conn).await.unwrap();
+        assert_eq!(reserves, [expected, 100]);
+    }
+    drop(conn);
+    state.execute_hourly_tick(true).await.unwrap();
+    assert_eq!(state.board.read().cells[1011].faction_id, 1);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(ap, 19, "上限20 AP - 隣接塗り1 AP");
+}
+
 #[test]
 fn ap_scale_adapts_to_default_and_low_max_ap() {
     // デフォルト: max_ap=10_000, refill=10..50 (avg=30)

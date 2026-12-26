@@ -51,6 +51,8 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
     let mut updated = 0usize;
     let reserve_cap = eff_max_ap.max(0).min(MAX_AUTO_PAINT_RESERVE_AP);
 
+    // 通常時の固定温存は上限の半分まで。意図的な備蓄には上限全額を許す。
+    let normal_cap = reserve_cap / 2;
     for (fid, members) in members_by_fid {
         let Ok(fid_u16) = u16::try_from(fid) else {
             continue;
@@ -88,7 +90,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                 } else {
                     25i64
                 };
-                reserve.min(reserve_cap)
+                reserve.min(normal_cap)
             };
             for (uid, _ap) in members {
                 let res = sqlx::query(
@@ -184,7 +186,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
         let reserve_ap = if is_burst || under_core_threat {
             0i64
         } else {
-            25i64.min(reserve_cap)
+            25i64.min(normal_cap)
         };
 
         // 交戦中でも空き地に隣接し、中核危機でない黒字勢力は空き地拡張を優先・並行する
