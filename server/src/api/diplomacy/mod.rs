@@ -296,8 +296,8 @@ pub async fn get_diplomacy(
                 let pt_rows: Vec<(i64, i64, i64, i64, String, String, String)> = match sqlx::query_as(
                     "SELECT p.id, p.from_faction_id, p.to_faction_id, p.amount, p.created_at, f1.name, f2.name
                      FROM point_transfer_proposals p
-                     JOIN factions f1 ON f1.id = p.from_faction_id AND f1.season_id = p.season_id
-                     JOIN factions f2 ON f2.id = p.to_faction_id AND f2.season_id = p.season_id
+                     JOIN factions f1 ON f1.id = p.from_faction_id AND f1.season_id = p.season_id AND f1.is_extinct = 0
+                     JOIN factions f2 ON f2.id = p.to_faction_id AND f2.season_id = p.season_id AND f2.is_extinct = 0
                      WHERE p.season_id = ? AND (p.from_faction_id = ? OR p.to_faction_id = ?)
                      ORDER BY p.id DESC",
                 )

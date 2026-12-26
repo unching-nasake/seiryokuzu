@@ -941,12 +941,31 @@ async fn point_request_notifications_and_orphan_proposals_are_cleaned_on_role_lo
     .unwrap();
     assert_eq!(f3_unread, 0, "解散した要求元勢力の point_request 通知は既読化されるべき");
 
+    // 生存する二勢力の領土を復元し、存在するが領土を失った勢力も同時に検査する。
+    for fid in 1..=2 {
+        board.cells[fid].faction_id = fid as u16;
+        board.cells[fid].layers = 1;
+        board.cells[fid].set_core(true);
+    }
+    sqlx::query("UPDATE users SET faction_id=4 WHERE id=4").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO factions (id,season_id,name,color_id,leader_user_id,territory_count,core_count,is_extinct,ever_had_territory,created_at)
+        VALUES (4,1,'F4',4,4,1,1,0,1,?)").bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(4,4,?)").bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO point_transfer_proposals(season_id,from_faction_id,to_faction_id,amount,proposed_by,created_at)
+        VALUES(1,2,4,10,4,?)").bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO user_notifications(season_id,user_id,kind,title,message,action_kind,action_target_id,is_read,created_at)
+        VALUES(1,2,'diplomacy','ポイント要求','msg','point_request',4,0,?)").bind(&now).execute(&pool).await.unwrap();
+
+    sqlx::query("UPDATE factions SET points=300 WHERE id=2").execute(&pool).await.unwrap();
     // 4) reconcile 実行 → 孤立要求 (to=999) が削除され、対応通知も既読化され、有効な F1->F2 通知は未読維持されること
     let ap_cfg = crate::state::ApConfig::default();
     reconcile_board_and_db_on_startup(&pool, 1, &mut board, &ap_cfg)
         .await
         .unwrap();
 
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT is_extinct FROM factions WHERE id=4").fetch_one(&pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM point_transfer_proposals WHERE to_faction_id=4").fetch_one(&pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT is_read FROM user_notifications WHERE action_target_id=4 AND action_kind='point_request'").fetch_one(&pool).await.unwrap(), 1);
     let orphan_props: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM point_transfer_proposals WHERE season_id = 1 AND to_faction_id = 999",
     )
@@ -970,4 +989,5 @@ async fn point_request_notifications_and_orphan_proposals_are_cleaned_on_role_lo
     .await
     .unwrap();
     assert_eq!(valid_notif_unread, 1, "有効な point_request 通知は未読のまま維持されるべき");
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT points FROM factions WHERE id=2").fetch_one(&pool).await.unwrap(), 300);
 }

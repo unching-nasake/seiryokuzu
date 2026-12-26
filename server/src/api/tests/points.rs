@@ -904,6 +904,15 @@ async fn send_request_respond_cancel_and_diplomacy_point_proposals() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
+    // 滅亡確定から物理削除までの間も、当事者一覧に要求を出さない。
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=2").execute(&state.pool).await.unwrap();
+    let (status, hidden) = response_json(
+        get_diplomacy(ConnectInfo(addr), State(Arc::clone(&state)), auth_headers("tok_la")).await,
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hidden["point_proposals"], serde_json::json!([]));
+    sqlx::query("UPDATE factions SET is_extinct=0 WHERE id=2").execute(&state.pool).await.unwrap();
+
     // GET /api/diplomacy: 当事勢力は見えるが、未ログイン・無所属は空配列
     let (status, dip_a) = response_json(
         get_diplomacy(ConnectInfo(addr), State(Arc::clone(&state)), auth_headers("tok_la")).await,
