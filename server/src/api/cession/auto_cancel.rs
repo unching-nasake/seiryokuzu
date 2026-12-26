@@ -86,17 +86,6 @@ pub async fn invalidate_empty_cessions_in_tx(
     changed_ownership: &[(u16, u16, u16, u16)],
     is_proposal_empty: impl Fn(u16, &str, &[[u16; 3]]) -> bool,
 ) -> Result<Vec<AutoCancelledCession>, sqlx::Error> {
-    invalidate_cessions_with_cache(tx, season_id, changed_ownership, None, is_proposal_empty).await
-}
-
-/// 手動奪取時のみ、他の割譲操作を含まないトランザクションから空の検索結果を再利用する。
-pub async fn invalidate_cessions_with_cache(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    season_id: i64,
-    changed_ownership: &[(u16, u16, u16, u16)],
-    empty: Option<&dashmap::DashMap<u16, i64>>,
-    is_proposal_empty: impl Fn(u16, &str, &[[u16; 3]]) -> bool,
-) -> Result<Vec<AutoCancelledCession>, sqlx::Error> {
     let mut changed_by_old_fid: std::collections::HashMap<u16, Vec<(u16, u16)>> =
         std::collections::HashMap::new();
     for &(x, y, old_fid, new_fid) in changed_ownership {
@@ -104,7 +93,89 @@ pub async fn invalidate_cessions_with_cache(
             changed_by_old_fid.entry(old_fid).or_default().push((x, y));
         }
     }
-    invalidate_grouped(tx, season_id, changed_by_old_fid, empty, is_proposal_empty).await
+    invalidate_grouped(tx, season_id, changed_by_old_fid, None, |_, fid, mode, spans| {
+        is_proposal_empty(fid, mode, spans)
+    })
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HintVersion {
+    season: i64,
+    generation: u64,
+    from: u16,
+    spans_hash: u64,
+}
+
+pub(crate) struct CessionHint {
+    version: HintVersion,
+    coord: (u16, u16),
+}
+
+#[derive(Default)]
+pub(crate) struct PendingCessionHints {
+    empty: Option<(u16, i64)>,
+    updates: Vec<(i64, Option<CessionHint>)>,
+}
+
+impl PendingCessionHints {
+    // DB 確定・盤面反映後にだけ公開する。失敗時は保留分ごと破棄する。
+    pub(crate) fn publish(self, state: &AppState) {
+        if let Some((fid, season)) = self.empty {
+            state.empty_cession_seasons.insert(fid, season);
+        }
+        if self.updates.is_empty() {
+            return;
+        }
+        let mut hints = state.cession_hints.lock();
+        for (id, hint) in self.updates {
+            if let Some(hint) = hint {
+                // 期限切れ・手動撤回された提案の履歴を無制限に残さない。
+                if hints.len() >= 1024 && !hints.contains_key(&id) {
+                    hints.clear();
+                }
+                hints.insert(id, hint);
+            } else {
+                hints.remove(&id);
+            }
+        }
+    }
+}
+
+pub(crate) async fn invalidate_cessions_after_loss(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    state: &AppState,
+    season: i64,
+    generation: u64,
+    from: u16,
+    lost: (u16, u16),
+) -> Result<(Vec<AutoCancelledCession>, PendingCessionHints), sqlx::Error> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut pending = PendingCessionHints::default();
+    let mut empty = false;
+    let cancelled = invalidate_grouped(
+        tx,
+        season,
+        std::collections::HashMap::from([(from, [lost])]),
+        Some(&mut empty),
+        |id, fid, mode, spans| {
+            // 通常奪取経路では対象勢力は滅亡しない。
+            if mode == "all" {
+                return false;
+            }
+            let mut hash = DefaultHasher::new();
+            spans.hash(&mut hash);
+            let version = HintVersion { season, generation, from: fid, spans_hash: hash.finish() };
+            // ハッシュは探索開始位置の選択にのみ使用し、範囲・所有権は毎回検査する。
+            let hint = state.cession_hints.lock().get(&id).filter(|h| h.version == version).map(|h| h.coord);
+            let remaining = state.board.read().remaining_after_loss(fid, spans, lost, hint);
+            pending.updates.push((id, remaining.map(|coord| CessionHint { version, coord })));
+            remaining.is_none()
+        },
+    )
+    .await?;
+    pending.empty = empty.then_some((from, season));
+    Ok((cancelled, pending))
 }
 
 /// 割譲と分離独立の座標はどちらも盤面インデックス順。既存の配列をそのまま参照する。
@@ -117,7 +188,7 @@ pub(crate) async fn invalidate_transferred_cessions(
     all_lost: bool,
 ) -> Result<Vec<AutoCancelledCession>, sqlx::Error> {
     invalidate_grouped(tx, season_id, std::collections::HashMap::from([(from, coords)]), None,
-        |fid, mode, spans| {
+        |_, fid, mode, spans| {
             if mode == "all" { return all_lost; }
             !state.board.read().has_remaining_after_transfer(fid, spans, coords)
         }).await
@@ -127,8 +198,8 @@ async fn invalidate_grouped(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     changed_by_old_fid: std::collections::HashMap<u16, impl AsRef<[(u16, u16)]>>,
-    empty: Option<&dashmap::DashMap<u16, i64>>,
-    is_proposal_empty: impl Fn(u16, &str, &[[u16; 3]]) -> bool,
+    empty: Option<&mut bool>,
+    mut is_proposal_empty: impl FnMut(i64, u16, &str, &[[u16; 3]]) -> bool,
 ) -> Result<Vec<AutoCancelledCession>, sqlx::Error> {
     if changed_by_old_fid.is_empty() {
         return Ok(Vec::new());
@@ -155,9 +226,7 @@ async fn invalidate_grouped(
     }
     if candidate_rows.is_empty() {
         if let Some(empty) = empty {
-            for &fid in changed_by_old_fid.keys() {
-                empty.insert(fid, season_id);
-            }
+            *empty = true;
         }
         return Ok(Vec::new());
     }
@@ -175,7 +244,7 @@ async fn invalidate_grouped(
             continue;
         };
         if mode == "all" {
-            if is_proposal_empty(from_u16, "all", &[]) {
+            if is_proposal_empty(id, from_u16, "all", &[]) {
                 to_cancel.push((id, from_fid, to_fid, direction, mode));
             }
         } else {
@@ -220,7 +289,7 @@ async fn invalidate_grouped(
                     .iter()
                     .any(|&(x, y)| crate::board::spans_contain_cell(&parsed_spans, x, y))
             });
-            if touches_target && is_proposal_empty(from_u16, &mode, &parsed_spans) {
+            if touches_target && is_proposal_empty(id, from_u16, &mode, &parsed_spans) {
                 to_cancel.push((id, from_fid, to_fid, direction, mode));
             }
         }

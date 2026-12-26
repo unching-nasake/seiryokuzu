@@ -15,27 +15,39 @@ pub fn spans_contain_cell(spans: &[[u16; 3]], x: u16, y: u16) -> bool {
         .is_some_and(|s| s[0] == y && s[1] <= x && x <= s[2])
 }
 
-fn has_any_faction_cell_in_spans_impl(
+fn find_remaining_cell(
     cells: &[Cell],
     board_width: usize,
     board_height: usize,
     from_fid: u16,
     spans: &[[u16; 3]],
-    override_at: impl Fn(u16, u16) -> Option<u16>,
-) -> bool {
+    hint: Option<(u16, u16)>,
+    mut override_at: impl FnMut(u16, u16) -> Option<u16>,
+) -> Option<(u16, u16)> {
     if from_fid == 0 || board_width == 0 || board_height == 0 || cells.len() != board_width * board_height {
-        return false;
+        return None;
     }
-    for &[y, raw_x1, raw_x2] in spans {
+    // ヒント自身も今回の変更込みで再検査し、先頭側の奪還も拾うため一周する。
+    let start = hint.and_then(|(x, y)| {
+        let i = spans.partition_point(|s| (s[0], s[2]) < (y, x));
+        let &[row, lo, hi] = spans.get(i)?;
+        (row == y && lo <= x && x <= hi && (hi as usize) < board_width).then_some((i, x))
+    });
+    let (before, after, first, last) = match start {
+        Some((i, x)) => {
+            let [y, lo, hi] = spans[i];
+            (&spans[..i], &spans[i + 1..], Some([y, x, hi]), (lo < x).then(|| [y, lo, x - 1]))
+        }
+        None => (&spans[..0], spans, None, None),
+    };
+    for [y, raw_x1, raw_x2] in
+        first.into_iter().chain(after.iter().copied()).chain(before.iter().copied()).chain(last)
+    {
         let y_us = y as usize;
         if y_us >= board_height {
             continue;
         }
-        let (x1, x2) = if raw_x1 <= raw_x2 {
-            (raw_x1, raw_x2)
-        } else {
-            (raw_x2, raw_x1)
-        };
+        let (x1, x2) = if raw_x1 <= raw_x2 { (raw_x1, raw_x2) } else { (raw_x2, raw_x1) };
         if (x2 as usize) >= board_width {
             continue;
         }
@@ -47,11 +59,11 @@ fn has_any_faction_cell_in_spans_impl(
             }
             let eff_fid = override_at(x, y).unwrap_or(c.faction_id);
             if eff_fid == from_fid {
-                return true;
+                return Some((x, y));
             }
         }
     }
-    false
+    None
 }
 
 /// 盤面セル配列スライス上で、指定スパン集合内に `from_fid` 所有の陸地マスが1つでも残っているか判定する
@@ -62,7 +74,7 @@ pub fn has_any_faction_cell_in_spans_slice(
     from_fid: u16,
     spans: &[[u16; 3]],
 ) -> bool {
-    has_any_faction_cell_in_spans_impl(cells, board_width, board_height, from_fid, spans, |_, _| None)
+    find_remaining_cell(cells, board_width, board_height, from_fid, spans, None, |_, _| None).is_some()
 }
 
 /// 割譲水平スパン配列 `[y, x1, x2]` の座標範囲を検証し、正規化・ソート・重なり/隣接区間を統合する
@@ -288,28 +300,38 @@ pub(super) fn cell_touches_any_sea_region(
 
 impl Board {
     /// 現在の盤面と変更予定セルの上書き `faction_id` に対して、指定スパン集合内に `from_fid` 所有の陸地マスが1つでも残っているか判定する
+    #[cfg(test)]
     pub fn has_any_faction_cell_in_spans_with_overrides(
         &self,
         from_fid: u16,
         spans: &[[u16; 3]],
         overrides: &HashMap<(u16, u16), u16>,
     ) -> bool {
-        has_any_faction_cell_in_spans_impl(
+        find_remaining_cell(
             &self.cells,
             self.width,
             self.height,
             from_fid,
             spans,
+            None,
             |x, y| overrides.get(&(x, y)).copied(),
-        )
+        ).is_some()
+    }
+
+    pub(crate) fn remaining_after_loss(
+        &self, fid: u16, spans: &[[u16; 3]], lost: (u16, u16), hint: Option<(u16, u16)>,
+    ) -> Option<(u16, u16)> {
+        find_remaining_cell(&self.cells, self.width, self.height, fid, spans, hint, |x, y| {
+            ((x, y) == lost).then_some(0)
+        })
     }
 
     pub fn has_remaining_after_transfer(
         &self, fid: u16, spans: &[[u16; 3]], transferred: &[(u16, u16)],
     ) -> bool {
-        has_any_faction_cell_in_spans_impl(&self.cells, self.width, self.height, fid, spans, |x, y| {
+        find_remaining_cell(&self.cells, self.width, self.height, fid, spans, None, |x, y| {
             transferred.binary_search_by_key(&(y, x), |&(cx, cy)| (cy, cx)).ok().map(|_| 0)
-        })
+        }).is_some()
     }
 
     pub fn has_cession_territory(&self, fid: u16, mode: &str, spans: &[[u16; 3]]) -> bool {
@@ -1106,4 +1128,42 @@ impl Board {
             }
         }
     }
+}
+
+#[test]
+fn cession_row_order_loss_visits_and_recapture() {
+    let mut board = Board::from_terrain(100, 100, &vec![1; 10_000]);
+    for cell in &mut board.cells {
+        cell.faction_id = 1;
+    }
+    let spans: Vec<_> = (0..100).map(|y| [y, 0, 99]).collect();
+    let mut hint = None;
+    let mut visits = [0usize; 2];
+    for i in 0..10_000 {
+        let lost = ((i % 100) as u16, (i / 100) as u16);
+        let mut scan = |start, index: usize| {
+            find_remaining_cell(&board.cells, 100, 100, 1, &spans, start, |x, y| {
+                visits[index] += 1;
+                ((x, y) == lost).then_some(2)
+            })
+        };
+        let baseline = scan(None, 0);
+        let previous = hint;
+        hint = scan(previous, 1);
+        assert_eq!(hint, baseline);
+        assert_eq!(hint.is_none(), i == 9_999);
+        assert_eq!(board.remaining_after_loss(1, &spans, lost, previous), hint);
+        board.cells[i].faction_id = 2;
+    }
+    assert_eq!(visits, [50_014_999, 29_998]);
+
+    // 先頭の行と、ヒントと同じ行の左側の両方に折り返せる。
+    for i in [0, 9_998] {
+        board.cells[i].faction_id = 1;
+        let expected = Some(((i % 100) as u16, (i / 100) as u16));
+        assert_eq!(board.remaining_after_loss(1, &spans, (99, 99), Some((99, 99))), expected);
+        board.cells[i].faction_id = 2;
+    }
+    board.cells[0].faction_id = 1;
+    assert_eq!(board.remaining_after_loss(1, &[[0, 1, 5]], (5, 0), Some((0, 0))), None);
 }

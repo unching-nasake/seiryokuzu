@@ -1634,3 +1634,96 @@ async fn propose_cession_rejects_stale_confirmation_for_core_or_ownership_change
     .await;
     assert_eq!(reconfirm_owner_resp.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn cession_loss_hints_publish_only_after_commit_and_preserve_recapture() {
+    let pool = init_memory_db().await.unwrap();
+    let uid = insert_test_user(&pool, "hint_leader", "tok_hint_leader").await;
+    for id in [1i64, 2] {
+        sqlx::query(
+            "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, territory_count, core_count, created_at)
+             VALUES (?, 1, ?, ?, ?, 5, 1, '2026')",
+        ).bind(id).bind(format!("F{id}")).bind(id).bind(if id == 1 { uid } else { 0 })
+            .execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO faction_members (faction_id, user_id, joined_at) VALUES (1, ?, '2026')")
+        .bind(uid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let id = sqlx::query(
+        "INSERT INTO cession_proposals (season_id, from_faction_id, to_faction_id, proposed_by, direction, mode, target_spans, cell_count, core_count, bbox_json, created_at)
+         VALUES (1, 1, 2, ?, 'offer', 'partial', '[[0,0,1]]', 2, 0, '[0,0,1,0]', '2026')",
+    ).bind(uid).execute(&pool).await.unwrap().last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO user_notifications (season_id,user_id,kind,title,message,action_kind,action_target_id,created_at)
+         VALUES (1,?,'cession','','','cession_offer',?,'2026')",
+    ).bind(uid).bind(id).execute(&pool).await.unwrap();
+    let mut board = Board::from_terrain(100, 100, &vec![1; 10_000]);
+    board.cells[0].faction_id = 1;
+    board.cells[1].faction_id = 1;
+    let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
+
+    for commit in [false, true] {
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let (cancelled, pending) =
+            invalidate_cessions_after_loss(&mut tx, &state, 1, 0, 1, (0, 0)).await.unwrap();
+        assert!(cancelled.is_empty());
+        assert!(state.cession_hints.lock().is_empty());
+        if commit {
+            tx.commit().await.unwrap();
+            state.board.write().cells[0].faction_id = 2;
+            pending.publish(&state);
+        } else {
+            tx.rollback().await.unwrap();
+        }
+    }
+    assert!(state.cession_hints.lock().contains_key(&id));
+    // 前方奪還後にヒント座標を失っても提案は残る。
+    state.board.write().cells[0].faction_id = 1;
+    let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+    let (cancelled, pending) =
+        invalidate_cessions_after_loss(&mut tx, &state, 1, 0, 1, (1, 0)).await.unwrap();
+    assert!(cancelled.is_empty());
+    tx.commit().await.unwrap();
+    state.board.write().cells[1].faction_id = 2;
+    pending.publish(&state);
+
+    let counts = "SELECT (SELECT count(*) FROM cession_proposals),
+        (SELECT count(*) FROM user_notifications WHERE is_read = 1),
+        (SELECT count(*) FROM user_notifications WHERE action_kind IS NULL)";
+    for commit in [false, true] {
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64, i64)>(counts).fetch_one(&mut *tx).await.unwrap(),
+            (1, 0, 0)
+        );
+        let (cancelled, pending) =
+            invalidate_cessions_after_loss(&mut tx, &state, 1, 0, 1, (0, 0)).await.unwrap();
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].proposal_id, id);
+        let mut notifications = Vec::new();
+        cancelled[0].append_notifications(&mut notifications);
+        crate::db::insert_user_notifications_in_tx(&mut tx, 1, &notifications).await.unwrap();
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64, i64)>(counts).fetch_one(&mut *tx).await.unwrap(),
+            (0, 1, 1)
+        );
+        assert!(state.cession_hints.lock().contains_key(&id));
+        if commit {
+            tx.commit().await.unwrap();
+            state.board.write().cells[0].faction_id = 2;
+            pending.publish(&state);
+        } else {
+            tx.rollback().await.unwrap();
+        }
+    }
+    assert!(state.cession_hints.lock().is_empty());
+    assert_eq!(sqlx::query_as::<_, (i64, i64, i64)>(counts).fetch_one(&state.pool).await.unwrap(), (0, 1, 1));
+
+    // 提案ゼロの検索結果も失敗したトランザクションから公開しない。
+    let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+    let (_, _pending) = invalidate_cessions_after_loss(&mut tx, &state, 1, 0, 1, (2, 0)).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert!(!state.empty_cession_seasons.contains_key(&1));
+}
