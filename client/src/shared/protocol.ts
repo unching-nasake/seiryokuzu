@@ -893,6 +893,7 @@ export interface PlayerRankingEntry {
 }
 
 export interface SecessionPreview {
+  defenders?: { id: number; name: string; immediate: boolean }[];
   confirmation_token: string;
   is_leader: boolean;
   largest_cluster: number;

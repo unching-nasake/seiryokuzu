@@ -350,7 +350,44 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
         .bind(orig_fid).execute(&state.pool).await.unwrap();
     sqlx::query("UPDATE factions SET protection_remaining_ticks=5 WHERE id=42")
         .execute(&state.pool).await.unwrap();
+    let refresh = || async {
+        let resp = preview_secession(ConnectInfo(addr_r), State(state.clone()), auth_headers("tok_sec_r"), Path(orig_fid)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        serde_json::from_slice::<serde_json::Value>(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap()
+    };
+    let allied = refresh().await;
+    assert_ne!(allied["confirmation_token"], prev_r_token);
+    sqlx::query("INSERT INTO users(id,username,password_hash,faction_id,created_at) VALUES
+        (731,'suz','h',43,'2026'), (732,'invite','h',44,'2026')")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO factions (id,season_id,name,color_id,leader_user_id,created_at) VALUES
+        (43,1,'宗主',43,731,'2026'), (44,1,'宗主同盟',44,732,'2026')")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliances (id,season_id,name,color_id) VALUES (8,1,'宗主側',8)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members (season_id,alliance_id,faction_id) VALUES (1,8,43),(1,8,44)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,43,?,'2026')")
+        .bind(orig_fid).execute(&state.pool).await.unwrap();
     let mut bcast_rx = state.broadcast_tx.subscribe();
+    let stale = secede_from_faction(
+        ConnectInfo(addr_r), State(state.clone()), auth_headers("tok_sec_r"), Path(orig_fid),
+        Json(SecedePayload {
+            name: "独立連邦".into(), expected_ap_cost: Some(500), color_id: 18,
+            confirmation_token: Some(allied["confirmation_token"].as_str().unwrap().into()),
+        }),
+    ).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert!(bcast_rx.try_recv().is_err());
+    let unchanged: (i64,i64,i64) = sqlx::query_as(
+        "SELECT ap,faction_id,(SELECT count(*) FROM factions WHERE name='独立連邦') FROM users WHERE id=?"
+    ).bind(rebel).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(unchanged, (600,orig_fid,0));
+    let fresh = refresh().await;
+    let defenders = fresh["defenders"].as_array().unwrap();
+    assert!(defenders.iter().any(|d| d["id"] == 43 && d["immediate"] == true));
+    assert!(defenders.iter().any(|d| d["id"] == 44 && d["immediate"] == false));
+    let prev_r_token = fresh["confirmation_token"].as_str().unwrap().to_owned();
     let sec_resp = secede_from_faction(
         ConnectInfo(addr_r),
         State(state.clone()),
@@ -506,6 +543,7 @@ async fn secede_from_faction_creates_new_faction_updates_board_starts_war_and_en
             } else if ev["type"] == "war_declared" && ev["attacker_faction_id"] == new_fid {
                 assert_eq!(ev["attacker_allies"], serde_json::json!([]));
                 assert_eq!(ev["defender_allies"], serde_json::json!([42]));
+                assert_eq!(ev["defender_suzerain_id"], 43);
                 assert!(ev["protection_broken_faction_ids"].as_array().unwrap()
                     .contains(&serde_json::json!(42)));
                 let remaining: i64 = sqlx::query_scalar(

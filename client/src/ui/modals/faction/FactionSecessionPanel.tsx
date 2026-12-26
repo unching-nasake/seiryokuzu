@@ -390,7 +390,10 @@ export function FactionSecessionPanel({
                   fontWeight: 600,
                 }}
               >
-                ※ 元勢力には最低1領土・1中核が残るため滅亡せず、独立と同時に自動開戦します（元勢力の同盟国も停戦中を除き防衛参戦し、参戦勢力の設立保護は解除されます）。
+                ※ 元勢力には最低1領土・1中核が残り、独立と同時に自動開戦します。参戦勢力の設立保護は解除されます。
+                {secedePreview.defenders?.map(d => (
+                  <div key={d.id}>{d.immediate ? '即時交戦' : '任意参戦候補'}　{d.name}（#{d.id}）</div>
+                ))}
               </div>
             )}
           </div>
