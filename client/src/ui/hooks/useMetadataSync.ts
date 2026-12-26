@@ -1,5 +1,5 @@
 import { Dispatch, StateUpdater, useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { compareDiplomacyClock, extractDiplomacyClock } from '../../shared/diplomacy';
+import { pendingSupportQuotas, compareDiplomacyClock, extractDiplomacyClock } from '../../shared/diplomacy';
 import { api, ApiError } from '../../shared/api';
 import { applyAutoPaintSyncToUser } from '../../shared/autoPaint';
 import { isWebPushSupported, notificationHistoryKey } from '../../shared/notifications';
@@ -1146,6 +1146,7 @@ export function useMetadataSync({
     }
     pendingFactionsRef.current = null;
     listFactionsFailedRef.current = false;
+    pendingSupportQuotas.delete(stateRef);
     setFactions(rows);
   }, [setFactions, stateRef]);
 

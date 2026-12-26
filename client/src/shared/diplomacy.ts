@@ -399,6 +399,9 @@ export function hasSupportRelation(
 
 // ホバーや一括操作の各ステップから同じ外交情報を再利用する。
 const supportCache = new WeakMap<DiplomacyState, { fid: number; result: AllianceSupport }>();
+// 支援OFF中に枠を消費した可能性がある勢力。世代確認済みの一覧が届くまで残枠を見込まない。
+export const pendingSupportQuotas = new WeakMap<object, Set<number>>();
+
 export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): AllianceSupport | undefined {
   if (!enabled) {
     const support = resolveSupport(d, fid);

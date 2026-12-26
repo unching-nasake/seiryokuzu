@@ -7,6 +7,7 @@ import { createGeographySignal } from './hooks/useProtectorateConnectivity';
 import { useLiveSignal } from './hooks/useLiveSignal';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  pendingSupportQuotas,
   campaignStats,
   groupWarsByCampaignId,
 } from '../shared/diplomacy';
@@ -2327,7 +2328,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       {/* 下部 HUD（タイムラプス中は再生バー、通常時はセル情報＋ツール） */}
       <BottomHudHost
         singleSupport={{ checked: singleSupport, onChange: setSingleSupport }}
-        multiSupport={{ checked: multiSupport, onChange: setMultiSupport }}
+        multiSupport={{ checked: multiSupport, onChange: enabled => {
+          if (enabled && pendingSupportQuotas.has(stateRef)) scheduleListFactions(true);
+          setMultiSupport(enabled);
+        } }}
         onOpenAuthModal={() => setModal('auth')}
         onOpenHelpModal={(topic) => {
           setHelpTopic(topic);

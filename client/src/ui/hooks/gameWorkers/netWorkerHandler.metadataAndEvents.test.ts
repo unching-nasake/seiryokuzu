@@ -7,6 +7,7 @@ import {
   createServerEventDispatcher,
   type NetWorkerHandlerDeps,
 } from './netWorkerHandler';
+import { pendingSupportQuotas } from '../../../shared/diplomacy';
 import * as sound from '../../../shared/sound';
 import { makeDeps, SentActionItem } from './netWorkerHandler.testHelpers';
 
@@ -311,6 +312,25 @@ describe('netWorkerHandler (metadata & events)', () => {
       },
     } as MessageEvent);
     expect(scheduleAutoPaintSummaryRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('支援OFF中の非同盟保護国の枠だけを再取得待ちにする', () => {
+    const scheduleListFactions = vi.fn();
+    const { deps } = makeDeps({ modalRef: { current: null }, scheduleListFactions, listFactionsGenRef: { current: 0 } });
+    const ref = deps.params.stateRef;
+    Object.assign(ref.current, {
+      user: { faction_id: 1 }, multiSupport: false,
+      factions: [{ id: 1, initial_core_used: 5 }, { id: 2, initial_core_used: 4 }, { id: 3, initial_core_used: 0 }],
+      diplomacy: { wars: [], truces: [], protectorates: [{ id: 1, suzerain_faction_id: 1, protectorate_faction_id: 2 }] },
+      season: { season_id: 1, game_rules: { initial_core_quota: 5 } },
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    for (const id of [3, 2, 2]) {
+      handler({ data: { type: 'dirtyRect', wsGen: 3, minX: 0, minY: 0, maxX: 0, maxY: 0,
+        hasFactionChange: true, coreQuotaFactionIds: [id], changedFactionIds: [id] } } as MessageEvent);
+    }
+    expect(pendingSupportQuotas.get(ref)).toEqual(new Set([2]));
+    expect(scheduleListFactions).not.toHaveBeenCalled();
   });
 
   it('自勢力の初期中核枠が0でも支援先の枠が残っている盤面差分では勢力一覧を再取得し、無関係勢力や枠0同盟国では連発しない', () => {

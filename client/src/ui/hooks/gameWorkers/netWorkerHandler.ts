@@ -4,7 +4,7 @@ import { isAtWarInDiplomacy } from '../serverEvent/helpers';
 import { boardChanges, emit, level, tint } from '../../mapEffects';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { autoPaintTargetsIntersectDirtyRects } from '../../../shared/autoPaint';
-import { resolveSupport } from '../../../shared/diplomacy';
+import { pendingSupportQuotas, resolveSupport } from '../../../shared/diplomacy';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { formatAp, formatApInText } from '../../../shared/apFormat';
 import {
@@ -372,7 +372,7 @@ function getCoreSyncTargets(
   let remaining = 0;
   const support =
     myFid > 0 && cur.diplomacy
-      ? resolveSupport(cur.diplomacy, myFid, cur.multiSupport)
+      ? resolveSupport(cur.diplomacy, myFid)
       : undefined;
   const supportAllies = support?.allies[0];
   const allySet =
@@ -533,11 +533,20 @@ function finalizeDirtyRectUpdate(
       msg.coreQuotaFactionIds !== undefined
         ? msg.coreQuotaFactionIds
         : msg.changedFactionIds;
+    const supportOff = params.stateRef.current.multiSupport === false;
+    if (supportOff && trackedAllyIds && shouldRefreshFactionsForCoreSync(myFid, 0, coreSyncChangedIds, trackedAllyIds)) {
+      const dirty = pendingSupportQuotas.get(params.stateRef) ?? new Set<number>();
+      for (const id of trackedAllyIds) {
+        if (!coreSyncChangedIds || coreSyncChangedIds.includes(id)) dirty.add(id);
+      }
+      pendingSupportQuotas.set(params.stateRef, dirty);
+      params.listFactionsGenRef.current++;
+    }
     const isProtectorateTabOpen =
       params.modalRef.current === 'faction' && Boolean(params.protectorateTabOpenRef?.current);
     const isCeasefireModalOpen = Boolean(params.ceasefireModalOpenRef?.current);
     if (
-      shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, trackedAllyIds) ||
+      shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, supportOff ? undefined : trackedAllyIds) ||
       params.modalRef.current === 'ranking' ||
       isProtectorateTabOpen
     ) {
