@@ -531,6 +531,9 @@ pub async fn board_snapshot(
     with_board_generation(resp, season, map)
 }
 
+#[cfg(test)]
+tokio::task_local! { pub(crate) static DEV_CAPTURE_GATE: Arc<tokio::sync::Barrier>; }
+
 /// 開発度盤面配列 (width × height バイト) を gzip 圧縮して高速配信（版別キャッシュ）
 pub async fn board_development_snapshot(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -542,18 +545,36 @@ pub async fn board_development_snapshot(
         return r;
     }
     const SNAPSHOT_MIN_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+    // 新クライアントだけが撮影後の連続差分を適用できる。最大128件でヘッダーを制限する。
+    let replay = headers.get("x-dev-replay").is_some_and(|v| v == "1");
+    let patches = |ver: u64| -> Option<String> {
+        let latest = state.dev_snapshot_version.load(Ordering::Acquire);
+        if latest == ver { return Some(String::new()); }
+        if !replay || latest.checked_sub(ver)? > 128 { return None; }
+        let recent = state.dev_recent.lock();
+        let mut next = ver;
+        let mut out = Vec::new();
+        for &(v,x,y,value) in recent.iter().filter(|r| r.0 > ver) {
+            next += 1;
+            if v != next { return None; }
+            out.push((x,y,value));
+        }
+        if next != latest { return None; }
+        serde_json::to_string(&(latest,out)).ok()
+    };
     let lookup = || {
         let board = state.board.read();
         let cache = state.dev_snapshot_cache.read();
         let c = cache.as_ref()?;
+        let delta = patches(c.version)?;
         (c.cache_epoch == state.dev_snapshot_cache_epoch.load(Ordering::Acquire)
             && c.map_generation == state.map_generation.load(Ordering::Acquire)
-            && c.version == state.dev_snapshot_version.load(Ordering::Acquire)
+            && (delta.is_empty() || c.cached_at.elapsed() < SNAPSHOT_MIN_REBUILD_INTERVAL)
             && (c.board_width, c.board_height) == (board.width, board.height))
             .then(|| (c.version, c.board_width, c.board_height, c.gz_bytes.clone(),
-                state.current_season_id(), c.map_generation, state.persistent_board_generation.load(Ordering::Acquire)))
+                state.current_season_id(), c.map_generation, state.persistent_board_generation.load(Ordering::Acquire), delta))
     };
-    let (dev_version, board_width, board_height, compressed, season, map, persistent) = if let Some(hit) = lookup() {
+    let (dev_version, board_width, board_height, compressed, season, map, persistent, delta) = if let Some(hit) = lookup() {
         hit
     } else {
         let _refresh_guard = state.dev_snapshot_refresh_lock.lock().await;
@@ -592,6 +613,11 @@ pub async fn board_development_snapshot(
                     board.development_as_bytes().to_vec(),
                 )
             };
+            #[cfg(test)]
+            if let Ok(gate) = DEV_CAPTURE_GATE.try_with(Arc::clone) {
+                gate.wait().await;
+                gate.wait().await;
+            }
             let compressed = match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
                 let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
                 encoder
@@ -612,8 +638,7 @@ pub async fn board_development_snapshot(
             let same_epoch = state.dev_snapshot_cache_epoch.load(Ordering::Acquire) == cache_epoch
                 && state.map_generation.load(Ordering::Acquire) == map_generation
                 && (board.width, board.height) == (bw, bh);
-            let same_version = state.dev_snapshot_version.load(Ordering::Acquire) == ver;
-            if !same_epoch || !same_version {
+            let Some(delta) = patches(ver).filter(|_| same_epoch) else {
                 retries += 1;
                 if retries >= 3 {
                     return api_err(
@@ -622,7 +647,7 @@ pub async fn board_development_snapshot(
                     );
                 }
                 continue;
-            }
+            };
             let gz_bytes = Bytes::from(compressed);
             *guard = Some(crate::state::CachedSnapshot {
                 version: ver,
@@ -633,7 +658,7 @@ pub async fn board_development_snapshot(
                 gz_bytes: gz_bytes.clone(),
                 cached_at: std::time::Instant::now(),
             });
-            break (ver, bw, bh, gz_bytes, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire));
+            break (ver, bw, bh, gz_bytes, state.current_season_id(), map_generation, state.persistent_board_generation.load(Ordering::Acquire), delta);
         }
     };
     let mut resp = (
@@ -645,6 +670,9 @@ pub async fn board_development_snapshot(
         compressed,
     )
         .into_response();
+    if !delta.is_empty() {
+        resp.headers_mut().insert("x-dev-patches", HeaderValue::from_str(&delta).expect("numeric JSON"));
+    }
     if let Ok(val) = HeaderValue::from_str(&board_width.to_string()) {
         resp.headers_mut()
             .insert(HeaderName::from_static("x-board-width"), val);

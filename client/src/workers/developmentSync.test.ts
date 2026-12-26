@@ -45,6 +45,53 @@ function deferred<T>() {
 }
 
 describe('developmentSync deferred reconciliation', () => {
+  it('連続版が欠けた時は完全版を要求し、再接続前の応答は公開しない', async ({ onTestFinished }) => {
+    const old = deferred<Response>();
+    const fetchMock = vi.fn().mockResolvedValueOnce(makeSnapshotResponse(new Uint8Array(16),10))
+      .mockReturnValueOnce(old.promise).mockResolvedValueOnce(makeSnapshotResponse(new Uint8Array(16).fill(4),14));
+    vi.stubGlobal('fetch',fetchMock);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const devCells = new Uint8Array(16);
+    let wsConnSeq = 1;
+    const postMessage = vi.fn();
+    const sync = createDevelopmentSync({
+      getContext: () => ({ boardWidth: 4, boardHeight: 4, bufferGen: 1, wsConnSeq, sabEnabled: true, devCells }),
+      postMessage,
+    });
+    sync.fetchSnapshot('/dev',1,1);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    sync.handleDiff(makeDevDiff(13n, [[2,1,3]]));
+    expect(fetchMock.mock.calls[1][1].headers).toBeUndefined();
+    wsConnSeq++;
+    sync.reset();
+    sync.fetchSnapshot('/dev',1,2);
+    await vi.waitFor(() => expect(devCells[6]).toBe(4));
+    old.resolve(makeSnapshotResponse(new Uint8Array(16),13));
+    await Promise.resolve();
+    expect([...devCells]).toEqual(Array(16).fill(4));
+    sync.reset();
+  });
+
+  it('撮影後の別マス更新を復元して後着WSと重複しない', async ({ onTestFinished }) => {
+    const response = makeSnapshotResponse(new Uint8Array(16), 10);
+    response.headers.set('x-dev-patches', '[11,[[1,1,2]]]');
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal('fetch', fetchMock);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const devCells = new Uint8Array(16);
+    const sync = createDevelopmentSync({
+      getContext: () => ({ boardWidth: 4, boardHeight: 4, bufferGen: 2, wsConnSeq: 5, sabEnabled: true, devCells }),
+      postMessage: vi.fn(),
+    });
+    sync.fetchSnapshot('/dev', 2, 5);
+    await vi.waitFor(() => expect(devCells[5]).toBe(2));
+    sync.handleDiff(makeDevDiff(11n, [[1,1,2]]));
+    sync.handleDiff(makeDevDiff(12n, [[2,1,3]]));
+    expect([...devCells.slice(5,7)]).toEqual([2,3]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    sync.reset();
+  });
+
   it('全量取得中に保留した開発度差分を再生完了した後に devSnapshotReconcileReady を通知する（SAB/非SAB）', async ({
     onTestFinished,
   }) => {

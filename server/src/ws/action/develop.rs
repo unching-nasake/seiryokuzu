@@ -230,9 +230,8 @@ pub(super) async fn execute_develop_action(
         let mut board = state.board.write();
         board.set_development_in_place(x, y, next_dev);
         board.clear_development_chunk_dirty_ids(&[dev_cid]);
-        state.bump_dev_version()
+        state.record_dev_cell(msg.x,msg.y,next_dev)
     };
-    state.clear_dev_snapshot_cache();
     state.invalidate_factions_only_cache();
 
     state.broadcast_diff_frame(encode_dev_diff_batch(dev_ver, &[(msg.x, msg.y, next_dev)]));

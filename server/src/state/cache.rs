@@ -211,9 +211,19 @@ impl AppState {
         self.dev_snapshot_version.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    /// 盤面書込中に単一セルの完全な版だけ記録する。複数チャンクの版は再生対象外。
+    pub fn record_dev_cell(&self, x: u16, y: u16, value: u8) -> u64 {
+        let version = self.bump_dev_version();
+        let mut recent = self.dev_recent.lock();
+        if recent.len() >= 128 { recent.pop_front(); }
+        recent.push_back((version,x,y,value));
+        version
+    }
+
     /// インメモリの開発度スナップショットキャッシュを破棄し、世代番号を進める
     pub fn clear_dev_snapshot_cache(&self) {
         let mut guard = self.dev_snapshot_cache.write();
+        self.dev_recent.lock().clear();
         self.dev_snapshot_cache_epoch.fetch_add(1, Ordering::AcqRel);
         *guard = None;
     }

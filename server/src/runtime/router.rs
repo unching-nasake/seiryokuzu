@@ -229,6 +229,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
                     Method::OPTIONS,
                 ])
                 .allow_headers([
+                    HeaderName::from_static("x-dev-replay"),
                     header::CONTENT_TYPE,
                     header::AUTHORIZATION,
                     HeaderName::from_static("x-admin-token"),
@@ -250,6 +251,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
                     HeaderName::from_static("x-seiryokuzu-client-id"),
                 ])
                 .expose_headers([
+                    HeaderName::from_static("x-dev-patches"),
                     HeaderName::from_static("x-board-width"),
                     HeaderName::from_static("x-board-height"),
                     HeaderName::from_static("x-snapshot-version"),

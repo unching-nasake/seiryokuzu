@@ -226,6 +226,12 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       }
       return;
     }
+    if (lastDevUrl && lastDevDiffVersion !== null && devVersion > lastDevDiffVersion + 1) {
+      const ctx = deps.getContext();
+      fetchSnapshot(lastDevUrl, ctx.bufferGen, ctx.wsConnSeq, false, true, true);
+      pendingDevDiffsDuringSnapshot.push({ devVersion, bytes: new Uint8Array(bytes) });
+      return;
+    }
     applyDevDiffBytes(bytes);
   }
 
@@ -234,7 +240,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     myBufGen: number,
     myConnSeq: number,
     isRetry = false,
-    authoritative = true
+    authoritative = true,
+    requireFull = false
   ) {
     if (!devUrl) return;
     clearDevRetryTimer();
@@ -317,7 +324,10 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       }, delayMs);
     };
 
-    void fetch(devUrl, { cache: 'no-store', signal: controller.signal })
+    // 差分付き応答は同一接続で保留・再生できる時だけ許可。再試行は常に完全版。
+    const replay = authoritative && !requireFull && !isRetry && !devSyncUnsynced && myConnSeq === deps.getContext().wsConnSeq;
+    void fetch(devUrl, { cache: 'no-store', signal: controller.signal,
+      ...(replay ? { headers: { 'x-dev-replay': '1' } } : {}) })
       .then(async (devRes) => {
         if (isStale()) {
           cleanupAttempt();
@@ -343,7 +353,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         const dh = Number(devRes.headers.get('x-board-height'));
         const verRaw = devRes.headers.get('x-snapshot-version');
         const parsedVer = verRaw !== null && verRaw.trim() !== '' ? Number(verRaw) : NaN;
-        const snapVer = Number.isFinite(parsedVer) ? parsedVer : null;
+        let snapVer = Number.isFinite(parsedVer) ? parsedVer : null;
         if (dw !== ctxBeforeBody.boardWidth || dh !== ctxBeforeBody.boardHeight) {
           scheduleRetry(`size mismatch ${dw}x${dh}`);
           return;
@@ -358,6 +368,35 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         if (devArr.byteLength !== boardWidth * boardHeight) {
           scheduleRetry(`body size mismatch ${devArr.byteLength}`);
           return;
+        }
+        const patches = devRes.headers.get('x-dev-patches');
+        if (patches !== null) {
+          // 全量バッファへ連続版を復元してから公開する。同版の WS は通常の重複排除に任せる。
+          const [latest, entries] = JSON.parse(patches);
+          if (!replay || !Number.isSafeInteger(snapVer) || snapVer === null ||
+              !Number.isSafeInteger(latest) || !Array.isArray(entries) || entries.length > 128 ||
+              latest !== snapVer + entries.length || pendingDevDiffOverflow ||
+              entries.some(p => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isInteger) ||
+                p[0] < 0 || p[0] >= boardWidth || p[1] < 0 || p[1] >= boardHeight || p[2] < 0 || p[2] > 255)) {
+            scheduleRetry('invalid development replay');
+            return;
+          }
+          for (const [x,y,value] of entries) devArr[y * boardWidth + x] = value;
+          snapVer = latest;
+          if (lastDevDiffVersion !== null && latest < lastDevDiffVersion) {
+            scheduleRetry('development rollback');
+            return;
+          }
+        }
+        if (snapVer !== null && !pendingDevDiffOverflow) {
+          let through = snapVer;
+          for (const item of pendingDevDiffsDuringSnapshot) {
+            if (item.devVersion > through + 1) {
+              scheduleRetry('development version gap');
+              return;
+            }
+            through = Math.max(through, item.devVersion);
+          }
         }
         cleanupAttempt();
         const hadOverflow = pendingDevDiffOverflow;
@@ -469,7 +508,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     if (!url) return false;
     const ctx = deps.getContext();
     if (!devSyncUnsynced && isFetchingDevSnapshot) return false;
-    fetchSnapshot(url, ctx.bufferGen, ctx.wsConnSeq, false, authoritative);
+    fetchSnapshot(url, ctx.bufferGen, ctx.wsConnSeq, false, authoritative, true);
     return true;
   }
 

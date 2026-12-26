@@ -372,6 +372,7 @@ pub struct AppState {
     pub dev_snapshot_cache: parking_lot::RwLock<Option<CachedSnapshot>>,
     pub dev_snapshot_cache_epoch: AtomicU64,
     pub dev_snapshot_version: AtomicU64,
+    pub(crate) dev_recent: parking_lot::Mutex<VecDeque<(u64,u16,u16,u8)>>,
     pub preview_bulk_epoch: AtomicU64,
     preview_last_paint: DashMap<u16, u64>,
     #[cfg(test)]
@@ -732,6 +733,7 @@ impl AppState {
             dev_snapshot_cache: parking_lot::RwLock::new(None),
             dev_snapshot_cache_epoch: AtomicU64::new(0),
             dev_snapshot_version: AtomicU64::new(0),
+            dev_recent: Default::default(),
             preview_bulk_epoch: AtomicU64::new(0),
             preview_last_paint: DashMap::new(),
             #[cfg(test)]

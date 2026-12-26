@@ -1032,9 +1032,9 @@ pub(super) async fn commit_standard_action(
         if let Some((painter_cid, _)) = painter_update {
             board.clear_painter_chunk_dirty_ids(&[painter_cid]);
         }
-        let dev_ver = if let Some((dev_cid, _, _)) = dev_update {
+        let dev_ver = if let Some((dev_cid, value, _)) = dev_update {
             board.clear_development_chunk_dirty_ids(&[dev_cid]);
-            Some(ctx.state.bump_dev_version())
+            Some(ctx.state.record_dev_cell(ctx.msg.x,ctx.msg.y,value))
         } else {
             None
         };
@@ -1079,9 +1079,7 @@ pub(super) async fn commit_standard_action(
     if encirclement_removed || active_only_encirclement_topology_changed {
         ctx.state.invalidate_encirclement_cache();
     }
-    if dev_update.is_some() {
-        ctx.state.clear_dev_snapshot_cache();
-    }
+
 
     // スナップショットキャッシュは board_snapshot 側がバージョン一致で自動検証するため単セル塗抹時は破棄不要
     if ctx.terr_delta_self != 0

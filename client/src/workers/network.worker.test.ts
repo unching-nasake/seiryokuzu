@@ -2262,7 +2262,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(devFetchCount).toBe(2);
 
-    // HTTP (ver=10) 応答前に古い差分 (ver=9) と新しい差分 (ver=12) を受信
+    // HTTP (ver=10) 応答前に古い差分 (ver=9) と新しい差分 (ver=11) を受信
     const makeDevFrame = (ver: bigint, x: number, y: number, dev: number) => {
       const frame = new ArrayBuffer(DEV_DIFF_HEADER_BYTES + 5);
       const dv = new DataView(frame);
@@ -2276,7 +2276,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
       return frame;
     };
     getSocket()!.onmessage!({ data: makeDevFrame(9n, 3, 4, 22) } as MessageEvent);
-    getSocket()!.onmessage!({ data: makeDevFrame(12n, 3, 4, 77) } as MessageEvent);
+    getSocket()!.onmessage!({ data: makeDevFrame(11n, 3, 4, 77) } as MessageEvent);
     // HTTP 待ち中はまだ適用されない
     expect(posted.some((m) => (m as { type?: string }).type === 'devDiff')).toBe(false);
 
@@ -2301,9 +2301,9 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
       devVersion: number;
       patchBytes?: ArrayBuffer;
     }>;
-    // ver=9 は HTTP (ver=10) 以下のため破棄され、ver=12 のみが後続適用される
+    // ver=9 は HTTP (ver=10) 以下のため破棄され、ver=11 のみが後続適用される
     expect(diffMsgs).toHaveLength(1);
-    expect(diffMsgs[0].devVersion).toBe(12);
+    expect(diffMsgs[0].devVersion).toBe(11);
     expect(new Uint8Array(diffMsgs[0].patchBytes!)[4]).toBe(77);
   });
 
@@ -2858,7 +2858,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     ws.onopen?.();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(devFetchCount).toBe(1);
-    ws.onmessage!({ data: makeDevFrame(12n, 4, 4, 66) } as MessageEvent);
+    ws.onmessage!({ data: makeDevFrame(11n, 4, 4, 66) } as MessageEvent);
 
     // 15秒タイムアウトで本文停止中の HTTP を中断し、500ms 後の再試行で復旧
     await vi.advanceTimersByTimeAsync(15_000);
@@ -2878,7 +2878,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
       minX: number;
     }>;
     expect(diffMsgs).toHaveLength(1);
-    expect(diffMsgs[0].devVersion).toBe(12);
+    expect(diffMsgs[0].devVersion).toBe(11);
     expect(diffMsgs[0].minX).toBe(4);
   });
 

@@ -1,6 +1,36 @@
 use super::*;
 
 #[tokio::test]
+async fn dev_snapshot_replays_single_change_during_compression() {
+    let state = Arc::new(AppState::new(test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(1000,500,&vec![1;500000]),MapGenParams::default_with_seed(1),1));
+    let ip = "127.0.0.1:12345".parse().unwrap();
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let mut headers = HeaderMap::new();
+    headers.insert("x-dev-replay","1".parse().unwrap());
+    let req = crate::api::public::DEV_CAPTURE_GATE.scope(gate.clone(),
+        board_development_snapshot(ConnectInfo(ip), State(state.clone()), headers.clone()));
+    let change = async {
+        gate.wait().await;
+        {
+            let mut b = state.board.write();
+            b.set_development_in_place(2,3,2);
+            state.record_dev_cell(2,3,2);
+        }
+        gate.wait().await;
+    };
+    let (r,()) = tokio::join!(req,change);
+    assert_eq!(r.status(),StatusCode::OK);
+    assert_eq!(r.headers()["x-snapshot-version"],"0");
+    assert_eq!(r.headers()["x-dev-patches"],"[1,[[2,3,2]]]");
+    let full = board_development_snapshot(ConnectInfo(ip), State(state.clone()), HeaderMap::new()).await;
+    assert_eq!(full.headers()["x-snapshot-version"],"1");
+    assert!(!full.headers().contains_key("x-dev-patches"));
+    state.clear_dev_snapshot_cache();
+    assert!(state.dev_recent.lock().is_empty());
+}
+
+#[tokio::test]
 async fn development_snapshot_tracks_same_size_board_generation_on_build_and_hit() {
     let state = Arc::new(AppState::new(
         test_config(), init_memory_db().await.unwrap(),
