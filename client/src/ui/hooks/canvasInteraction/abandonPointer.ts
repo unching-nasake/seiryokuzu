@@ -1,3 +1,4 @@
+import { collectFactionCellKeysInRect } from '../../../shared/cession';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { rasterizeLine } from '../../../shared/autoPaint';
 import { cellKey } from '../../../shared/multiPaint';
@@ -43,31 +44,6 @@ function isOwnOccupied(raw: Uint8Array, key: number, myFid: number): boolean {
   const isCore = (raw[off + 3] & 0x01) !== 0;
   const fid = raw[off + 4] | (raw[off + 5] << 8);
   return terrain === 1 && fid === myFid && !isCore;
-}
-
-function collectOwnOccupiedKeysInRect(
-  raw: Uint8Array,
-  bw: number,
-  bh: number,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  myFid: number
-): number[] {
-  const minX = Math.max(0, Math.min(x0, x1));
-  const maxX = Math.min(bw - 1, Math.max(x0, x1));
-  const minY = Math.max(0, Math.min(y0, y1));
-  const maxY = Math.min(bh - 1, Math.max(y0, y1));
-  const out: number[] = [];
-  for (let y = minY; y <= maxY; y++) {
-    const row = y * bw;
-    for (let x = minX; x <= maxX; x++) {
-      const k = row + x;
-      if (isOwnOccupied(raw, k, myFid)) out.push(k);
-    }
-  }
-  return out;
 }
 
 export function interruptAbandonForPinch(deps: AbandonPointerDeps): void {
@@ -309,18 +285,13 @@ export function handleAbandonPointerUp(deps: AbandonPointerDeps, e: PointerEvent
       const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
       const by = Math.max(0, Math.min(bh - 1, rawPos.y));
       const snap = sabTrySnapshotRead(buf.ctrl, () =>
-        collectOwnOccupiedKeysInRect(
-          buf.rawCells,
-          buf.boardWidth,
-          buf.boardHeight,
-          rectDrag.startX,
-          rectDrag.startY,
-          bx,
-          by,
-          myFid
+        collectFactionCellKeysInRect(
+          buf.rawCells, buf.boardWidth, rectDrag.startX, rectDrag.startY, bx, by,
+          myFid, buf.boardHeight,
+          rectDrag.mode === 'remove' ? deps.abandonSelectedKeysRef?.current : undefined, true
         )
       );
-      if (snap.ok && deps.syncAbandonSelectedKeys({ mode: rectDrag.mode, keys: snap.value })) {
+      if (snap.ok && snap.value.length && deps.abandonEditEpochRef?.current === curEpoch && deps.syncAbandonSelectedKeys({ mode: rectDrag.mode, keys: snap.value })) {
         playSelectSound();
       }
     }

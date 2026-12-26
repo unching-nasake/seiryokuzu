@@ -492,3 +492,26 @@ describe('cession utilities', () => {
     expect(found).toEqual([5]);
   });
 });
+
+it('疎な選択解除では全域矩形でも対象の陸地だけを読む', () => {
+  let visits = 0;
+  const data = new Uint8Array(500000*CELL_BYTES);
+  for (let k=0;k<100000;k++) { data[k*CELL_BYTES]=1; data[k*CELL_BYTES+4]=1; }
+  const raw = new Proxy(data,{ get(a,k) {
+    if (typeof k === 'string' && Number(k)%CELL_BYTES === 0) visits++;
+    return Reflect.get(a,k);
+  }});
+  const keys = new Set([1001]);
+  expect(collectConnectedFactionCluster(raw,1000,1,1,1,500).length).toBe(100000);
+  expect(visits).toBeGreaterThanOrEqual(100000);
+  visits = 0;
+  expect(collectFactionCellKeysInRect(raw,1000,0,0,999,499,1,500)).toHaveLength(100000);
+  expect(visits).toBe(500000);
+  visits = 0;
+  expect(collectConnectedFactionClusterTargets(raw,1000,1,1,1,keys,500)).toEqual([1001]);
+  expect(visits).toBe(1);
+  expect(collectFactionCellKeysInRect(raw,1000,0,0,999,499,1,500,keys,true)).toEqual([1001]);
+  expect(visits).toBe(2);
+  data[1001*CELL_BYTES+3]=1;
+  expect(collectFactionCellKeysInRect(raw,1000,0,0,999,499,1,500,keys,true)).toEqual([]);
+});

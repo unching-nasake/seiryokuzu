@@ -2,7 +2,7 @@ import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { rasterizeLine } from '../../../shared/autoPaint';
 import {
   CessionEditTool,
-  collectConnectedFactionCluster,
+  collectConnectedFactionCluster, collectConnectedFactionClusterTargets,
   collectFactionCellKeysInRect,
 } from '../../../shared/cession';
 import { cellKey } from '../../../shared/multiPaint';
@@ -432,7 +432,8 @@ export function handleCessionPointerUp(deps: CessionPointerDeps, e: PointerEvent
                 bx,
                 by,
                 ownerFid,
-                buf.boardHeight
+                buf.boardHeight,
+                cessionRectDrag.mode === 'remove' ? deps.cessionSelectedKeysRef.current : undefined
               )
             : [];
         if (primaryKeys.length > 0 || !canAutoSelect) {
@@ -501,14 +502,22 @@ export function handleCessionClick(
       deps.addToast('要求先の隣接勢力を選択してください', 'info');
       return true;
     }
-    const snap = deps.readRawCellsSnapshot(buf);
+    const selected = deps.cessionSelectedKeysRef.current;
+    const remove = selected.has(cellKey(pos.x, pos.y, buf.boardWidth));
+    const epoch = deps.cessionEditEpochRef?.current;
+    const snap = remove
+      ? sabTrySnapshotRead(buf.ctrl, () => collectConnectedFactionClusterTargets(
+          buf.rawCells, buf.boardWidth, pos.x, pos.y, ownerFid, selected, buf.boardHeight
+        ), 4)
+      : deps.readRawCellsSnapshot(buf);
+    if (epoch !== deps.cessionEditEpochRef?.current) return true;
     if (!snap.ok) {
       deps.addToast('盤面更新中のため領土を取得できませんでした。再度お試しください', 'info');
       return true;
     }
-    const cluster = collectConnectedFactionCluster(
-      snap.value, buf.boardWidth, pos.x, pos.y, ownerFid, buf.boardHeight
-    );
+    const cluster = snap.value instanceof Uint8Array
+      ? collectConnectedFactionCluster(snap.value, buf.boardWidth, pos.x, pos.y, ownerFid, buf.boardHeight)
+      : snap.value;
     if (cluster.length === 0) {
       deps.addToast(
         isRequest
@@ -518,8 +527,7 @@ export function handleCessionClick(
       );
       return true;
     }
-    const clickedKey = cellKey(pos.x, pos.y, buf.boardWidth);
-    editSelection(deps, cluster, !deps.cessionSelectedKeysRef.current.has(clickedKey));
+    editSelection(deps, cluster, !remove);
     playSelectSound();
   }
   return true;

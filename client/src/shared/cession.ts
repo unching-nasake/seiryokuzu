@@ -494,25 +494,32 @@ export function collectFactionCellKeysInRect(
   rawX2: number,
   rawY2: number,
   factionId: number,
-  boardHeight: number = boardWidth
+  boardHeight: number = boardWidth,
+  targets?: ReadonlySet<number>,
+  occupiedOnly = false
 ): number[] {
-  if (factionId <= 0 || boardWidth <= 0 || boardHeight <= 0) return [];
+  if (factionId <= 0 || boardWidth <= 0 || boardHeight <= 0 || targets?.size === 0) return [];
   const x1 = Math.max(0, Math.min(rawX1, rawX2));
   const x2 = Math.min(boardWidth - 1, Math.max(rawX1, rawX2));
   const y1 = Math.max(0, Math.min(rawY1, rawY2));
   const y2 = Math.min(boardHeight - 1, Math.max(rawY1, rawY2));
   if (x1 > x2 || y1 > y2) return [];
-
   const keys: number[] = [];
-  for (let y = y1; y <= y2; y++) {
-    const rowBase = y * boardWidth;
-    for (let x = x1; x <= x2; x++) {
-      const k = rowBase + x;
-      const off = k * CELL_BYTES;
-      if ((rawCells[off] & 1) === 0) continue;
-      const fid = rawCells[off + 4] | (rawCells[off + 5] << 8);
-      if (fid === factionId) {
-        keys.push(k);
+  const visit = (k: number) => {
+    const off = k * CELL_BYTES;
+    if (!(rawCells[off] & 1) || (occupiedOnly && (rawCells[off+3] & 1))) return;
+    if ((rawCells[off+4] | (rawCells[off+5] << 8)) === factionId) keys.push(k);
+  };
+  if (targets && targets.size < (x2-x1+1)*(y2-y1+1)) {
+    for (const k of targets) {
+      const x = k % boardWidth, y = Math.floor(k / boardWidth);
+      if (x >= x1 && x <= x2 && y >= y1 && y <= y2) visit(k);
+    }
+  } else {
+    for (let y = y1; y <= y2; y++) {
+      for (let x = x1; x <= x2; x++) {
+        const k = y * boardWidth + x;
+        if (!targets || targets.has(k)) visit(k);
       }
     }
   }
