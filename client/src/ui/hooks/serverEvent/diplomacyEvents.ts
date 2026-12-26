@@ -72,7 +72,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     }
     return true;
   }
-  if (e.type === 'alliance_requests_changed') {
+  if (e.type === 'alliance_requests_changed' || (e.type === 'alliance_changed' && e.scope_changed === false)) {
     deps.scheduleJitteredDiplomacyRefresh();
     return true;
   }

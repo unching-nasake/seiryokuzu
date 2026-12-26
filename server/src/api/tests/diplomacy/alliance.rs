@@ -203,6 +203,7 @@ async fn alliance_independent_updates_preserve_other_fields_and_reject_stale_edi
     let run = |action| change_alliance(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"), Json(action),
     );
+    let mut events = state.broadcast_tx.subscribe();
     assert_eq!(run(Create { name: "旧名".into(), color_id: 1 }).await.status(), StatusCode::OK);
     let rename = || Update { alliance_id: 1, name: Some("新名".into()), expected_name: Some("旧名".into()),
         color_id: None, expected_color_id: None };
@@ -215,6 +216,15 @@ async fn alliance_independent_updates_preserve_other_fields_and_reject_stale_edi
     let result: (String, i64) = sqlx::query_as("SELECT name,color_id FROM alliances WHERE id=1")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(result, ("新名".into(), 2));
+    let mut changes = Vec::new();
+    while let Ok(frame) = events.try_recv() {
+        if let Ok(event) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+            if event["type"] == "alliance_changed" {
+                changes.push(event["scope_changed"].as_bool().unwrap_or(true));
+            }
+        }
+    }
+    assert_eq!(changes, [true, false, false]);
 }
 
 #[tokio::test]

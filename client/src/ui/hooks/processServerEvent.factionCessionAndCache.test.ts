@@ -903,7 +903,8 @@ describe('processServerEvent (faction, cession & cache)', () => {
     const deps = createMockDeps();
     clearCellMetaCacheSpy.mockClear();
     processServerEvent({ type: 'alliance_requests_changed' }, deps);
-    expect(deps.scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
+    processServerEvent({ type: 'alliance_changed', scope_changed: false }, deps);
+    expect(deps.scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(2);
     expect(deps.setPendingWar).not.toHaveBeenCalled();
     expect(clearCellMetaCacheSpy).not.toHaveBeenCalled();
     processServerEvent({ type: 'alliance_changed' }, deps);

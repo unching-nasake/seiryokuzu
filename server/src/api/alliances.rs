@@ -436,6 +436,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             | AllianceAction::Withdraw { .. }
             | AllianceAction::Cancel { .. }
     );
+    let scope_changed = !private && !matches!(action, AllianceAction::Update { .. });
     let invite = matches!(action, AllianceAction::Invite { .. });
     let mut notices = Vec::new();
     let mut notify_all = |users: Vec<i64>, title: &'static str, body: String| {
@@ -1031,11 +1032,11 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         }).to_string()));
         state.enqueue_push_to_users(&users, title, body, "faction", format!("alliance-{title}-{fid}"));
     }
-    if !(private && request_action) {
-        state.invalidate_encirclement_cache();
-    }
+
     let event = encode_event_json(if private && request_action {
         r#"{"type":"alliance_requests_changed"}"#
+    } else if !scope_changed {
+        r#"{"type":"alliance_changed","scope_changed":false}"#
     } else {
         r#"{"type":"alliance_changed"}"#
     });
