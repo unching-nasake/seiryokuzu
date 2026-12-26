@@ -2044,3 +2044,28 @@ it.each([true, false])('履歴の強制更新503を同じ本人だけ再試行�
     expect.objectContaining({ title: '送金', message: '100', read: false }),
   ]));
 });
+
+it('本文なしの連続通知でも進行中の一覧を表示してから後続を一度だけ取得する', async () => {
+  const user = { id: 1, permissions: {}, logout_id: 'displayed', faction_id: 2 };
+  const stateRef = { current: { user, season: { season_id: 1 }, diplomacy: {} } };
+  const c = setup({ stateRef: stateRef as never });
+  const result = (count: number) => ({ season_id: 1, unread_count: count,
+    items: Array.from({ length: count }, (_, id) => ({ id: id + 1, title: '送金', message: String(id),
+      kind: 'info', created_at: new Date().toISOString(), read: false, action_kind: null, action_target_id: null })) });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(api.listNotifications).mockImplementationOnce(async () => { await gate; return result(1); })
+    .mockResolvedValueOnce(result(3));
+  const first = c.fetchServerNotifications();
+  for (let i = 0; i < 3; i++) {
+    c.scheduleNotifReconnectFetch('refresh');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.listNotifications).toHaveBeenCalledOnce();
+  }
+  release();
+  await first;
+  expect(c.notificationsRef.current).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(c.notificationsRef.current).toHaveLength(3);
+  expect(api.listNotifications).toHaveBeenCalledTimes(2);
+});

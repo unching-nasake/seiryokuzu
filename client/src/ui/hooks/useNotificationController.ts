@@ -377,6 +377,8 @@ export function useNotificationController({
     }
   }, []);
 
+  const refreshAfterFetch = useRef<number | null>(null);
+  const fetchingMap = useRef<number | undefined>(undefined);
   const scheduleNotifReconnectFetch = useCallback((reason: 'reconnect' | 'refresh' | 'link' = 'reconnect') => {
     // 切断中に別タブが削除した通知は、再接続より前の受信分だけ履歴に従う。
     if (reason === 'reconnect') {
@@ -389,6 +391,12 @@ export function useNotificationController({
       const { user, season } = stateRef.current;
       if (reason === 'refresh' && user && historyRetry.current?.map === season.map_generation &&
           historyRetry.current?.key === notificationHistoryKey(user, season.season_id)) return;
+      if (reason === 'refresh' && user && fetchingMap.current === season.map_generation &&
+          notifFetchInFlightKeyRef.current === notificationHistoryKey(user, season.season_id)) {
+        // 本文なしの追加通知は進行中の一覧を採用した後にまとめて取得する。
+        refreshAfterFetch.current = notifFetchGenRef.current;
+        return;
+      }
       cancelHistoryRetry();
     }
     if (!unlinkedOnly && notifFetchInFlightKeyRef.current !== null) {
@@ -408,7 +416,13 @@ export function useNotificationController({
         !n.localOnly && n.serverId === undefined
       )) return;
       if (!unmountedRef.current && stateRef.current.user !== null) {
-        void fetchServerNotificationsRef.current({ force: true });
+        const { user, season } = stateRef.current;
+        if (fetchingMap.current === season.map_generation &&
+            notifFetchInFlightKeyRef.current === notificationHistoryKey(user, season.season_id)) {
+          refreshAfterFetch.current = notifFetchGenRef.current;
+        } else {
+          void fetchServerNotificationsRef.current({ force: true });
+        }
       }
     }, jitterMs);
     notifReconnectTimerRef.current = { timer, unlinkedOnly };
@@ -1375,6 +1389,7 @@ export function useNotificationController({
       }
       const gen = ++notifFetchGenRef.current;
       notifServerSyncedKeyRef.current = null;
+      fetchingMap.current = map;
       notifFetchInFlightKeyRef.current = syncKey;
       notifLastFetchAtRef.current = nowMs;
       try {
@@ -1531,6 +1546,12 @@ export function useNotificationController({
       } finally {
         if (gen === notifFetchGenRef.current && notifFetchInFlightKeyRef.current === syncKey) {
           notifFetchInFlightKeyRef.current = null;
+          if (refreshAfterFetch.current === gen && !unmountedRef.current && stateRef.current.user &&
+              stateRef.current.season.map_generation === map &&
+              notificationHistoryKey(stateRef.current.user, stateRef.current.season.season_id) === syncKey) {
+            refreshAfterFetch.current = null;
+            scheduleNotifReconnectFetch('refresh');
+          }
         }
       }
     },
