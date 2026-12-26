@@ -825,6 +825,7 @@ fn run_targeted_expand(
 }
 
 fn reinforce_supply(board: &Board, x: usize, y: usize, fid: u16,
+    ports: &mut HashMap<u16, HashSet<(u16, u32)>>,
     known: &mut HashMap<usize, bool>, visited: &mut HashSet<usize>,
     mut expired: impl FnMut() -> bool,
 ) -> Option<bool> {
@@ -834,7 +835,7 @@ fn reinforce_supply(board: &Board, x: usize, y: usize, fid: u16,
     if let Some(&v) = known.get(&i) { return Some(v); }
     if board.local_core_supply(x, y, fid) { return Some(true); }
     visited.clear();
-    let supplied = board.search_supply(i, fid, None, None, visited, |j| {
+    let supplied = board.search_supply(i, fid, None, None, ports, visited, |j| {
         if expired() { Err(()) } else { Ok(known.get(&j).copied()) }
     }).ok()?;
     for j in visited.drain() {
@@ -903,6 +904,34 @@ fn targeted_reinforce_turn_keeps_ap_and_rechecks_new_supply() {
 }
 
 #[test]
+fn targeted_lazy_ports_match_per_candidate_search() {
+    let mut terrain = vec![1; 500_000];
+    terrain[50_000..51_000].fill(0);
+    let mut b = Board::from_terrain(1000, 500, &terrain);
+    for i in (0..50_000).chain(51_000..51_200).chain([200_000]) {
+        b.cells[i].faction_id = 1;
+        b.cells[i].layers = 1;
+        b.mark_chunk_dirty(i % 1000, i / 1000);
+    }
+    b.cells[0].set_core(true);
+    for shared in [false, true] {
+        let (mut ports, mut known, mut visited) = Default::default();
+        assert_eq!(reinforce_supply(&b, 0, 200, 1, &mut ports, &mut known,
+            &mut visited, || false), Some(false));
+        assert!(ports.is_empty());
+        let mut builds = 0;
+        for x in 0..200 {
+            if !shared { ports.clear(); }
+            let before = ports.len();
+            assert_eq!(reinforce_supply(&b, x, 51, 1, &mut ports, &mut known,
+                &mut visited, || false), Some(true));
+            builds += ports.len() - before;
+        }
+        assert_eq!(builds, if shared { 1 } else { 200 });
+    }
+}
+
+#[test]
 fn targeted_component_supply() {
     let mut b = Board::from_terrain(1000, 500, &vec![1; 500000]);
     for y in 0..100 {
@@ -916,7 +945,7 @@ fn targeted_component_supply() {
     b.mark_chunk_dirty(101,0);
     let (mut known, mut visited) = (HashMap::new(), HashSet::new());
     let mut checks = 0;
-    assert_eq!(reinforce_supply(&b,0,0,1,&mut known,&mut visited,|| {checks+=1; checks>50}), None);
+    assert_eq!(reinforce_supply(&b,0,0,1,&mut HashMap::new(),&mut known,&mut visited,|| {checks+=1; checks>50}), None);
     assert!(known.is_empty());
     for baseline in [true,false] {
         crate::board::SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
@@ -924,7 +953,7 @@ fn targeted_component_supply() {
             let ok = if baseline {
                 b.evaluate_action(x,0,1,ActionMode::Paint,1).is_ok()
             } else {
-                reinforce_supply(&b,x,0,1,&mut known,&mut visited,||false).unwrap()
+                reinforce_supply(&b,x,0,1,&mut HashMap::new(),&mut known,&mut visited,||false).unwrap()
             };
             assert!(!ok);
         }
@@ -934,7 +963,7 @@ fn targeted_component_supply() {
     b.cells[100].faction_id = 1;
     b.mark_chunk_dirty(100,0);
     known.clear();
-    assert_eq!(reinforce_supply(&b,0,0,1,&mut known,&mut visited,||false),Some(true));
+    assert_eq!(reinforce_supply(&b,0,0,1,&mut HashMap::new(),&mut known,&mut visited,||false),Some(true));
 }
 
 #[test]
@@ -983,6 +1012,7 @@ fn run_targeted_reinforce(
     // 拡張完了後に開始し、領有・中核・港・外交が変わらない重ね塗り中だけ共有する。
     let mut known = HashMap::new();
     let mut visited = HashSet::new();
+    let mut ports = HashMap::new();
     while user_reinforce_limit > 1
         && turn.budget >= reinforce_cost_i64
         && turn.remaining_ap >= reinforce_cost_i64
@@ -1001,7 +1031,7 @@ fn run_targeted_reinforce(
             continue;
         }
 
-        let Some(true) = reinforce_supply(&world.board, tx, ty, user.fid, &mut known,
+        let Some(true) = reinforce_supply(&world.board, tx, ty, user.fid, &mut ports, &mut known,
             &mut visited, || cfg.is_tick_budget_exceeded()) else {
             failed_attempts += 1;
             target_reinforce.swap_remove(pick);

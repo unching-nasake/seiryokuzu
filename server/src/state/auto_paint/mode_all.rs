@@ -613,7 +613,7 @@ impl InvasionSupply {
                     continue;
                 }
                 self.visited.clear();
-                let result = board.search_supply(i, fid, Some(ports), None, &mut self.visited, |j| {
+                let result = board.search_supply(i, fid, Some(ports), None, &mut Default::default(), &mut self.visited, |j| {
                     #[cfg(test)]
                     { self.visits += 1; }
                     if expired() { Err(()) } else { Ok(self.known.get(&j).copied()) }
