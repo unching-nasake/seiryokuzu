@@ -374,6 +374,8 @@ pub struct AppState {
     pub dev_snapshot_version: AtomicU64,
     pub preview_bulk_epoch: AtomicU64,
     preview_last_paint: DashMap<u16, u64>,
+    #[cfg(test)]
+    pub economy_reads: AtomicU64,
     pub factions_refresh_lock: tokio::sync::Mutex<()>,
     pub factions_cache: parking_lot::RwLock<Option<(i64, u64, Instant, Bytes)>>,
     pub factions_cache_epoch: AtomicU64,
@@ -724,6 +726,8 @@ impl AppState {
             dev_snapshot_version: AtomicU64::new(0),
             preview_bulk_epoch: AtomicU64::new(0),
             preview_last_paint: DashMap::new(),
+            #[cfg(test)]
+            economy_reads: AtomicU64::new(0),
             factions_refresh_lock: tokio::sync::Mutex::new(()),
             factions_cache: parking_lot::RwLock::new(None),
             factions_cache_epoch: AtomicU64::new(0),

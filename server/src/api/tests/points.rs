@@ -1610,6 +1610,7 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
     .await;
     assert_eq!(st_det, StatusCode::OK, "body={body_det}");
     assert_eq!(detail_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(state.economy_reads.swap(0, Ordering::SeqCst), 1);
     assert_eq!(body_det["points"], 300);
     assert_eq!(body_det["next_point_settlement_in_ticks"], 2);
 
@@ -1631,6 +1632,7 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
     )
     .await;
     assert_eq!(st_det_503, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(state.economy_reads.swap(0, Ordering::SeqCst), 0);
 
     // 3) 公開一覧: SQL読取と盤面コピーの間で領土が変わる -> 再集計してSQLと盤面収支が一致した200を返す
     state.invalidate_factions_cache();
@@ -1679,6 +1681,7 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
     .await;
     assert_eq!(st_list, StatusCode::OK, "body={body_list}");
     assert_eq!(list_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(state.economy_reads.swap(0, Ordering::SeqCst), 1);
     let f1 = body_list
         .as_array()
         .unwrap()
@@ -1701,6 +1704,7 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
         assert_eq!(f1[key], detail[key], "{key}");
     }
 
+    assert_eq!(state.economy_reads.swap(0, Ordering::SeqCst), 1);
     // 4) 公開一覧: 競合が継続する場合はキャッシュせず 503 を返す
     state.invalidate_factions_cache();
     let state_list_hook2 = Arc::clone(&state);
@@ -1719,6 +1723,7 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
     )
     .await;
     assert_eq!(st_list_503, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(state.economy_reads.swap(0, Ordering::SeqCst), 0);
     assert!(state.read_factions_cache(1, std::time::Duration::from_secs(60)).is_err());
 }
 
