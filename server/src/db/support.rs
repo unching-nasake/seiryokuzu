@@ -903,3 +903,15 @@ mod tests {
         assert_equiv(s3, l3);
     }
 }
+
+/// 交戦開始で両陣営の共同港資格が変わる。手動参戦と不可侵満了の双方に適用する。
+pub(crate) fn include_join_owners(
+    owners: &mut std::collections::HashSet<u16>, support: &Support, a: u16, b: u16,
+) {
+    for pair in [(a, b), (b, a)] {
+        owners.insert(pair.0);
+        if let Some(allies) = support.get(&pair) {
+            owners.extend(allies.iter().copied());
+        }
+    }
+}

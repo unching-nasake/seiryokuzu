@@ -563,12 +563,7 @@ impl AppState {
             if let Some(affected) = owners.as_mut() {
                 for entry in resumed {
                     let (a, b) = (entry.attacker as u16, entry.defender as u16);
-                    for pair in [(a, b), (b, a)] {
-                        affected.insert(pair.0);
-                        if let Some(allies) = support.get(&pair) {
-                            affected.extend(allies.iter().copied());
-                        }
-                    }
+                    crate::db::support::include_join_owners(affected, &support, a, b);
                 }
             }
             let sync = crate::board::plan_supply_after_diplomacy(

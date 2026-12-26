@@ -1,6 +1,84 @@
 use super::*;
 
 #[tokio::test]
+async fn optional_join_rechecks_shared_port_before_next_tick() {
+    use axum::{extract::{ConnectInfo, Path, State}, Json};
+    for port in [true, false] {
+        let state = std::sync::Arc::new(state_with_expiring_alliance_truce().await);
+        state.game_rules.write().supply_cut_abandon_ticks = 10;
+        for sql in [
+            "DELETE FROM war_wait", "DELETE FROM diplomacy_truces", "DELETE FROM diplomacy_wars",
+            "DELETE FROM war_members", "DELETE FROM campaigns",
+        ] {
+            sqlx::query(sql).execute(&state.pool).await.unwrap();
+        }
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(), 1, 2, 1, "2026").await.unwrap();
+        sqlx::query("INSERT INTO sessions(token,user_id,expires_at_unix,created_at) VALUES(?,3,unixepoch()+3600,?)")
+            .bind(crate::auth::hash_session_token("join")).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
+        // 1の隣の2の孤立地から3の中核港まで海を通す。2自身の中核は内陸。
+        let island = 1011;
+        let inland = 5050;
+        {
+            let mut board = state.board.write();
+            for y in 11..=15 {
+                board.cells[y * 100 + 11].terrain = 0;
+                board.cells[y * 100 + 30].terrain = 0;
+            }
+            for x in 11..=30 {
+                board.cells[1500 + x].terrain = 0;
+            }
+            board.clear_terrain_topology();
+            for idx in [island, inland] {
+                board.cells[idx] = board.cells[1020];
+                board.cells[idx].set_core(false);
+                board.cell_encirclement.insert(idx, crate::board::CellEncirclement {
+                    owner_faction_id: 2, ticks: if idx == island { 9 } else { 3 },
+                });
+            }
+        }
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks)
+                     VALUES (1,1011,2,9),(1,5050,2,3)")
+            .execute(&state.pool).await.unwrap();
+        let lose_port = || {
+            let mut board = state.board.write();
+            board.cells[5030] = board.cells[1030];
+            board.cells[1030] = board.cells[1031];
+        };
+        if !port { lose_port(); }
+        let join = || {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("authorization", "Bearer join".parse().unwrap());
+            crate::api::change_campaign(ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+                State(state.clone()), headers, Path(war), Json(crate::api::WarAction::Join {
+                    expected_immediate: Some(vec![1]), expected_waiting: Some(vec![]),
+                }))
+        };
+        let check = async |expected: Option<u8>| {
+            let db: Option<u8> = sqlx::query_scalar("SELECT ticks FROM cell_encirclement WHERE cell_idx=1011")
+                .fetch_optional(&state.pool).await.unwrap();
+            assert_eq!(db, expected);
+            assert_eq!(state.board.read().cell_encirclement.get(&island).map(|e| e.ticks), expected);
+        };
+        if port {
+            sqlx::query("CREATE TRIGGER fail_sync BEFORE DELETE ON cell_encirclement BEGIN SELECT RAISE(ABORT,'test'); END")
+                .execute(&state.pool).await.unwrap();
+            assert_eq!(join().await.status(), 500);
+            check(Some(9)).await;
+            sqlx::query("DROP TRIGGER fail_sync").execute(&state.pool).await.unwrap();
+        }
+        assert_eq!(join().await.status(), 200);
+        check((!port).then_some(9)).await;
+        assert_eq!(state.board.read().cell_encirclement[&inland].ticks, 3);
+        if port {
+            lose_port();
+            state.execute_hourly_tick(true).await.unwrap();
+            check(Some(1)).await;
+            assert_eq!(state.board.read().cells[island].faction_id, 2);
+        }
+    }
+}
+
+#[tokio::test]
 async fn truce_expiry_shared_port_resets_supply_until_port_loss() {
     for resumes in [true, false] {
         let state = state_with_expiring_alliance_truce().await;
