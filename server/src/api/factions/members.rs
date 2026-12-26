@@ -626,41 +626,52 @@ where
             let read_version = version;
             let rules_bg = rules_cfg;
             let cost_bg = cost_cfg;
-            match tokio::task::spawn_blocking(move || {
-                let board = read_state.board.read();
-                if !read_version.unchanged(&read_state) { return None; }
-                #[cfg(test)]
-                read_state.economy_reads.fetch_add(1, Ordering::Relaxed);
-                Some(crate::board::compute_faction_economy_with_upkeep_details(
-                    &board,
-                    fid_u16,
-                    &wars,
-                    &protectorates,
-                    &cost_bg,
-                    &rules_bg,
-                    None,
-                    crate::board::UpkeepDetails::None,
-                )
-                .by_faction
-                .get(&fid_u16)
-                .copied()
-                .unwrap_or_default())
-            })
-            .await
-            {
-                Ok(None) => {
+            let cell = {
+                let mut entry = state.detail_economy.entry(fid_u16).or_insert_with(||
+                    (version, rules_cfg, cost_cfg, Arc::new(tokio::sync::OnceCell::new())));
+                if entry.0 != version || entry.1 != rules_cfg || entry.2 != cost_cfg {
+                    if !version.unchanged(&state) { continue; }
+                    *entry = (version, rules_cfg, cost_cfg, Arc::new(tokio::sync::OnceCell::new()));
+                }
+                Arc::clone(&entry.3)
+            };
+            let shared = cell.get_or_try_init(|| async move {
+                tokio::task::spawn_blocking(move || {
+                    let board = read_state.board.read();
+                    if !read_version.unchanged(&read_state) { return None; }
+                    #[cfg(test)]
+                    read_state.economy_reads.fetch_add(1, Ordering::Relaxed);
+                    Some(crate::board::compute_faction_economy_with_upkeep_details(
+                        &board,
+                        fid_u16,
+                        &wars,
+                        &protectorates,
+                        &cost_bg,
+                        &rules_bg,
+                        None,
+                        crate::board::UpkeepDetails::None,
+                    )
+                    .by_faction
+                    .get(&fid_u16)
+                    .copied()
+                    .unwrap_or_default())
+                }).await.map_err(Some)?.ok_or(None::<tokio::task::JoinError>)
+            }).await;
+            match shared {
+                Err(None) => {
                     if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
                     continue;
                 },
-                Ok(Some(v)) => v,
-                Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
+                Ok(v) => *v,
+                Err(Some(e)) => return api_internal_err("勢力収支計算タスク失敗", e),
             }
         } else {
             crate::board::FactionEconomySnapshot::default()
         };
 
         // DB・決算カウント・外交・盤面収支の取得開始から応答確定まで同一確定状態であることを検証する
-        if !version.unchanged(&state) {
+        if !version.unchanged(&state) || rules_cfg != state.current_game_rules()
+            || cost_cfg != state.current_cost_config() {
             if attempt + 1 < MAX_CONSISTENT_ATTEMPTS {
                 tokio::task::yield_now().await;
                 continue;

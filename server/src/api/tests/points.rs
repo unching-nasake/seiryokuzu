@@ -1554,6 +1554,42 @@ async fn send_check_only_replays_when_frozen_or_zero_balance_and_isolates_actor(
 }
 
 #[tokio::test]
+async fn detail_economy_shared_across_sessions() {
+    use super::super::factions::get_faction_detail_with_hook as detail;
+    let (state, _, _, _, _) = setup_points_api_state().await;
+    let gate = Arc::new(tokio::sync::Barrier::new(10));
+    let mut requests = Vec::new();
+    for i in 0..10 {
+        let token = format!("reader{i}");
+        let uid = insert_test_user(&state.pool,&token,&token).await;
+        sqlx::query("UPDATE users SET faction_id=1 WHERE id=?").bind(uid).execute(&state.pool).await.unwrap();
+        let gate = gate.clone();
+        requests.push(detail(state.clone(),logout_headers(&token),1,move |_| {
+            let gate = gate.clone();
+            async move { gate.wait().await; }
+        }));
+    }
+    for response in futures_util::future::join_all(requests).await {
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let count = || state.economy_reads.load(Ordering::Relaxed);
+    assert_eq!(count(),1);
+    assert_eq!(detail(state.clone(),logout_headers("tok_gu"),1,|_|async{}).await.status(),StatusCode::FORBIDDEN);
+    assert_eq!(count(),1);
+    for i in 0..4 {
+        match i {
+            0 => { state.bump_board_version_n(1); }
+            1 => state.invalidate_diplomacy_cache(),
+            2 => state.game_rules.write().occupied_base_upkeep += 1,
+            _ => {}
+        }
+        let (token,fid) = if i==3 { ("tok_lb",2) } else { ("tok_la",1) };
+        assert_eq!(detail(state.clone(),logout_headers(token),fid,|_|async{}).await.status(),StatusCode::OK);
+        assert_eq!(count(),i+2);
+    }
+}
+
+#[tokio::test]
 async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_state() {
     use super::super::factions::get_faction_detail_with_hook;
     use super::super::public::list_factions_with_hook;
