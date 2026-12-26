@@ -1564,28 +1564,28 @@ fn final_lakes_and_islands_respect_their_budgets() {
 
 #[test]
 fn natural_lakes_use_their_own_outer_shore() {
-    // 20×10 の外海島に10マスの湖（最小境界値）、10×9 の陸塊に9マスの湖（最小未満）。
+    // 30×20 の外海島に30マスの湖（最小境界値）、20×15 の陸塊に29マスの湖（最小未満）。
     for pct in [1, 5, 20] {
-        let mut t = vec![0; 24 * 24];
-        let mut owners = vec![0; 24 * 24];
-        for y in 2..12 {
-            for x in 2..22 {
-                if y != 6 || !(7..17).contains(&x) {
-                    t[y * 24 + x] = 1;
-                    owners[y * 24 + x] = 2;
+        let mut t = vec![0; 34 * 41];
+        let mut owners = vec![0; 34 * 41];
+        for y in 2..22 {
+            for x in 2..32 {
+                if !((10..12).contains(&y) && (9..24).contains(&x)) {
+                    t[y * 34 + x] = 1;
+                    owners[y * 34 + x] = 2;
                 }
             }
         }
-        for y in 14..23 {
-            for x in 2..12 {
-                if !(y == 18 && (4..10).contains(&x)) && !(y == 19 && (4..7).contains(&x)) {
-                    t[y * 24 + x] = 1;
-                    owners[y * 24 + x] = 1;
+        for y in 24..39 {
+            for x in 2..22 {
+                if !(y == 30 && (4..19).contains(&x)) && !(y == 31 && (4..18).contains(&x)) {
+                    t[y * 34 + x] = 1;
+                    owners[y * 34 + x] = 1;
                 }
             }
         }
         limit_lakes(
-            24,
+            34,
             &mut t,
             &owners,
             usize::MAX,
@@ -1593,11 +1593,11 @@ fn natural_lakes_use_their_own_outer_shore() {
             None,
             &mut StdRng::seed_from_u64(1),
         );
-        // 面積200の島に10マスの湖: 5%以上で残る。
-        assert_eq!(t[6 * 24 + 10], u8::from(pct < 5));
-        // 面積90の陸塊に9マスの湖: 最小10マス未満のため20%でも埋まる。
-        assert_eq!(t[18 * 24 + 5], 1);
-        assert_eq!(count_components_8(24, &t), [190, 81]);
+        // 面積600の島に30マスの湖: 5%以上で残る。
+        assert_eq!(t[10 * 34 + 10], u8::from(pct < 5));
+        // 面積300の陸塊に29マスの湖: 最小30マス未満のため20%でも埋まる。
+        assert_eq!(t[30 * 34 + 5], 1);
+        assert_eq!(count_components_8(34, &t), [570, 271]);
     }
 }
 
@@ -1688,15 +1688,19 @@ fn check_lake_compensation(w: usize, original: &[u8], limit: usize, expected: &[
 
 #[test]
 fn lake_compensation_reuses_slot_after_shore_shrinks() {
-    let mut t = vec![0; 24 * 12];
-    for y in 1..=10 {
-        t[y * 24 + 1..=y * 24 + 22].fill(1);
+    let mut t = vec![0; 34 * 22];
+    for y in 1..=20 {
+        t[y * 34 + 1..=y * 34 + 32].fill(1);
     }
-    // 22×10=220 の陸塊に湖12マスと湖10マス（land=198）。
-    // limit=1 で12マスは area=210 の5%=10を超えて埋まり、繰り上がった10マスは area=208 の5%=10で残る。
-    t[4 * 24 + 3..4 * 24 + 15].fill(0);
-    t[7 * 24 + 5..7 * 24 + 15].fill(0);
-    check_lake_compensation(24, &t, 1, &[10]);
+    // 32×20=640 の陸塊に湖32マスと湖30マス（land=578）。
+    // limit=1 で32マスは area=610 の5%=30を超えて埋まり、繰り上がった30マスは area=608 の5%=30で残る。
+    for y in 5..=6 {
+        t[y * 34 + 5..=y * 34 + 20].fill(0);
+    }
+    for y in 13..=14 {
+        t[y * 34 + 5..=y * 34 + 19].fill(0);
+    }
+    check_lake_compensation(34, &t, 1, &[30]);
 }
 
 #[test]

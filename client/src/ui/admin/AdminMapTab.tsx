@@ -292,7 +292,7 @@ export function AdminMapTab({
             max={maxLakeLimit}
             value={maxLakeCount}
             onChange={onChangeMaxLakeCount}
-            hint="左端の0で湖なし、右端で制限なし。湖は最小10水マスで、数は上限の範囲内でランダムに決まります。"
+            hint="左端の0で湖なし、右端で制限なし。湖は最小30水マスで、数は上限の範囲内でランダムに決まります。"
           />
 
           <div class="form-field">
@@ -310,7 +310,7 @@ export function AdminMapTab({
             <div class="field-hint">
               新規生成・マップ再生成時に適用され、既存の地形には適用されません。
               1〜20%（標準5%）。湖を埋めた陸塊の面積を基準に、水マス数の上限を小数点以下切り捨てで決めます。
-              上限が10水マス未満の陸塊には生成されず、10水マス以上でも生成は保証されません。
+              上限が30水マス未満の陸塊には生成されず、30水マス以上でも生成は保証されません。
             </div>
             <div class="field-hint">
               保存済みの生成設定　{formatLakeAreaSetting(status.map_params.max_lake_area_pct)}

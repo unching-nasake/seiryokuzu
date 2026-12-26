@@ -42,7 +42,7 @@ pub const MIN_ISLAND_COUNT_LIMIT: u32 = 1;
 pub const MAX_ISLAND_COUNT_LIMIT: u32 = 30;
 /// 湖は 0 個（湖なし）から指定可能
 /// 湖の最小マス数（意図的に掘る湖と自然生成の閉水域の両方に適用）
-pub(super) const MIN_LAKE_SIZE: usize = 10;
+pub(super) const MIN_LAKE_SIZE: usize = 30;
 pub const MAX_LAKE_COUNT_LIMIT: u32 = 30;
 /// 地形生成で許容するマップ一辺の最大サイズ（整数オーバーフロー・OOM防止）
 const MAX_TERRAIN_SIZE: usize = 2048;
@@ -247,7 +247,7 @@ pub(super) const DIRS8: &[(isize, isize)] = &[
 ];
 
 /// 指定パラメータに基づき width×height の地形配列 (0: 海, 1: 陸地) を生成する
-/// 大陸は1つに固定し、半島・湾とランダムな島々・湖（最小10マス）を決定論的に生成する
+/// 大陸は1つに固定し、半島・湾とランダムな島々・湖（最小30マス）を決定論的に生成する
 pub fn generate_terrain(params: &MapGenParams) -> Vec<u8> {
     let (width, height) = (params.width, params.height);
     if width > MAX_TERRAIN_SIZE || height > MAX_TERRAIN_SIZE {

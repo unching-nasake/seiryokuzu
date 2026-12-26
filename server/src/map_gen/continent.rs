@@ -111,13 +111,13 @@ fn carve_lakes(
         }
     };
     // 大盤面でも湖の合計面積が陸塊に対して過大にならないよう半径を抑える。
-    let max_radius = ((area as f64 / count as f64).sqrt() * 0.12).max(2.0);
+    let max_radius = ((area as f64 / count as f64).sqrt() * 0.12).max(3.5);
     let mut lakes = Vec::new();
     for _ in 0..count {
-        let mut radius = rng.gen_range(2.0..=max_radius);
+        let mut radius = rng.gen_range(3.5..=max_radius);
         for attempt in 0..32 {
-            if radius > 1.75 && attempt > 0 && attempt % 8 == 0 {
-                radius = (radius * 0.7).max(1.75);
+            if radius > 3.1 && attempt > 0 && attempt % 8 == 0 {
+                radius = (radius * 0.7).max(3.1);
             }
             let reach = (radius * 2.0).floor() as usize;
             let margin = reach + 1;
