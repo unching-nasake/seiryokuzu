@@ -551,3 +551,19 @@ it('正規の独立応答だけを採用し世代違いと409を区別する', a
     await expect(post('1:2')).rejects.toMatchObject({ status: 409 });
   } finally { vi.unstubAllGlobals(); }
 });
+
+it.each(['same', '401', 'other', 'generation', 'session'])('登録201本文切断後の本人照合 %s', async mode => {
+  const response = new Response(null, { status: 201, headers: { 'x-registration-result': '1:2:3:session' } });
+  vi.spyOn(response, 'text').mockRejectedValue(new TypeError('cut'));
+  const user = { username: 'alice', season_id: 1, map_generation: mode === 'generation' ? 3 : 2,
+    id: mode === 'other' ? 4 : 3, logout_id: mode === 'session' ? 'other' : 'session' };
+  const fetchMock = vi.fn().mockResolvedValueOnce(response)
+    .mockResolvedValueOnce(Response.json(user, { status: mode === '401' ? 401 : 200 }));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    const result = api.register('alice', 'password123');
+    if (mode === 'same') await expect(result).resolves.toEqual({ ok: true, user });
+    else await expect(result).rejects.toThrow('ログイン');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/register', '/api/auth/me']);
+  } finally { vi.unstubAllGlobals(); }
+});

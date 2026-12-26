@@ -159,7 +159,8 @@ type AdminConfigUpdate<T> = T & { patch?: { changes: Partial<T>; base: Partial<T
 async function request<T>(
   path: string,
   opts: RequestOptions = {},
-  onHeaders?: (headers: Headers) => void
+  onHeaders?: (headers: Headers) => void,
+  onResponse?: (response: Response) => void
 ): Promise<T> {
   const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: externalSignal, ...fetchOpts } = opts;
   const headers = new Headers(fetchOpts.headers);
@@ -206,6 +207,7 @@ async function request<T>(
       headers,
       signal: controller.signal,
     });
+    onResponse?.(res);
     text = await res.text();
   } catch (err) {
     if (timedOut) {
@@ -299,7 +301,7 @@ export const api = {
   getSeasonStatus: () => request<SeasonStatus>('/api/season/status'),
   getOnlineUsers: (opts?: RequestOptions) => request<OnlineUsersResponse>('/api/online-users', opts),
   getMe: () => request<UserProfile>('/api/auth/me'),
-  register: (username: string, password: string, inviteCode?: string, turnstileToken?: string) => {
+  register: async (username: string, password: string, inviteCode?: string, turnstileToken?: string) => {
     const body: Record<string, string> = { username, password };
     if (inviteCode !== undefined) {
       body.invite_code = inviteCode;
@@ -307,10 +309,27 @@ export const api = {
     if (turnstileToken !== undefined) {
       body.turnstile_token = turnstileToken;
     }
-    return request<{ ok: boolean; user: UserProfile }>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    let created = false;
+    let receipt: string | null = null;
+    try {
+      const result = await request<{ ok: boolean; user: UserProfile }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }, undefined, response => {
+        created = response.status === 201;
+        receipt = response.headers.get('x-registration-result');
+      });
+      if (result?.ok && result.user?.id) return result;
+      throw new ApiError(0, '登録結果を確認できません');
+    } catch (err) {
+      if (!created) throw err;
+      const user = await api.getMe().catch(() => null);
+      if (user?.logout_id && user.username === username.trim() && receipt &&
+          receipt === `${user.season_id}:${user.map_generation}:${user.id}:${user.logout_id}`) {
+        return { ok: true, user };
+      }
+      throw new ApiError(0, '登録結果を確認できません。登録済みの場合はログイン画面からログインしてください');
+    }
   },
   login: (username: string, password: string) =>
     request<{ ok: boolean; user: UserProfile }>('/api/auth/login', {

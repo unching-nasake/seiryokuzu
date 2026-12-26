@@ -780,11 +780,16 @@ pub async fn register(
         state.invalidate_online_users_cache();
         drop(_lifecycle_guard);
 
+        // Cookie 本体を渡さず、本文切断時に /me と照合できる登録結果を返す。
+        let receipt = format!("{}:{}:{}:{}", user.season_id, user.map_generation, uid, logout_id(&token));
         let mut resp = (
             StatusCode::CREATED,
             Json(serde_json::json!({ "ok": true, "user": user.with_session(&token) })),
         )
             .into_response();
+        if let Ok(value) = HeaderValue::from_str(&receipt) {
+            resp.headers_mut().insert("x-registration-result", value);
+        }
         if let Ok(hv) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().insert(header::SET_COOKIE, hv);
         }
