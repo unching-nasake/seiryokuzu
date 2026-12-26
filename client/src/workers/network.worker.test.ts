@@ -998,6 +998,41 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
       setVersion: (v: number) => { version = v; } };
   }
 
+  it('非SABの上限15→32後に同じ色の4層差分を描画転送する', async () => {
+    vi.useFakeTimers();
+    const { send, socket, posted } = await setupClamp();
+    const { makeDeps } = await import('../ui/hooks/gameWorkers/netWorkerHandler.testHelpers');
+    const { packAllCellsToRgba8ui } = await import('../shared/protocol');
+    const { deps, buffers, uploadDirtyRect } = makeDeps({ wsGenRef: { current: 1 } });
+    Object.assign(buffers, { boardWidth: 16, boardHeight: 16, rawCells: new Uint8Array(256 * CELL_BYTES),
+      gpuTex: new Uint8Array(256 * 4) });
+    const { BoardGLRenderer } = await import('../renderer/glRenderer');
+    Object.assign(deps.renderer, { getCssSize: () => ({ width: 240, height: 240 }),
+      camera: { cx: 8, cy: 8, zoom: 10 }, acceptGpuBatch: BoardGLRenderer.prototype.acceptGpuBatch });
+    const handle = createNetWorkerMessageHandler(deps, vi.fn());
+    const cap = (maxLayers: number) => {
+      Object.assign(deps.params.stateRef.current.season.game_rules!, { max_layers: maxLayers });
+      send({ type: 'setAssimilationReq', assimilationRequiredTicks: 10, maxLayers });
+      packAllCellsToRgba8ui(buffers.rawCells, buffers.gpuTex, 16, 10, maxLayers, 16);
+    };
+    const patch = (v: bigint, layers: number) => {
+      posted.length = 0;
+      socket.onmessage!({ data: buildCellDiffFrame(v, [{ x: 1, y: 1, colorId: 2, factionId: 1, layers }]) } as MessageEvent);
+      for (const data of posted) handle({ data } as MessageEvent);
+    };
+    cap(15);
+    patch(6n, 3);
+    expect(buffers.gpuTex[69] & 15).toBe(3);
+    cap(32);
+    expect(buffers.gpuTex[69] & 15).toBe(2);
+    uploadDirtyRect.mockClear();
+    patch(7n, 4);
+    expect(buffers.gpuTex[69] & 15).toBe(3);
+    expect(uploadDirtyRect).toHaveBeenCalledOnce();
+    patch(8n, 5);
+    expect(uploadDirtyRect).toHaveBeenCalledOnce();
+  });
+
   it('50万マス30接続で開発度の全量失効と通常の全同期を比較する', async () => {
     vi.useFakeTimers();
     const counts = { scoped: [0, 0], full: [0, 0] };
