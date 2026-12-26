@@ -187,7 +187,7 @@ pub async fn advance_at_tick_with_plans(
                     );
                     super::insert_player_log(
                         &mut **tx,
-                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("「{left}」↔「{right}」停戦不成立・交戦継続"))
                             .with_target(b),
                     )
                     .await?;
@@ -379,7 +379,7 @@ pub async fn advance_at_tick_with_plans(
                         );
                         super::insert_player_log(
                             &mut **tx,
-                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
+                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("「{left}」↔「{right}」停戦不成立・交戦継続"))
                                 .with_target(b),
                         )
                         .await?;
@@ -1008,7 +1008,9 @@ async fn end_joint_scope(
     // 脱退国の個別戦が残っていても、一括停戦で終了する陣営同士の自動参戦待ちは同じTXで削除する。
     sqlx::query(
         "DELETE FROM war_wait
-         WHERE war_id = ?1 AND ?4 IS NULL
+         WHERE war_id = ?1
+           AND (?4 IS NULL OR (min(attacker,defender),max(attacker,defender)) IN
+               (SELECT value->>0,value->>1 FROM json_each(?4)))
            AND EXISTS (
              SELECT 1
              FROM war_roster a

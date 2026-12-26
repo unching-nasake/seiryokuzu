@@ -393,6 +393,26 @@ async fn cleanup_orphaned_diplomacy_records(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
 ) -> Result<(), String> {
+    // 当事者が揃う実在の関係だけを記録し、孤児行は後続の整理に任せる。
+    let ended: Vec<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT s.id,p.id,s.name,p.name FROM protectorates r
+         JOIN factions s ON s.season_id=r.season_id AND s.id=r.suzerain_faction_id
+         JOIN factions p ON p.season_id=r.season_id AND p.id=r.protectorate_faction_id
+         WHERE r.season_id=? AND (s.is_extinct OR p.is_extinct) ORDER BY r.id",
+    ).bind(season_id).fetch_all(&mut **tx).await.map_err(|e| e.to_string())?;
+    if !ended.is_empty() {
+        let tick = super::timelapse_diplomacy::current_or_latest_tick_in_tx(tx, season_id).await;
+        let now = super::now_rfc3339();
+        for (s, p, suzerain, subject) in ended {
+            let payload = serde_json::json!({
+                "suzerain_faction_id": s, "protectorate_faction_id": p,
+                "suzerain_name": suzerain, "protectorate_name": subject, "reason": "extinct",
+            });
+            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                tx, season_id, tick, "protectorate_ended", Some(s), Some(p), &payload, &now,
+            ).await.map_err(|e| format!("復旧時の保護国終了記録失敗: {e}"))?;
+        }
+    }
     let orphan_wars = sqlx::query(
         r#"
         DELETE FROM diplomacy_wars

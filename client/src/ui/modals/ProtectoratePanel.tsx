@@ -82,7 +82,7 @@ export function ProtectoratePanel({
   const atSubjectLimit = maxSubjects > 0 && protectorateIds.length >= maxSubjects;
 
   // サーバー側と同じリアルタイムランキング順（領土数 DESC → 中核数 DESC → 勢力ID ASC）で順位を算出
-  const sortedFactions = [...factions].sort((a, b) => {
+  const sortedFactions = factions.filter(f => !f.is_extinct).sort((a, b) => {
     if (b.territory_count !== a.territory_count) return b.territory_count - a.territory_count;
     if (b.core_count !== a.core_count) return b.core_count - a.core_count;
     return a.id - b.id;

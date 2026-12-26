@@ -124,6 +124,28 @@ describe('processServerEvent (war & diplomacy)', () => {
     expect(deps.scheduleJitteredDiplomacyRefresh).not.toHaveBeenCalled();
   });
 
+  it.each([1, 2, 99])('独立戦争の確定で当該関係・不可侵だけを解除する (視点 %i)', async (faction_id) => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id };
+    const old = {
+      ...deps.stateRef.current.diplomacy,
+      protectorates: [1, 3].map(id => ({ id, suzerain_faction_id: 2, protectorate_faction_id: id, created_at: '2026' })),
+      truces: [2, 3].map(faction_b => ({ faction_a: 1, faction_b, remaining_ticks: 5, started_at: '2026' })),
+    };
+    deps.stateRef.current.diplomacy = old;
+    const gen = deps.diplomacyGenRef.current;
+    let resolve!: () => void;
+    const pending = new Promise<void>(r => { resolve = r; }).then(() => {
+      if (gen === deps.diplomacyGenRef.current) deps.stateRef.current.diplomacy = old;
+    });
+    processServerEvent({ type: 'war_declared', attacker_faction_id: 1, defender_faction_id: 2, from_independence: true }, deps);
+    resolve();
+    await pending;
+    expect(deps.stateRef.current.diplomacy.protectorates).toEqual([old.protectorates[1]]);
+    expect(deps.stateRef.current.diplomacy.truces).toEqual([old.truces[1]]);
+    expect(deps.stateRef.current.diplomacy.wars).toContainEqual(expect.objectContaining({ faction_a: 1, faction_b: 2 }));
+  });
+
   it('独立戦争の war_declared で旧宗主国だけ保護が解除された場合も第三国の勢力一覧を即時更新し無関係勢力は維持する', () => {
     const deps = createMockDeps();
     deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id: 99 };
@@ -620,6 +642,27 @@ describe('processServerEvent (war & diplomacy)', () => {
     const update = vi.mocked(deps.setPendingWar).mock.calls[0][0];
     const pending = { x: 1, y: 1, mode: 0 as const, colorId: 1, targetFactionId: 4, costAp: 1 };
     expect(typeof update === 'function' && update(pending)).toBe(pending);
+  });
+
+  it('独立戦争の同盟防衛通知を両順で照合し既読IDを維持する', () => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id: 3 };
+    const now = new Date().toISOString();
+    const local: NotificationItem[] = [];
+    deps.pushNotification = vi.fn((kind, title, message) => {
+      local.push({ id: 'ws', kind, title, message, read: true, createdAt: now });
+      return 'ws';
+    });
+    processServerEvent({ type: 'war_declared', attacker_faction_id: 2, defender_faction_id: 1,
+      attacker_name: '保護B', defender_name: '宗主A', from_independence: true,
+      attacker_allies: [], defender_allies: [3] }, deps);
+    const row = { id: 55, kind: 'war' as const, title: '同盟国の防衛',
+      message: '同盟国「宗主A」に対して保護国「保護B」が独立戦争を宣言しました。停戦中の相手を除き自動参戦します。',
+      action_kind: null, action_target_id: null, read: false, created_at: now };
+    const result = mergeServerNotifications(local, [row]);
+    expect(result.merged).toHaveLength(1);
+    expect(result.syncReadIds).toEqual([55]);
+    expect(sameNotificationEvent(local[0], mergeServerNotifications([], [row]).merged[0])).toBe(true);
   });
 
   it('負債付き併合通知は独自ポイント単位を含めて履歴先着→WS・WS先着→既読→履歴の両順で1件に同期され既読が維持される', () => {

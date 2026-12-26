@@ -74,6 +74,15 @@ async fn list_factions_cache_hits_and_invalidates_on_create() {
     let list2: Vec<serde_json::Value> = serde_json::from_slice(&body2).unwrap();
     assert_eq!(list2.len(), 1);
     assert_eq!(list2[0]["name"], "CacheTest");
+    assert_eq!(list2[0]["is_extinct"], false);
+    sqlx::query("UPDATE factions SET is_extinct=1,territory_count=30,core_count=0")
+        .execute(&state.pool).await.unwrap();
+    state.invalidate_factions_cache();
+    let resp = list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rows[0]["is_extinct"], true);
+    assert_eq!(rows[0]["territory_count"], 30);
 }
 
 #[tokio::test]

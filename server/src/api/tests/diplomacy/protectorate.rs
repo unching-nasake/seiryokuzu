@@ -184,6 +184,9 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     assert_eq!(dip_json["protectorate_max_subjects"], 1);
     assert_eq!(dip_json["protectorate_point_tribute_pct"], 50);
 
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated)
+                 SELECT 1,alliance_id,3,0 FROM alliance_members WHERE faction_id=1")
+        .execute(&state.pool).await.unwrap();
     // 6. 保護国(B)側からの解除 → 宗主国(A)への独立戦争が自動開戦
     let indep_resp = change_protectorate(
         ConnectInfo(addr),
@@ -211,6 +214,18 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     .await
     .unwrap();
     assert_eq!(war_att, Some(2));
+    let history: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT user_id,is_read FROM user_notifications WHERE title='独立戦争・開戦！' ORDER BY user_id",
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(history, vec![(u1, false), (u2, true)]);
+    let mut conn = state.pool.acquire().await.unwrap();
+    let (id, body): (i64, String) = sqlx::query_as(
+        "SELECT id,message FROM user_notifications WHERE user_id=? AND title='同盟国の防衛' AND NOT is_read",
+    ).bind(u3).fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(body, "同盟国「宗主A」に対して保護国「保護B」が独立戦争を宣言しました。停戦中の相手を除き自動参戦します。");
+    assert_eq!(crate::db::mark_user_notifications_read(&mut conn, 1, u3, false, &[id]).await.unwrap(), 1);
+    assert!(sqlx::query_scalar::<_, bool>("SELECT is_read FROM user_notifications WHERE id=?")
+        .bind(id).fetch_one(&mut *conn).await.unwrap());
 }
 
 #[tokio::test]
@@ -295,6 +310,25 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
         .unwrap();
     assert_eq!(imm, vec![1, 2]);
     assert!(wait.is_empty());
+
+    // 同盟名が両方なくても、防衛名簿と交戦ペアを同じ戦役として撮影する。
+    for wait in [false, true] {
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+        sqlx::query("DELETE FROM alliance_members").execute(&mut *tx).await.unwrap();
+        if wait {
+            sqlx::query("INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,1,4,3,?)")
+                .bind(&now).execute(&mut *tx).await.unwrap();
+        }
+        let war = crate::db::wars::declare_at_tick(&mut tx, 1, 4, 2, &now, 1).await.unwrap();
+        let raw = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(&mut tx, 1, 1).await.unwrap();
+        let snap: crate::db::timelapse_diplomacy::TimelapseDiplomacySnapshot = serde_json::from_str(&raw).unwrap();
+        assert_eq!(snap.campaigns.len(), 1);
+        assert_eq!(snap.campaigns[0].members.len(), 3);
+        assert_eq!(snap.campaigns[0].id, war);
+        assert_eq!(snap.wars.len(), if wait { 1 } else { 2 });
+        assert!(snap.wars.iter().all(|w| w.war_id == Some(war)));
+        tx.rollback().await.unwrap();
+    }
 
     // 攻撃国(4)が保護国(2)へ宣戦布告
     let war_id = crate::db::wars::declare_at_tick(&mut conn, 1, 4, 2, &now, 1)
@@ -770,6 +804,111 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
     };
 
     let addr: SocketAddr = "127.0.0.1:4205".parse().unwrap();
+
+    // 待機も交戦も署名時点のペアだけを終了する。
+    for (early, truce) in [(false, true), (true, true), (true, false), (false, false)] {
+        let (state, _, war, now) = setup(false, false).await;
+        let mut tx = state.pool.begin().await.unwrap();
+        if truce {
+            sqlx::query("INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,2,4,5,?)")
+                .bind(&now).execute(&mut *tx).await.unwrap();
+        }
+        for before in [true, false] {
+            if before == early {
+                assert!(crate::db::wars::join_invited_at_tick(&mut tx, 1, war, 2, &now, 2).await.unwrap());
+            }
+            if before {
+                sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(1,?,1,4,1)")
+                    .bind(war).execute(&mut *tx).await.unwrap();
+            }
+        }
+        sqlx::query("UPDATE membership_clock SET ticks=2").execute(&mut *tx).await.unwrap();
+        let rules = *state.game_rules.read();
+        crate::db::ceasefires::advance_at_tick(&mut tx, 1, rules, 2).await.unwrap();
+        sqlx::query("DELETE FROM diplomacy_truces WHERE faction_a=2 AND faction_b=4").execute(&mut *tx).await.unwrap();
+        assert_eq!(crate::db::wars::resume_at_tick(&mut tx, 1, 2, 4, 6).await.unwrap(), truce && !early);
+        let pairs: Vec<(i64,i64)> = sqlx::query_as("SELECT faction_a,faction_b FROM diplomacy_wars ORDER BY 1,2")
+            .fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(pairs, if early { vec![(1,3),(2,3)] } else { vec![(1,3),(2,3),(2,4)] });
+    }
+
+    for enabled in [false, true] {
+        let (state, rel_id, _, _) = setup(false, false).await;
+        state.game_rules.write().supply_cut_abandon_ticks = if enabled { 10 } else { 0 };
+        state.game_rules.write().encirclement_capture_ticks = 10;
+        let mut board = Board::from_terrain(100, 100, &[1; 10000]);
+        for i in [0, 1, 2, 100, 101, 102, 200, 201, 202] {
+            let owner = if i == 101 { 1 } else if i == 102 { 3 } else { 4 };
+            board.cells[i].faction_id = owner;
+            board.cells[i].layers = 1;
+            board.cells[i].color_id = owner as u8;
+        }
+        for (i, owner) in [(4040, 1), (103, 3), (300, 4)] {
+            board.cells[i].faction_id = owner;
+            board.cells[i].layers = 1;
+            board.cells[i].color_id = owner as u8;
+            board.cells[i].set_core(true);
+        }
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+        let mut tx = state.pool.begin().await.unwrap();
+        let params = MapGenParams { width: 100, height: 100, ..MapGenParams::default_with_seed(1) };
+        crate::db::persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+        sqlx::query("UPDATE factions SET territory_count=CASE id WHEN 4 THEN 8 ELSE 2 END,
+                     core_count=1,ever_had_territory=1 WHERE id IN (1,3,4)")
+            .execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        board.cell_encirclement.insert(101, crate::board::CellEncirclement { owner_faction_id: 1, ticks: 9 });
+        *state.board.write() = board;
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,101,1,9)")
+            .execute(&state.pool).await.unwrap();
+        let release = || change_protectorate(
+            ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_4"),
+            Json(ProtectorateAction::Release { target_faction_id: 3, protectorate_id: rel_id, role: "suzerain".into() }),
+        );
+        if !enabled {
+            sqlx::query("CREATE TRIGGER fail_relief BEFORE DELETE ON cell_encirclement
+                         BEGIN SELECT RAISE(ABORT,'fail relief'); END")
+                .execute(&state.pool).await.unwrap();
+            assert!(release().await.status().is_server_error());
+            assert_eq!(state.board.read().cell_encirclement[&101].ticks, 9);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT ticks FROM cell_encirclement WHERE cell_idx=101")
+                .fetch_one(&state.pool).await.unwrap(), 9);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM protectorates")
+                .fetch_one(&state.pool).await.unwrap(), rel_id);
+            sqlx::query("DROP TRIGGER fail_relief").execute(&state.pool).await.unwrap();
+        }
+        assert_eq!(release().await.status(), StatusCode::OK);
+        let ticks = sqlx::query_scalar::<_, u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=101")
+            .fetch_optional(&state.pool).await.unwrap();
+        assert_eq!(ticks, enabled.then_some(9));
+        assert_eq!(state.board.read().cell_encirclement.get(&101).map(|e| e.ticks), ticks);
+        if enabled { continue; }
+
+        // 次のTickより先に旧保護国の外周1マスを旧宗主へ割譲して再包囲する。
+        let offer = propose_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_3"),
+            Json(CessionProposePayload { target_faction_id: 4, mode: "partial".into(),
+                spans: vec![[1, 2, 2]], expected_core_count: Some(0) })).await;
+        let decode = |response: axum::response::Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let id = decode(offer).await["id"].as_i64().unwrap();
+        let detail = get_cession_proposal(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_4"),
+            axum::extract::Path(id)).await;
+        let token = decode(detail).await["confirmation_token"].as_str().unwrap().to_owned();
+        let accepted = respond_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_4"),
+            axum::extract::Path(id), Json(CessionRespondPayload { accept: true, expire_if_empty: false,
+                confirmation_token: Some(token), accepted_debt_floor: None })).await;
+        assert_eq!(decode(accepted).await["accepted"], true);
+        assert_eq!(state.board.read().cells[102].faction_id, 4);
+        state.execute_hourly_tick(true).await.unwrap();
+        assert_eq!(state.board.read().cells[101].faction_id, 1);
+        assert_eq!(state.board.read().cell_encirclement[&101].ticks, 1);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT ticks FROM cell_encirclement WHERE cell_idx=101")
+            .fetch_one(&state.pool).await.unwrap(), 1);
+    }
 
     // ケース1: AがPを攻撃(SはAと不可侵) → 保護解除 → Bが参戦
     // 宗主国Sが同盟加盟中でも、終了した旧保護関係だけを理由に新規交戦・待機は作らない。

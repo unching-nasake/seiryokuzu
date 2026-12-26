@@ -155,16 +155,31 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
           { pushTarget: true }
         );
       } else if (defenseAlly) {
-        deps.pushNotification('war', '同盟国の防衛', `${e.defender_name} が侵略されました。停戦中の相手を除き自動参戦します。`, 'war', { pushTarget: true });
+        const message = e.from_independence
+          ? `同盟国「${e.defender_name}」に対して保護国「${e.attacker_name}」が独立戦争を宣言しました。停戦中の相手を除き自動参戦します。`
+          : `${e.defender_name} が侵略されました。停戦中の相手を除き自動参戦します。`;
+        deps.pushNotification('war', '同盟国の防衛', message, 'war', { pushTarget: true });
       }
     }
     if (attackerFid > 0 && defenderFid > 0 && attackerFid !== defenderFid) {
       deps.diplomacyGenRef.current += 1;
+      const declare = (prev: DiplomacyState) => {
+        const next = addWarToDiplomacy(prev, attackerFid, defenderFid);
+        if (!e.from_independence) return next;
+        // 独立時にサーバーが解除するのは旧宗主と宣言国の直接の関係のみ。
+        return {
+          ...next,
+          protectorates: next.protectorates?.filter(p =>
+            p.protectorate_faction_id !== attackerFid || p.suzerain_faction_id !== defenderFid),
+          truces: next.truces.filter(t =>
+            t.faction_a !== Math.min(attackerFid, defenderFid) || t.faction_b !== Math.max(attackerFid, defenderFid)),
+        };
+      };
       deps.stateRef.current = {
         ...deps.stateRef.current,
-        diplomacy: addWarToDiplomacy(deps.stateRef.current.diplomacy, attackerFid, defenderFid),
+        diplomacy: declare(deps.stateRef.current.diplomacy),
       };
-      deps.setDiplomacy((prev) => addWarToDiplomacy(prev, attackerFid, defenderFid));
+      deps.setDiplomacy(declare);
     }
     const brokenIds = new Set<number>();
     if (protectionBroken && attackerFid > 0) brokenIds.add(attackerFid);

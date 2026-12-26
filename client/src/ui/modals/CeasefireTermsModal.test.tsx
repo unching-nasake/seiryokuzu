@@ -297,7 +297,7 @@ describe('CeasefireTermsModal', () => {
     }
   });
 
-  it('順位上限・上位順位条件を満たさない保護国化オプションは表示しない', ({ onTestFinished }) => {
+  it('順位上限・上位順位条件を満たさない保護国化オプションは表示しない', async ({ onTestFinished }) => {
     const doc = new FakeDocument();
     const root = doc.body as unknown as Element;
     vi.stubGlobal('document', doc);
@@ -312,7 +312,11 @@ describe('CeasefireTermsModal', () => {
       [3, { id: 3, name: '下位国', color_id: 3, leader_user_id: 3, leader_name: 'L3', initial_core_used: 0, member_count: 1, territory_count: 10, core_count: 1 }],
     ]);
 
-    const renderModal = (myFactionId: number, targetFactionId: number, rankLimit: number) => {
+    const onSubmit = vi.fn();
+    const check = vi.spyOn(api, 'checkProtectorateConnectivity').mockResolvedValue({ connected: true, reason: null });
+    onTestFinished(() => { check.mockRestore(); });
+    let choice: CeasefireTermsModalDraft['protectorateChoice'] = 'none';
+    const renderModal = (myFactionId: number, targetFactionId: number, rankLimit: number, cede = false, counter = false) => {
       const diplomacy: DiplomacyState = {
         wars: [{ faction_a: Math.min(myFactionId, targetFactionId), faction_b: Math.max(myFactionId, targetFactionId), started_at: '2026' }],
         ceasefire_proposals: [],
@@ -325,11 +329,11 @@ describe('CeasefireTermsModal', () => {
           h(CeasefireTermsModal, {
             draft: {
               targetFactionId,
-              counterProposalId: null,
+              counterProposalId: counter ? 10 : null,
               returnModal: 'faction',
               offerCession: null,
-              requestCession: null,
-              protectorateChoice: 'none',
+              requestCession: cede ? { spans: [[0, 1, 2]], cellCount: 2, coreCount: 0, bbox: null } : null,
+              protectorateChoice: choice,
               releaseKeys: [],
               pointTransferChoice: 'none',
               pointTransferAmount: '',
@@ -342,9 +346,9 @@ describe('CeasefireTermsModal', () => {
             ceasefireGraceTicks: 10,
             ceasefireDurationTicks: 20,
             busy: false,
-            onUpdateDraft: vi.fn(),
+            onUpdateDraft: update => { choice = update({ protectorateChoice: choice } as CeasefireTermsModalDraft).protectorateChoice; },
             onPickCession: vi.fn(),
-            onSubmit: vi.fn(),
+            onSubmit,
             onClose: vi.fn(),
           }),
           root
@@ -368,5 +372,27 @@ describe('CeasefireTermsModal', () => {
     expect(text3).not.toContain('を自勢力の保護国にする');
     expect(text3).not.toContain('の保護国になる');
     expect(text3).toContain('現在、選択可能な保護国化条件はありません。');
+    fMap.delete(3);
+    fMap.get(1)!.territory_count = 6;
+    fMap.get(2)!.territory_count = 5;
+    for (const counter of [false, true]) {
+      expect(renderModal(2, 1, 1, true, counter)).toContain('を自勢力の保護国にする');
+      const input = doc.body.findAll(el => el.tagName === 'LABEL' && el.textContent.includes('を自勢力の保護国にする'))[0]
+        .findAll(el => el.tagName === 'INPUT')[0];
+      expect(input.disabled).toBeFalsy();
+      input.triggerInput('on', 'change');
+      expect(choice).toBe('demand_target');
+      renderModal(2, 1, 1, true, counter);
+      await act(async () => { await Promise.resolve(); });
+      const submit = () => doc.body.findAll(el => el.tagName === 'BUTTON' &&
+        el.textContent === (counter ? '逆提案を送信' : '条件付き停戦を提案'))[0];
+      submit().click();
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      renderModal(2, 1, 1, false, counter);
+      expect(submit().disabled).toBe(true);
+      onSubmit.mockClear();
+      choice = 'none';
+      expect(renderModal(2, 1, 1, false, counter)).not.toContain('を自勢力の保護国にする');
+    }
   });
 });

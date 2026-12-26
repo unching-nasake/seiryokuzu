@@ -489,7 +489,7 @@ export function TimelapseLeaderboard({
       {effectiveTab === 'diplomacy' && (
         <div class="tl-dip-body">
           <section class="tl-dip-section">
-            <div class="tl-dip-section-title">交戦中 ({wars.length})</div>
+            <div class="tl-dip-section-title">交戦中 ({warsByCampaign.size + soloWars.length})</div>
             {wars.length === 0 ? (
               <div class="tl-dip-empty">進行中の戦争はありません</div>
             ) : (

@@ -1,6 +1,58 @@
 use super::*;
 
 #[tokio::test]
+async fn private_failed_terms_are_not_returned_by_public_logs() {
+    use axum::extract::{ConnectInfo, State, Query};
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+    let state = std::sync::Arc::new(setup_conditional_ceasefire_state().await);
+    state.game_rules.write().point_settlement_interval_ticks = 20;
+    sqlx::query("DELETE FROM protectorates").execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET points=100").execute(&state.pool).await.unwrap();
+    let terms = vec![
+        CeasefireTerm::Protectorate { suzerain_faction_id: 1, protectorate_faction_id: 2 },
+        CeasefireTerm::PointTransfer { from_faction_id: 2, to_faction_id: 1, amount: 500 },
+    ];
+    sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json) VALUES(1,0,1,2,1,?)")
+        .bind(serialize_terms(&terms).unwrap()).execute(&state.pool).await.unwrap();
+    state.execute_hourly_tick(true).await.unwrap();
+    let result: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM diplomacy_wars),(SELECT COUNT(*) FROM protectorates),
+                (SELECT COUNT(*) FROM factions WHERE id IN (1,2) AND points=100)",
+    ).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(result, (1, 0, 2));
+    let addr = "127.0.0.1:4234".parse().unwrap();
+    for uid in 0..=3 {
+        let mut headers = axum::http::HeaderMap::new();
+        if uid != 0 {
+            let token = format!("test_log_{uid}");
+            sqlx::query("INSERT INTO sessions(token,user_id,created_at,expires_at_unix) VALUES(?,?,?,unixepoch()+3600)")
+                .bind(crate::auth::hash_session_token(&token)).bind(uid).bind(crate::db::now_rfc3339()).execute(&state.pool).await.unwrap();
+            headers.insert("x-logout-id", crate::api::logout_id(&token).parse().unwrap());
+            headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        }
+        let response = if uid == 0 || uid == 3 {
+            crate::api::get_player_logs(ConnectInfo(addr), State(state.clone()), headers,
+                Query(serde_json::from_str("{}").unwrap())).await
+        } else {
+            crate::api::list_notifications(ConnectInfo(addr), State(state.clone()), headers,
+                Query(crate::api::ListNotificationsQuery { limit: None })).await
+        };
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if uid == 0 || uid == 3 {
+            let row = json["logs"].as_array().unwrap().iter()
+                .find(|v| v["summary"].as_str().unwrap().contains("停戦不成立")).unwrap();
+            assert_eq!(row["summary"], "「A」↔「B」停戦不成立・交戦継続");
+        } else {
+            let msg = json["items"].as_array().unwrap().iter()
+                .find(|v| v["title"] == "停戦条件不成立").unwrap()["message"].as_str().unwrap();
+            assert!(msg.contains("必要: 500") && msg.contains("残高: 100"), "{msg}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn conditional_ceasefire_executes_territory_swap_and_protectorate_terms_atomically() {
     use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
 
@@ -607,7 +659,7 @@ async fn conditional_ceasefire_revalidates_protectorate_connectivity_after_cessi
             b.cells[b.idx(34, 35)].faction_id
         };
         let fail_logged: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM player_logs WHERE season_id=1 AND summary LIKE ?)",
+            "SELECT EXISTS(SELECT 1 FROM user_notifications WHERE season_id=1 AND message LIKE ?)",
         )
         .bind(format!("%{PROTECTORATE_CONNECTIVITY_ERR}%"))
         .fetch_one(&state.pool)
@@ -745,6 +797,13 @@ async fn conditional_ceasefire_point_transfer_fails_when_insufficient_even_after
         .fetch_one(&state.pool)
         .await
         .unwrap();
+    let summary: String = sqlx::query_scalar("SELECT summary FROM player_logs WHERE summary LIKE '%停戦不成立%'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert!(summary.ends_with("」停戦不成立・交戦継続"));
+    assert!(!summary.contains("14") && !summary.contains("13"));
+    let message: String = sqlx::query_scalar("SELECT message FROM user_notifications WHERE title='停戦条件不成立'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert!(message.contains("14") && message.contains("13"), "{message}");
     assert_eq!(wars, 1, "残高不足の賠償条件では戦争が継続するべき");
     let a_pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
         .fetch_one(&state.pool)

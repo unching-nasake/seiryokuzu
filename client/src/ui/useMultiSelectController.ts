@@ -5,6 +5,7 @@ import { syncSeaSupplySupport } from './hooks/gameWorkers/encirclementSync';
 import { guardGlContextAction } from './hooks/glContextGuard';
 import {
   resolveSeaSupplySupport,
+  pendingSupportQuotas,
   resolveSupport,
 } from '../shared/diplomacy';
 import {
@@ -786,7 +787,8 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       const protectedFactions: Array<{ factionId: number; remainingTicks: number }> = [];
       for (const f of cur.factions) {
         if (support?.allies[0]?.includes(f.id) && f.initial_core_used >= 0) {
-          allyInitialCoreRemaining[f.id] = Math.max(0, quota - f.initial_core_used);
+          allyInitialCoreRemaining[f.id] = pendingSupportQuotas.get(stateRef)?.has(f.id)
+            ? 0 : Math.max(0, quota - f.initial_core_used);
         }
         if ((f.protection_remaining_ticks ?? 0) > 0 && f.id !== myFid) {
           protectedFactions.push({

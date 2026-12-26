@@ -1589,6 +1589,7 @@ where
         enemy_fids,
         encirclement_required,
         supply_cut_required,
+        false,
         get_port_seas,
         support,
     )
@@ -1609,6 +1610,7 @@ pub fn inspect_cell_supply_status_on_snapshot<F>(
     enemy_fids: &HashSet<u16>,
     encirclement_required: u8,
     supply_cut_required: u8,
+    discount_enabled: bool,
     get_port_seas: F,
     support: Option<&SeaSupplySupport>,
 ) -> CellSupplyStatus
@@ -1620,7 +1622,7 @@ where
         || x >= width
         || y >= height
         || expected_owner == 0
-        || (encirclement_required == 0 && supply_cut_required == 0)
+        || (encirclement_required == 0 && supply_cut_required == 0 && !discount_enabled)
     {
         return CellSupplyStatus::Normal;
     }
@@ -1733,7 +1735,7 @@ where
     if is_encircled {
         if let Some(capturing_faction_id) = pick_capturing_faction(cells, &enemy_border_cells) {
             return CellSupplyStatus::Encircled {
-                elapsed_ticks: max_ticks,
+                elapsed_ticks: if encirclement_required == 0 { 0 } else { max_ticks },
                 limit_ticks: encirclement_required,
                 capturing_faction_id,
             };
