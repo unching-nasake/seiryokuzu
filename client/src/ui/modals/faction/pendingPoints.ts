@@ -6,10 +6,11 @@ export class PendingStorageError extends Error {}
 
 // 操作ごとに別キーを使い、遅れた照会の完了で次の操作を削除しない。
 function read<T extends Pending>(kind: Kind, scope: string): T[] {
+  if (!scope) return [];
   const key = prefix(kind, scope);
   // 旧 s…-b…-m…-e… の e は DB から復元する永続世代。本人・勢力・シーズンも必ず照合する。
   const board = /^(\d+):(\d+):(\d+):board:(\d+)$/.exec(scope);
-  const legacyPrefix = board && kind !== 'request' ? prefix(kind, board.slice(1, 4).join(':')) : null;
+  const legacyPrefix = board ? prefix(kind, board.slice(1, 4).join(':')) : null;
   const result: T[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const name = localStorage.key(i);
@@ -38,6 +39,7 @@ export function pendingOperations<T extends Pending>(kind: Kind, scope: string):
 export async function reserveOperation<T extends Pending>(
   kind: Kind, op: T, allowed: (pending: T[]) => boolean
 ) {
+  if (!op.scopeKey) throw new PendingStorageError('盤面を確認中です');
   const key = prefix(kind, op.scopeKey);
   try {
     await navigator.locks.request(key, () => {

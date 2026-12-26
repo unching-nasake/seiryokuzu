@@ -93,7 +93,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       { id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: -2_500 },
       { id: 2, name: '青国', color_id: 2, leader_user_id: 20, leader_name: 'L2', initial_core_used: 1, territory_count: 8, core_count: 1, member_count: 1, points: 80 },
     ];
-    const diplomacy: DiplomacyState = {
+    const diplomacy: DiplomacyState = { points_generation: '7',
       wars: [],
       ceasefire_proposals: [],
       truces: [],
@@ -211,7 +211,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail,
       factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -470,7 +470,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail,
       factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -572,7 +572,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail: staleDetail,
       factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -680,7 +680,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           actor: { id: 10, faction_id: 1, logout_id: 'tok' },
           detail,
           factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-          diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+          diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
           myFactionId: 1,
           canManage: true,
           pointUnit: 'G',
@@ -797,7 +797,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     const baseProps = {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail,
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       isPhaseLocked: false,
@@ -882,7 +882,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, username: 'alice', logout_id: 's1', faction_id: 1, permissions: { is_leader: true, is_vice_leader: false } } as never,
       detail,
       factions: [],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [], cession_proposals: [], point_proposals: [] },
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [], cession_proposals: [], point_proposals: [] },
       isPhaseLocked: true,
       seasonId: 1,
       canManage: true,
@@ -897,7 +897,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     const pendingRef = {
       current: {
-        scopeKey: '10:1:1:0:',
+        scopeKey: '10:1:1:board:7',
         opId: 'frozen-op-1',
         expectedCost: 10_000,
         expectedRefillMin: 5,
@@ -948,7 +948,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 2) 未処理404の確認
     pendingRef.current = {
-      scopeKey: '10:1:1:0:',
+      scopeKey: '10:1:1:board:7',
       opId: 'frozen-op-2',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -976,7 +976,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 3) 開催中は「同じ条件で再試行」が同じ操作ID・確認条件のまま checkOnly なしで送れる（凍結時は無効）
     pendingRef.current = {
-      scopeKey: '10:1:1:0:',
+      scopeKey: '10:1:1:board:7',
       opId: 'retry-op-1',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -1094,6 +1094,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       detail: baseDetail,
       factions,
       diplomacy: {
+        points_generation: '7',
         wars: [],
         ceasefire_proposals: [],
         truces: [],
@@ -1203,6 +1204,20 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     }
     expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('l-10');
     clearStoredPendingSendOpsForTests();
+    act(() => render(null, root));
+    act(() => render(h(FactionPointsPanel, { ...baseProps,
+      diplomacy: { ...baseProps.diplomacy, points_generation: undefined } }), root));
+    const nodes = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag);
+    act(() => {
+      emit(nodes('SELECT')[0], 'change', '2');
+      emit(nodes('INPUT')[0], 'input', '100');
+    });
+    for (const button of nodes('BUTTON').filter(b => ['送金する', '要求する'].includes(b.textContent ?? ''))) {
+      expect(button.disabled).toBe(true);
+      act(() => emit(button, 'click'));
+    }
+    expect(transport).toHaveBeenCalledOnce();
+    expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, diplomacy: { ...baseProps.diplomacy, points_generation: "8" } }), root));
     expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, seasonId: 2 }), root));
@@ -1332,6 +1347,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       detail: baseDetail,
       factions,
       diplomacy: {
+        points_generation: '7',
         wars: [],
         ceasefire_proposals: [],
         truces: [],
@@ -1468,7 +1484,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           points: 500,
         },
       ],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -1562,7 +1578,7 @@ it.each(['lost', 'invalid'])('AP確定後の %s から親モーダルを再生�
   const toast = vi.fn();
   const open = () => act(async () => render(h(FactionModal, {
     user: { id: 10, logout_id: 'tok', faction_id: 1, permissions: { is_leader: true } },
-    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], map_generation: 2 },
+    diplomacy: { points_generation: '7', wars: [], truces: [], ceasefire_proposals: [], map_generation: 2 },
     factions: [], initialTab: 'points', seasonId: 1, phase: 'active', initialCoreQuota: 0,
     apRefillMin: 10, apRefillMax: 10, onToast: toast, onRefresh: async () => {},
   } as unknown as FactionModalProps), root));
@@ -1601,7 +1617,7 @@ it.each(['承認（支払）', '却下', '取り下げ'])('%sの不明応答と4
   act(() => render(h(FactionPointsPanel, {
     actor: { id: 10, logout_id: 'tok', faction_id: 1 },
     detail: { id: 1, points: 300, members: [] } as unknown as FactionDetail, factions: [],
-    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
+    diplomacy: { points_generation: '7', wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
       { id: 7, from_faction_id: outgoing ? 2 : 1, to_faction_id: outgoing ? 1 : 2,
         amount: 100, from_faction_name: '甲', to_faction_name: '乙', created_at: '2026' },
     ] }, myFactionId: 1, canManage: true, isPhaseLocked: false, busy: false,

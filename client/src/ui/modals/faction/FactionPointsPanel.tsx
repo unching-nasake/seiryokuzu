@@ -109,7 +109,7 @@ export function FactionPointsPanel({
   diplomacy,
   myFactionId,
   seasonId,
-  canManage,
+  canManage: authorized,
   pointUnit = DEFAULT_POINT_UNIT,
   pointApDistributionCost,
   pointApDistributionTicks,
@@ -133,9 +133,11 @@ export function FactionPointsPanel({
   const [transferAmountInput, setTransferAmountInput] = useState('');
   const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
   const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
-  const oldScope = `${actor.id}:${myFactionId}:${seasonId ?? 0}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
-  const distScopeKey = diplomacy.points_generation == null ? oldScope
-    : `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`;
+  const ready = /^\d+$/.test(diplomacy.points_generation ?? '');
+  const canManage = authorized && ready;
+  const distScopeKey = ready
+    ? `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`
+    : '';
   const sendScopeKey = distScopeKey;
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
@@ -748,7 +750,8 @@ export function FactionPointsPanel({
         </div>
       </details>
 
-      {!canManage && (
+      {authorized && !ready && <p class="muted-note">盤面を確認中です。確認後にポイント操作ができます。</p>}
+      {!authorized && (
         <p class="muted-note" style={{ marginBottom: '10px' }}>
           ※ APチャージ・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
         </p>
