@@ -320,7 +320,8 @@ async fn ws_rejects_enclave_enemy_capture_and_allows_after_enclave_claim() {
     assert_eq!(state.board.read().cells[idx_f2].faction_id, 2);
 
     // 2. 隣接する空き地 (19, 19) を飛び地で塗った後なら、同じ (20, 20) を奪取できる
-    let r_claim = process_cell_action_for_user(
+    let r_claim = crate::ws::action::PREWARM_READS.scope(std::cell::Cell::new(0), async {
+        let result = process_cell_action_for_user(
         &state,
         "127.0.0.1",
         1,
@@ -333,6 +334,9 @@ async fn ws_rejects_enclave_enemy_capture_and_allows_after_enclave_claim() {
         },
     )
     .await;
+        assert_eq!(crate::ws::action::PREWARM_READS.with(std::cell::Cell::get),1);
+        result
+    }).await;
     assert_eq!(r_claim[1], STATUS_OK);
 
     let r_cap = process_cell_action_for_user(

@@ -38,7 +38,7 @@ async fn inland_paint_skips_support_reads() {
         board.cells[idx].set_core(true);
         board.mark_chunk_dirty(x, 100);
     }
-    // 無関係な第三国の経過を保持したまま、実際の確定入口を200回通す。
+    // 無関係な第三国の経過を保持したまま、実際の確定入口を1000回通す。
     for i in 400_000..500_000 {
         board.cells[i].faction_id = 4;
         board.cells[i].layers = 1;
@@ -54,17 +54,18 @@ async fn inland_paint_skips_support_reads() {
         1,
     );
     *state.phase_override.write() = Some(SeasonPhase::Active);
+    crate::ws::action::PREWARM_READS.scope(std::cell::Cell::new(0), async {
     SUPPORT_READS
         .scope(std::cell::Cell::new(0), async {
             crate::board::PROGRESS_READS.set(0);
-            for i in 0..200u16 {
-                let n = i % 15;
+            for i in 0..1000u16 {
+                let n = i % 30;
                 let uid = if n == 0 { 1 } else { i64::from(n) + 9 };
                 let result = process_cell_action_for_user(
                     &state,
                     &format!("127.0.0.{}", n + 1),
                     uid,
-                    paint(100 + i, 101),
+                    paint(100 + i % 200, 101 + i / 200),
                 )
                 .await;
                 assert_eq!(
@@ -94,6 +95,8 @@ async fn inland_paint_skips_support_reads() {
             assert_eq!(SUPPORT_READS.with(std::cell::Cell::get), 0);
         })
         .await;
+        assert_eq!(crate::ws::action::PREWARM_READS.with(std::cell::Cell::get),0);
+    }).await;
 }
 
 #[tokio::test]

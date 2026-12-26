@@ -555,15 +555,16 @@ async fn process_cell_action_exec(
         None
     } else {
         // 敵領土攻撃の discount 先読みが即座に sem 枠を確保できるよう、無主地陸地以外では await を挟まない
-        let is_neutral_land = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored) && {
+        let is_neutral_coast = matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored) && {
             let board = state.board.read();
             let (x, y) = (msg.x as usize, msg.y as usize);
             x < board.width
                 && y < board.height
                 && board.cells[board.idx(x, y)].is_land()
                 && board.cells[board.idx(x, y)].faction_id == 0
+                && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y)
         };
-        if is_neutral_land {
+        if is_neutral_coast {
             paint::prewarm_neutral_port_seas_if_needed(state, uid, msg).await;
         }
         paint::discount::preview_encirclement(state, uid, msg).await
@@ -859,3 +860,6 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
 tokio::task_local! { pub(crate) static PREVIEW_GATE: std::sync::Arc<tokio::sync::Barrier>; }
 #[cfg(test)]
 tokio::task_local! { pub(crate) static PREVIEW_SCANS: std::cell::Cell<usize>; }
+
+#[cfg(test)]
+tokio::task_local! { pub(crate) static PREWARM_READS: std::cell::Cell<usize>; }

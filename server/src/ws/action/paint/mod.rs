@@ -515,6 +515,8 @@ pub(super) async fn prewarm_neutral_port_seas_if_needed(
     }
     let season_id = state.current_season_id();
     let map_gen = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+    #[cfg(test)]
+    let _ = super::PREWARM_READS.try_with(|n| n.set(n.get()+1));
     let Ok(actor) = super::load_actor_faction_context(state, uid, season_id).await else {
         return;
     };
