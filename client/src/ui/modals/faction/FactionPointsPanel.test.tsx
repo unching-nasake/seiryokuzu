@@ -1079,7 +1079,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       territory_count: 10,
       core_count: 2,
       allow_auto_paint: true,
-      points: 500,
+      points: 300,
       members: [
         { user_id: 10, username: 'leader', is_leader: true, is_vice_leader: false, joined_gen: 1 },
       ],
@@ -1151,15 +1151,19 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       sendSpy.mockClear();
     }
     // 初回送金の確定後に応答だけが失われる。照会は同一IDの記録だけを返す。
+    let balance = 300;
+    let received = 0;
     const ledger = new Map<string, number>();
     const transport = vi.fn(async (_url: string, opts: RequestInit) => {
       const headers = new Headers(opts.headers);
       const key = headers.get('x-idempotency-key')!;
       if (headers.has('x-point-op-check-only')) {
-        return Response.json({ ok: true, amount: ledger.get(key), remaining_points: 0 });
+        return Response.json({ ok: true, amount: ledger.get(key), remaining_points: balance });
       }
       if (status === 403) return Response.json({ error: '権限なし' }, { status });
-      ledger.set(key, 500);
+      balance -= 100;
+      received += 100;
+      ledger.set(key, 100);
       if (status === 'invalid') return Response.json({ ok: true });
       return new Response('{', { status, headers: { 'Content-Type': 'application/json' } });
     });
@@ -1169,7 +1173,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     const inp = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
     act(() => {
       emit(sel, 'change', '2');
-      emit(inp, 'input', '500');
+      emit(inp, 'input', '100');
     });
     const sendBtn = findAll(
       root as unknown as FakeEl,
@@ -1195,6 +1199,21 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(sendBtn.disabled).toBe(true);
     act(() => emit(sendBtn, 'click'));
     expect(sendSpy).toHaveBeenCalledTimes(1);
+    if (status === 200) {
+      // 送金確定後に本文だけ失われ、再読込時の外交一覧が503で未取得になる。
+      act(() => render(null, root));
+      const offline = { ...baseProps, diplomacy: { ...baseProps.diplomacy, points_generation: null } };
+      act(() => render(h(FactionPointsPanel, offline), root));
+      const button = (label: string) => findAll(root as unknown as FakeEl,
+        el => el.tagName === 'BUTTON' && el.textContent === label)[0];
+      const field = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag)[0];
+      act(() => { emit(field('SELECT'), 'change', '2'); emit(field('INPUT'), 'input', '100'); });
+      expect(button('送金する').disabled).toBe(true);
+      act(() => emit(button('送金する'), 'click'));
+      expect(transport).toHaveBeenCalledOnce();
+      act(() => render(h(FactionPointsPanel, baseProps), root));
+      expect(button('送金する').disabled).toBe(true);
+    }
     if (status !== 500) {
       await act(async () => {
         emit(checks()[0], 'click');
@@ -1202,6 +1221,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       });
       expect(sendSpy.mock.calls[1][3]).toMatchObject({ idempotencyKey: firstOpId, checkOnly: true });
       expect(transport).toHaveBeenCalledTimes(2);
+      expect([balance, received]).toEqual([200, 100]);
       expect([...ledger.keys()]).toEqual([firstOpId]);
       expect(checks()).toHaveLength(0);
       return;
@@ -1274,7 +1294,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     ).toHaveLength(0);
 
     // 4) 元本人で残高0かつ凍結状態でも「前回の送金結果を確認」は押せて checkOnly: true で元IDを照会できる
-    sendSpy.mockResolvedValueOnce({ ok: true, amount: 500, remaining_points: 0 });
+    sendSpy.mockResolvedValueOnce({ ok: true, amount: 100, remaining_points: 0 });
     act(() =>
       render(
         h(FactionPointsPanel, {
@@ -1300,7 +1320,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(sendSpy).toHaveBeenNthCalledWith(
       3,
       2,
-      500,
+      100,
       baseProps.actor,
       expect.objectContaining({ idempotencyKey: firstOpId, checkOnly: true })
     );
@@ -1528,7 +1548,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
   });
 });
 
-it.each(['send', 'ap'] as const)('旧%sは永続世代と本人・勢力が一致するときだけ照会する', async kind => {
+it.each(['send', 'ap', 'request'] as const)('旧%sは永続世代と本人・勢力が一致するときだけ照会する', async kind => {
   onTestFinished(() => { vi.unstubAllGlobals(); });
   const scopeKey = '10:1:2:4:s2-b0123456789abcdef-m4-e7';
   await reserveOperation(kind, { scopeKey, opId: 'original' }, () => true);

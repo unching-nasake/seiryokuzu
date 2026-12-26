@@ -148,6 +148,7 @@ function publicDiplomacy(data: DiplomacyState): DiplomacyState {
   return {
     ...publicData,
     viewer_user_id: null,
+    points_generation: null,
     viewer_faction_id: 0,
     alliance_invites: [],
     alliance_rejoin_remaining_ticks: 0,
