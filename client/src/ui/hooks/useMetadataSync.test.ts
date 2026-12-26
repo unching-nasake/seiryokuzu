@@ -1,3 +1,4 @@
+import { handleFactionMemberServerEvent } from './serverEvent/factionMemberEvents';
 import { api, ApiError } from '../../shared/api';
 import {
   reconcileCeasefireItems,
@@ -143,7 +144,7 @@ it('初期化後の /me 503 では本人情報を消さず再試行する', asyn
   }
 });
 
-it.each(['refresh', '初回503', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
+it.each(['refresh', '初回503', '建国', 'WS予約済', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
   const onlineCountFromWsRef = { current: false };
   const onlineCountWsGenRef = { current: 2 };
   vi.useFakeTimers();
@@ -161,7 +162,7 @@ it.each(['refresh', '初回503', 'ws', 'gap', '新シーズン', '盤面変更',
   vi.spyOn(api, 'listFactions').mockImplementation(
     () => new Promise((resolve) => { resolveFactions = resolve; })
   );
-  if (mode === '初回503') vi.mocked(api.listFactions).mockRejectedValueOnce(new ApiError(503, 'busy'));
+  if (mode === '初回503' || mode === 'WS予約済') vi.mocked(api.listFactions).mockRejectedValueOnce(new ApiError(503, 'busy'));
   vi.spyOn(api, 'getDiplomacy').mockImplementation(
     () => new Promise((resolve) => { resolveDiplomacy = resolve; })
   );
@@ -268,6 +269,31 @@ it.each(['refresh', '初回503', 'ws', 'gap', '新シーズン', '盤面変更',
 
     // 1. 公開情報取得を開始（応答はまだ返らない）
     const metaPromise = sync.refreshMetadata(true);
+
+    if (mode === '建国' || mode === 'WS予約済') {
+      const old = resolveFactions ?? (() => {});
+      sync.noteFactionBoard('9:4');
+      resolveSeason({ season_id: 9, map_generation: 4, phase: 'active', tick_number: 1 } as never);
+      resolveDiplomacy(stateRef.current.diplomacy as never);
+      const rows = [{ id: 1, season_id: 9, map_generation: 4, name: '新国', points: 42 }];
+      if (mode === '建国') {
+        handleFactionMemberServerEvent({ type: 'faction_created', faction_id: 1, name: '新国',
+          color_id: 2, leader_user_id: 4 }, { ...sync, stateRef, addToast: vi.fn(),
+          setFactionRefreshSeq: vi.fn() } as never);
+      } else {
+        sync.scheduleListFactions();
+      }
+      vi.mocked(api.listFactions).mockRejectedValueOnce(new ApiError(503, 'busy'))
+        .mockResolvedValueOnce(rows as never);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(setFactions).toHaveBeenCalledWith(rows);
+      old([] as never);
+      await metaPromise;
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(api.listFactions).toHaveBeenCalledTimes(3);
+      expect(setFactions).toHaveBeenCalledTimes(1);
+      return;
+    }
 
     if (mode === '初回503') {
       sync.noteFactionBoard('9:4');
