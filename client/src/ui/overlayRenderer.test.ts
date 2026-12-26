@@ -257,6 +257,32 @@ describe('renderOverlayFrame', () => {
     }
   }
 
+  it.each(['再取得中', '再確保失敗'])('開発度%sではRAFが停止し最新世代の転送で起床する', reason => {
+    const { renderer, bridge, frames, dispose } = setupOverlay(0);
+    try {
+      const draw = vi.spyOn((renderer as unknown as { gl: WebGL2RenderingContext }).gl, 'drawArrays');
+      const cells = new Uint8Array(10000).fill(2);
+      bridge.buffersRef.current = { boardWidth: 100, boardHeight: 100, devCells: cells,
+        rawCells: new Uint8Array(80000) } as NonNullable<typeof bridge.buffersRef.current>;
+      bridge.bufferGenRef = { current: 2 };
+      renderer.overlayMode = 7;
+      renderer.camera.zoom = 24;
+      if (reason === '再確保失敗') renderer.uploadDevFull(cells, 100, 100, 1);
+      const drain = () => {
+        for (let i = 0; frames.length && i < 10; i++) frames.shift()!(16 * (i + 1));
+        expect(frames).toHaveLength(0);
+      };
+      drain();
+      expect(draw).toHaveBeenCalledOnce();
+      renderer.uploadDevFull(cells, 100, 100, 2);
+      drain();
+      expect(draw).toHaveBeenCalledTimes(2);
+      renderer.panBy(10, 0);
+      drain();
+      expect(draw).toHaveBeenCalledTimes(3);
+    } finally { dispose(); }
+  });
+
   it.each(['名称先着', '座標先着', '通知欠落'])('静止画面で後着側が予約したRAFに初回名を描く（%s）', async order => {
     const namesFirst = order === '名称先着';
     vi.useFakeTimers();
@@ -1786,10 +1812,10 @@ describe('drawAutoPaintOverlay', () => {
     expect(res1.needsRetryRedraw).toBe(false);
     expect(drawnTexts).toEqual(['2']);
 
-    // 開発度テクスチャ未確定世代なら数字を保留し再描画を要求する
+    // 開発度テクスチャ未確定世代なら数字を保留し通知を待つ
     drawnTexts.length = 0;
     const res2 = renderOverlayFrame({ ...baseParams, devCommittedBufferGen: 0 });
-    expect(res2.needsRetryRedraw).toBe(true);
+    expect(res2.needsRetryRedraw).toBe(false);
     expect(drawnTexts).toEqual([]);
 
     // GPU 転送確定後に写しも Lv5 になれば 5 を描く

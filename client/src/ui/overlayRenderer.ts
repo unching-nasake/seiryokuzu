@@ -961,20 +961,17 @@ function drawDevHeatmapValues(
   hiddenKeys?: ReadonlySet<number>,
   cache?: OverlayRenderStateCache
 ): boolean {
-  if (buf.ctrl && hasPendingBoardUpload) {
-    return true;
-  }
-  if (devTextureReady === false) {
-    return true;
-  }
+  // 未到着・割当失敗は次の転送通知を待つ。SABの一時競合だけ再描画する。
+  if (devTextureReady === false) return false;
   if (
     currentBufferGen !== undefined &&
     currentBufferGen !== null &&
     devCommittedBufferGen !== undefined &&
     devCommittedBufferGen !== currentBufferGen
   ) {
-    return true;
+    return false;
   }
+  if (buf.ctrl && hasPendingBoardUpload) return true;
   const sourceDevCells = committedDevCells ?? buf.devCells;
   if (!sourceDevCells) return false;
   const boardWidth = buf.boardWidth;
