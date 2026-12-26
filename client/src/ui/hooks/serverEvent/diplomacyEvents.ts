@@ -436,12 +436,12 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
         }
         deps.pushNotification('ceasefire', propTitle, propMsg, 'info', {
           pushTarget: isIncomingToMyFaction,
+          ceasefireProposalId: Number(e.id) || undefined,
           ...(replayCtx ? { seqOverride: replayCtx.seqOverride } : {}),
           ...(canActOnCeasefire
             ? {
                 actionKind: 'ceasefire_offer' as const,
                 actionTargetId: fromFid,
-                ceasefireProposalId: Number(e.id) || undefined,
               }
             : isIncomingToMyFaction
               ? {}

@@ -46,6 +46,8 @@ pub struct UserNotificationRow {
     pub action_kind: Option<String>,
     pub action_target_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_cells: Option<Vec<[u16; 2]>>,
     pub read: bool,
     pub created_at: String,
@@ -67,6 +69,15 @@ pub async fn insert_user_notifications_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     items: &[NewUserNotification],
+) -> Result<usize, sqlx::Error> {
+    insert_proposal_notifications_in_tx(tx, season_id, items, None).await
+}
+
+pub async fn insert_proposal_notifications_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    items: &[NewUserNotification],
+    proposal_id: Option<i64>,
 ) -> Result<usize, sqlx::Error> {
     let mut seen = std::collections::HashSet::with_capacity(items.len());
     let mut deduped: Vec<&NewUserNotification> = Vec::with_capacity(items.len());
@@ -126,7 +137,7 @@ pub async fn insert_user_notifications_in_tx(
     let mut inserted = 0usize;
     for chunk in to_insert.chunks(50) {
         let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "INSERT INTO user_notifications (season_id, user_id, kind, title, message, action_kind, action_target_id, highlight_cells, is_read, created_at) ",
+            "INSERT INTO user_notifications (season_id, user_id, kind, title, message, action_kind, action_target_id, proposal_id, highlight_cells, is_read, created_at) ",
         );
         qb.push_values(chunk, |mut b, item| {
             b.push_bind(season_id)
@@ -136,6 +147,7 @@ pub async fn insert_user_notifications_in_tx(
                 .push_bind(&item.message)
                 .push_bind(item.action_kind.as_deref())
                 .push_bind(item.action_target_id)
+                .push_bind(proposal_id)
                 .push_bind(item.highlight_cells.as_deref())
                 .push_bind(i64::from(item.is_read))
                 .push_bind(&now);
@@ -335,8 +347,8 @@ pub async fn list_user_notifications_in_tx(
 ) -> Result<(Vec<UserNotificationRow>, i64), sqlx::Error> {
     let clamped_limit = limit.clamp(1, MAX_NOTIF_PER_CATEGORY);
     const LIST_USER_NOTIFICATIONS_SQL: &str = concat!(
-        "SELECT id, kind, title, message, action_kind, action_target_id, highlight_cells, is_read, created_at ",
-        "FROM (SELECT id, kind, title, message, action_kind, action_target_id, highlight_cells, is_read, created_at, ",
+        "SELECT id, kind, title, message, action_kind, action_target_id, proposal_id, highlight_cells, is_read, created_at ",
+        "FROM (SELECT id, kind, title, message, action_kind, action_target_id, proposal_id, highlight_cells, is_read, created_at, ",
         "ROW_NUMBER() OVER (PARTITION BY ",
         notif_category_case_sql!(),
         " ORDER BY id DESC) AS rn ",
@@ -359,6 +371,7 @@ pub async fn list_user_notifications_in_tx(
             message: r.get("message"),
             action_kind: r.get("action_kind"),
             action_target_id: r.get("action_target_id"),
+            proposal_id: r.get("proposal_id"),
             highlight_cells: parse_notification_highlight_cells(r.get("highlight_cells")),
             read: r.get::<i64, _>("is_read") != 0,
             created_at: r.get("created_at"),

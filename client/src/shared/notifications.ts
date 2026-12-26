@@ -435,6 +435,8 @@ export function loadStoredNotifications(logoutId?: string): StoredNotificationsP
         read: item.read,
         ...(actionKind ? { actionKind } : {}),
         ...(actionTargetId !== undefined ? { actionTargetId } : {}),
+        ...(typeof item.ceasefireProposalId === 'number' && Number.isSafeInteger(item.ceasefireProposalId) &&
+          item.ceasefireProposalId > 0 ? { ceasefireProposalId: item.ceasefireProposalId } : {}),
         ...(highlightCells ? { highlightCells } : {}),
       });
     }
@@ -542,6 +544,11 @@ function actionIdentityMatchesForMerge(
 
 /** WS と履歴のどちらが先着しても、同じ本文・操作対象・範囲と時刻で照合する。 */
 export function sameNotificationEvent(loc: NotificationItem, srv: NotificationItem): boolean {
+  if (loc.actionKind === 'ceasefire_offer' || srv.actionKind === 'ceasefire_offer' ||
+      loc.ceasefireProposalId !== undefined || srv.ceasefireProposalId !== undefined) {
+    return loc.kind === srv.kind && loc.ceasefireProposalId !== undefined &&
+      loc.ceasefireProposalId === srv.ceasefireProposalId && actionIdentityMatchesForMerge(loc, srv);
+  }
   if (srv.kind !== loc.kind || srv.title !== loc.title || srv.message !== loc.message ||
       !highlightCellsEqual(srv.highlightCells, loc.highlightCells) || !actionIdentityMatchesForMerge(loc, srv)) {
     return false;
@@ -584,6 +591,8 @@ export function mergeServerNotifications(
       createdAt: item.created_at,
       read: item.read,
       ...(actionKind ? { actionKind } : {}),
+      ...(kind === 'ceasefire' && item.proposal_id != null && item.proposal_id > 0
+        ? { ceasefireProposalId: item.proposal_id } : {}),
       ...(item.action_target_id !== null ? { actionTargetId: item.action_target_id } : {}),
       ...(highlightCells ? { highlightCells } : {}),
     };

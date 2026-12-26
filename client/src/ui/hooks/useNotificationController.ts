@@ -1012,7 +1012,7 @@ export function useNotificationController({
       const wantsSound =
         opts?.sound === false ? false : opts?.sound === true ? true : !opts?.read;
       const fingerprint = JSON.stringify([
-        session, season, kind, title, message, item.actionKind, item.actionTargetId, item.highlightCells,
+        session, season, kind, title, message, item.actionKind, item.actionTargetId, item.ceasefireProposalId, item.highlightCells,
       ]);
 
       // 同時に見えているゲーム画面が複数ある時だけ、前面の音もタブ間で調整する。

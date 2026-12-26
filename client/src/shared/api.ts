@@ -82,6 +82,7 @@ export interface ServerNotificationItem {
   message: string;
   action_kind: 'join_request' | 'ceasefire_offer' | 'cession_offer' | 'point_request' | null;
   action_target_id: number | null;
+  proposal_id?: number | null;
   highlight_cells?: Array<[number, number]>;
   read: boolean;
   created_at: string;

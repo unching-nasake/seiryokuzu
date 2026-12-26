@@ -613,7 +613,7 @@ pub async fn propose_ceasefire(
             })
             .collect();
         if let Err(e) =
-            crate::db::insert_user_notifications_in_tx(&mut tx, season_id, &prop_notifs).await
+            crate::db::insert_proposal_notifications_in_tx(&mut tx, season_id, &prop_notifs, Some(proposal_id)).await
         {
             return api_internal_err("停戦提案通知保存失敗", e);
         }
