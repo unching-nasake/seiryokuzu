@@ -552,10 +552,11 @@ function finalizeDirtyRectUpdate(
     const isCeasefireModalOpen = Boolean(params.ceasefireModalOpenRef?.current);
     if (
       shouldRefreshFactionsForCoreSync(myFid, remaining, coreSyncChangedIds, supportOff ? undefined : trackedAllyIds) ||
-      params.modalRef.current === 'ranking' ||
       isProtectorateTabOpen
     ) {
       params.scheduleListFactions();
+    } else if (params.modalRef.current === 'ranking' && params.rankingFactionsRef?.current) {
+      params.scheduleListFactions(false, params.rankingFactionsRef);
     }
     if (isProtectorateTabOpen || isCeasefireModalOpen) {
       params.scheduleAutoPaintSummaryRefreshRef.current();

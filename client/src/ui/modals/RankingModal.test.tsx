@@ -1,7 +1,7 @@
 import { options, render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
-import { Alliance, DiplomacyState, FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
+import { Alliance, FactionSummary, PlayerRankingEntry, SeasonPhase } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement, FakeNode } from '../testFakeDom';
 import { RankingModal } from './RankingModal';
 
@@ -30,14 +30,9 @@ function makePlayer(userId: number, username: string, paintedCount: number): Pla
   };
 }
 
-function makeDiplomacy(alliances: Alliance[], seasonId = 1): DiplomacyState {
-  return {
-    season_id: seasonId,
-    wars: [],
-    truces: [],
-    ceasefire_proposals: [],
-    alliances,
-  };
+type Rankings = Awaited<ReturnType<typeof api.getAllianceRankings>>;
+function rankings(factions: FactionSummary[], alliances: Alliance[], season_id = 1, map_generation = 0): Rankings {
+  return { factions, alliances, season_id, map_generation };
 }
 
 const SAMPLE_FACTIONS: FactionSummary[] = [
@@ -80,6 +75,7 @@ describe('RankingModal', () => {
 
   const renderModal = (
     props: {
+      onFactionSubscription?: (active: boolean) => void;
       factions?: FactionSummary[];
       phase?: SeasonPhase;
       seasonId?: number;
@@ -90,6 +86,7 @@ describe('RankingModal', () => {
   ) => {
     render(
       <RankingModal
+        onFactionSubscription={props.onFactionSubscription}
         factions={props.factions ?? SAMPLE_FACTIONS}
         phase={props.phase ?? 'active'}
         seasonId={props.seasonId ?? 1}
@@ -146,8 +143,7 @@ describe('RankingModal', () => {
     vi.spyOn(api, 'getPlayerRankings')
       .mockResolvedValueOnce(Object.assign([makePlayer(1, 'OldUser', 11)], { boardGeneration: '1:0' }))
       .mockResolvedValue(next);
-    vi.spyOn(api, 'listFactions').mockResolvedValue(Object.assign([], { boardGeneration: '1:0' }));
-    vi.spyOn(api, 'getDiplomacy').mockResolvedValue({ ...makeDiplomacy([]), map_generation: 1 });
+    vi.spyOn(api, 'getAllianceRankings').mockResolvedValue(rankings([], [], 1, 2));
     renderModal({ mapGeneration: 0 });
     await flushEffects();
     await clickPlayersTab();
@@ -376,7 +372,7 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('Faction_125');
   });
 
-  it('同盟タブは公開diplomacyと勢力一覧を並列取得して合算表示し、加盟勢力名でも検索でき全体順位を保持する', async () => {
+  it('同盟タブは同時点の公開情報を合算表示し、加盟勢力名でも検索でき全体順位を保持する', async () => {
     const playerSpy = vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
     const factions: FactionSummary[] = [
       {
@@ -417,21 +413,16 @@ describe('RankingModal', () => {
       { id: 10, name: '小規模同盟', color_id: 1, members: [1] },
       { id: 20, name: '大連合', color_id: 3, members: [2, 3] },
     ];
-    const listFactionsSpy = vi.spyOn(api, 'listFactions').mockResolvedValue(factions.map(f => ({ ...f, ranking_alliance_id: f.id === 1 ? 10 : 20 })));
-    const diplomacySpy = vi
-      .spyOn(api, 'getDiplomacy')
-      .mockResolvedValue(makeDiplomacy(alliances, 1));
+    const rankingSpy = vi.spyOn(api, 'getAllianceRankings').mockResolvedValue(
+      rankings(factions.map(f => ({ ...f, ranking_alliance_id: f.id === 1 ? 10 : 20 })), alliances)
+    );
 
     renderModal({ factions, phase: 'active', seasonId: 1 });
     await flushEffects();
-    expect(listFactionsSpy).not.toHaveBeenCalled();
-    expect(diplomacySpy).not.toHaveBeenCalled();
-
+    expect(rankingSpy).not.toHaveBeenCalled();
     await clickAlliancesTab();
-
     expect(playerSpy).not.toHaveBeenCalled();
-    expect(listFactionsSpy).toHaveBeenCalledTimes(1);
-    expect(diplomacySpy).toHaveBeenCalledWith({ omitCredentials: true });
+    expect(rankingSpy).toHaveBeenCalledTimes(1);
 
     const text = container.textContent;
     expect(text).toContain('大連合');
@@ -462,11 +453,28 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('#2');
   });
 
+  it('非表示中は勢力購読を止め、復帰時に再開する', async () => {
+    const subscription = vi.fn();
+    vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
+    const poll = vi.spyOn(api, 'getAllianceRankings').mockResolvedValue(rankings([], []));
+    const full = vi.spyOn(api, 'listFactions').mockResolvedValue([]);
+    renderModal({ onFactionSubscription: subscription });
+    await flushEffects();
+    await clickPlayersTab();
+    await clickAlliancesTab();
+    for (let i = 0; i < 12; i++) {
+      vi.advanceTimersByTime(5000);
+      await flushEffects();
+    }
+    expect(poll).toHaveBeenCalledTimes(13);
+    expect(full).not.toHaveBeenCalled();
+    await clickTab('勢力');
+    expect(subscription.mock.calls).toEqual([[true], [false], [true]]);
+  });
+
   it('同盟が存在しない場合は取得成功後に空状態メッセージを表示する', async () => {
     vi.spyOn(api, 'getPlayerRankings').mockResolvedValue([]);
-    vi.spyOn(api, 'listFactions').mockResolvedValue(SAMPLE_FACTIONS);
-    vi.spyOn(api, 'getDiplomacy').mockResolvedValue(makeDiplomacy([], 1));
-
+    vi.spyOn(api, 'getAllianceRankings').mockResolvedValue(rankings(SAMPLE_FACTIONS, []));
     renderModal({ factions: SAMPLE_FACTIONS, phase: 'active', seasonId: 1 });
     await flushEffects();
     await clickAlliancesTab();
@@ -475,16 +483,15 @@ describe('RankingModal', () => {
   });
 
   it('領土10の取得後に100へ増えて加盟しても旧領土で集計しない', async () => {
-    const gate = createDeferred<DiplomacyState>();
+    const gate = createDeferred<Rankings>();
     const member = { ...SAMPLE_FACTIONS[0], id: 2, ranking_alliance_id: null, territory_count: 10 };
-    const joined = makeDiplomacy([{ id: 10, name: '新同盟', color_id: 1, members: [2] }]);
-    vi.spyOn(api, 'listFactions').mockResolvedValueOnce([member])
-      .mockResolvedValue([{ ...member, ranking_alliance_id: 10, territory_count: 100 }]);
-    vi.spyOn(api, 'getDiplomacy').mockReturnValueOnce(gate.promise).mockResolvedValue(joined);
+    const joined = [{ id: 10, name: '新同盟', color_id: 1, members: [2] }];
+    vi.spyOn(api, 'getAllianceRankings').mockReturnValueOnce(gate.promise)
+      .mockResolvedValue(rankings([{ ...member, ranking_alliance_id: 10, territory_count: 100 }], joined));
     renderModal({ phase: 'active', seasonId: 1 });
     await flushEffects();
     await clickAlliancesTab();
-    gate.resolve(joined);
+    gate.resolve(rankings([member], joined));
     await flushEffects();
     expect(container.textContent).not.toContain('新同盟');
     expect(container.textContent).toContain('加盟勢力情報が揃っていない');
@@ -494,29 +501,22 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('100');
   });
 
-  it('同盟タブは初回片側失敗から再試行で復旧し、前回表示中の欠落・片側失敗では部分合計を出さず更新失敗を明示する', async () => {
+  it('同盟タブは初回取得失敗から再試行で復旧し、前回表示中の欠落・取得失敗では部分合計を出さず更新失敗を明示する', async () => {
     const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
     const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
-    const listFactionsSpy = vi
-      .spyOn(api, 'listFactions')
-      .mockResolvedValueOnce([f1])
-      .mockResolvedValueOnce([f1, f2])
-      .mockResolvedValueOnce([f1]) // 加盟先 id:2 が欠落
-      .mockRejectedValueOnce(new Error('勢力取得エラー'))
-      .mockResolvedValueOnce([f1, { ...f2, ranking_alliance_id: null }]);
-    const diplomacySpy = vi
-      .spyOn(api, 'getDiplomacy')
+    const alliance = { id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] };
+    const rankingSpy = vi.spyOn(api, 'getAllianceRankings')
       .mockRejectedValueOnce(new Error('外交取得エラー'))
-      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1))
-      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1))
-      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1))
-      .mockResolvedValueOnce(makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1] }], 1));
+      .mockResolvedValueOnce(rankings([f1, f2], [alliance]))
+      .mockResolvedValueOnce(rankings([f1], [alliance]))
+      .mockRejectedValueOnce(new Error('勢力取得エラー'))
+      .mockResolvedValueOnce(rankings([f1, { ...f2, ranking_alliance_id: null }], [{ ...alliance, members: [1] }]));
 
     renderModal({ factions: [f1], phase: 'active', seasonId: 1 });
     await flushEffects();
     await clickAlliancesTab();
 
-    // 初回片側失敗時はゼロ件メッセージではなく失敗状態と再試行ボタンを表示する
+    // 初回取得失敗時はゼロ件メッセージではなく失敗状態と再試行ボタンを表示する
     expect(container.textContent).toContain('外交取得エラー');
     expect(container.textContent).toContain('同盟ランキングを取得できませんでした。');
     expect(container.textContent).not.toContain('現在、結成されている同盟はありません。');
@@ -537,35 +537,28 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('加盟勢力情報が揃っていないため更新できませんでした');
     expect(container.textContent).toContain('80');
 
-    // 片側失敗でも前回表示 (80) を維持し、更新できなかったことを明示する
+    // 取得失敗でも前回表示 (80) を維持し、更新できなかったことを明示する
     vi.advanceTimersByTime(5_000);
     await flushEffects();
     expect(container.textContent).toContain('更新できませんでした: 勢力取得エラー');
     expect(container.textContent).toContain('80');
 
-    // 加盟変更が両側の正常応答で揃うと最新値 (30) へ更新される
+    // 加盟変更が正常応答で揃うと最新値 (30) へ更新される
     vi.advanceTimersByTime(5_000);
     await flushEffects();
-    expect(listFactionsSpy).toHaveBeenCalledTimes(5);
-    expect(diplomacySpy).toHaveBeenCalledTimes(5);
+    expect(rankingSpy).toHaveBeenCalledTimes(5);
     expect(container.textContent).not.toContain('更新できませんでした');
     expect(container.textContent).toContain('30');
     expect(container.textContent).not.toContain('80');
   });
 
   it('同盟タブはシーズン切替で旧結果を破棄し、旧シーズンの遅延応答と別season_idの応答を拒否する', async () => {
-    const oldFactions = createDeferred<FactionSummary[]>();
-    const oldDiplomacy = createDeferred<DiplomacyState>();
-    const newFactions = createDeferred<FactionSummary[]>();
-    const newDiplomacy = createDeferred<DiplomacyState>();
-    vi.spyOn(api, 'listFactions')
-      .mockReturnValueOnce(oldFactions.promise)
-      .mockReturnValueOnce(newFactions.promise)
-      .mockResolvedValueOnce(SAMPLE_FACTIONS);
-    vi.spyOn(api, 'getDiplomacy')
-      .mockReturnValueOnce(oldDiplomacy.promise)
-      .mockReturnValueOnce(newDiplomacy.promise)
-      .mockResolvedValueOnce(makeDiplomacy([{ id: 99, name: '別シーズン同盟', color_id: 2, members: [1] }], 999));
+    const oldResult = createDeferred<Rankings>();
+    const newResult = createDeferred<Rankings>();
+    vi.spyOn(api, 'getAllianceRankings')
+      .mockReturnValueOnce(oldResult.promise)
+      .mockReturnValueOnce(newResult.promise)
+      .mockResolvedValueOnce(rankings(SAMPLE_FACTIONS, [], 999));
 
     renderModal({ factions: SAMPLE_FACTIONS, phase: 'active', seasonId: 1, apiSeasonId: 10 });
     await flushEffects();
@@ -576,13 +569,13 @@ describe('RankingModal', () => {
     renderModal({ factions: SAMPLE_FACTIONS, phase: 'active', seasonId: 2, apiSeasonId: 20 });
     await flushEffects();
 
-    oldFactions.resolve(SAMPLE_FACTIONS);
-    oldDiplomacy.resolve(makeDiplomacy([{ id: 1, name: '旧シーズン同盟', color_id: 1, members: [1] }], 10));
+    oldResult.resolve(rankings([{ ...SAMPLE_FACTIONS[0], ranking_alliance_id: 1 }],
+      [{ id: 1, name: '旧シーズン同盟', color_id: 1, members: [1] }], 10));
     await flushEffects();
     expect(container.textContent).not.toContain('旧シーズン同盟');
 
-    newFactions.resolve(SAMPLE_FACTIONS.map(f => ({ ...f, ranking_alliance_id: f.id === 1 ? 2 : null })));
-    newDiplomacy.resolve(makeDiplomacy([{ id: 2, name: '新シーズン同盟', color_id: 3, members: [1] }], 20));
+    newResult.resolve(rankings([{ ...SAMPLE_FACTIONS[0], ranking_alliance_id: 2 }],
+      [{ id: 2, name: '新シーズン同盟', color_id: 3, members: [1] }], 20));
     await flushEffects();
     expect(container.textContent).toContain('新シーズン同盟');
 
@@ -597,9 +590,8 @@ describe('RankingModal', () => {
   it('同盟タブの加盟勢力名は展開ボタンのタップ相当・Enter・Spaceで開閉できる', async () => {
     const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
     const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
-    vi.spyOn(api, 'listFactions').mockResolvedValue([f1, f2]);
-    vi.spyOn(api, 'getDiplomacy').mockResolvedValue(
-      makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1)
+    vi.spyOn(api, 'getAllianceRankings').mockResolvedValue(
+      rankings([f1, f2], [{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }])
     );
 
     renderModal({ factions: [f1, f2], phase: 'active', seasonId: 1 });

@@ -114,11 +114,27 @@ describe('netWorkerHandler (metadata & events)', () => {
     expect(scheduleJitteredMetadataRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it('個人・同盟タブでは領有変更で勢力一覧を予約しない', () => {
+    const scheduleListFactions = vi.fn();
+    const rankingFactionsRef = { current: false };
+    const { deps } = makeDeps({ modalRef: { current: 'ranking' }, rankingFactionsRef, scheduleListFactions });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    for (const subscribed of [false, true]) {
+      rankingFactionsRef.current = subscribed;
+      for (let i = 0; i < 12; i++) {
+        handler({ data: { type: 'dirtyRect', wsGen: 3, minX: 0, minY: 0, maxX: 0, maxY: 0,
+          hasFactionChange: true, changedFactionIds: [1], coreQuotaFactionIds: [] } } as MessageEvent);
+      }
+      expect(scheduleListFactions).toHaveBeenCalledTimes(subscribed ? 12 : 0);
+    }
+  });
+
   it('ゲスト閲覧では順位モーダル非表示中の他者塗りで勢力一覧を取得せず、順位表示中の領土所有者変更でのみ間引き再取得する', () => {
     const scheduleListFactions = vi.fn();
     const modalRef = { current: null as string | null };
     const { deps } = makeDeps({
       modalRef,
+      rankingFactionsRef: { current: true },
       scheduleListFactions,
       stateRef: {
         current: {
@@ -435,6 +451,7 @@ describe('netWorkerHandler (metadata & events)', () => {
     };
     const { deps } = makeDeps({
       modalRef: modalRef as never,
+      rankingFactionsRef: { current: true },
       scheduleListFactions,
       stateRef: { current: state } as never,
     });

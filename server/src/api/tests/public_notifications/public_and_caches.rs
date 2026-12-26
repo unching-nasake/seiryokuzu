@@ -1,6 +1,47 @@
 use super::*;
 
 #[tokio::test]
+async fn alliance_rankings_read_one_snapshot_without_economy_scans() {
+    let state = Arc::new(AppState::new(
+        test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(1000, 500, &vec![1; 500_000]), MapGenParams::default_with_seed(1), 1,
+    ));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    sqlx::query("INSERT INTO factions(id, season_id, name, color_id, leader_user_id, created_at, territory_count)
+        VALUES (1,1,'青',1,1,'now',123), (2,1,'赤',2,2,'now',45)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(7,1,'同盟',7)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,7,1)")
+        .execute(&state.pool).await.unwrap();
+    for id in 1..=30 {
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(?,?,'h',50,1,'now')")
+            .bind(id).bind(format!("p{id}")).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,?,'now')")
+            .bind(id).execute(&state.pool).await.unwrap();
+    }
+    for _ in 0..12 {
+        if let Some((_, _, at, _)) = state.factions_cache.write().as_mut() {
+            *at -= std::time::Duration::from_secs(5);
+        }
+        assert_eq!(list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await.status(), StatusCode::OK);
+    }
+    assert_eq!(state.economy_reads.swap(0, Ordering::Relaxed), 12);
+    for _ in 0..12 {
+        let res = get_alliance_rankings(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["alliances"][0]["members"], serde_json::json!([1]));
+        assert_eq!(json["factions"][1]["territory_count"], 123);
+        assert_eq!(json["factions"][1]["member_count"], 30);
+        assert_eq!(json["factions"][1]["ranking_alliance_id"], 7);
+    }
+    assert_eq!(state.economy_reads.load(Ordering::Relaxed), 0);
+}
+
+
+#[tokio::test]
 async fn public_refresh_waiters_rebuild_caches_for_the_new_season() {
     let state = Arc::new(AppState::new(
         test_config(), init_memory_db().await.unwrap(),

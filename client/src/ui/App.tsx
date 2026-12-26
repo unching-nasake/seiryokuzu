@@ -175,6 +175,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const boardSummaryTimerRef = useRef<number | null>(null);
   const scheduleAutoPaintSummaryRefreshRef = useRef<() => void>(() => {});
   const autoPaintModalTargetsRef = useRef<AutoPaintTargets | null>(null);
+  const rankingFactionsRef = useRef(false);
   const protectorateTabOpenRef = useRef(false);
   const ceasefireModalOpenRef = useRef(false);
   const [subscribeLogsLive, setLogsLiveSignal] = useLiveSignal();
@@ -1143,11 +1144,10 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   refreshFactionsNowRef.current = refreshFactionsNow;
   scheduleUserRefreshRef.current = scheduleUserRefresh;
   refreshUserOnlyRef.current = refreshUserOnly;
-  useEffect(() => {
-    if (modal === 'ranking' && !timelapseMode) {
-      scheduleListFactions(true);
-    }
-  }, [modal, timelapseMode, scheduleListFactions]);
+  const onFactionSubscription = useCallback((active: boolean) => {
+    rankingFactionsRef.current = active && !timelapseMode;
+    if (rankingFactionsRef.current) scheduleListFactions(true, rankingFactionsRef);
+  }, [timelapseMode, scheduleListFactions]);
   const handleProtectorateTabOpen = useCallback(() => {
     if (!timelapseModeRef.current) {
       scheduleListFactions(true);
@@ -1260,6 +1260,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     pinnedFactionId,
     modal,
     modalRef,
+    rankingFactionsRef,
     protectorateTabOpenRef,
     ceasefireModalOpenRef,
     unmountedRef,
@@ -2606,6 +2607,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       />
 
       <GameModalsHost
+        onFactionSubscription={onFactionSubscription}
         helpTopic={helpTopic}
         key={user?.id ?? 0}
         modal={modal}

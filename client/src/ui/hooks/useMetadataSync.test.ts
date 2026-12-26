@@ -183,7 +183,7 @@ it('初期化後の /me 503 では本人情報を消さず再試行する', asyn
   }
 });
 
-it.each(['公開先行', '本人先行', '旧本人', 'refresh', '初回503', '建国', 'WS予約済', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
+it.each(['順位購読', '公開先行', '本人先行', '旧本人', 'refresh', '初回503', '建国', 'WS予約済', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
   const onlineCountFromWsRef = { current: false };
   const onlineCountWsGenRef = { current: 2 };
   vi.useFakeTimers();
@@ -292,6 +292,32 @@ it.each(['公開先行', '本人先行', '旧本人', 'refresh', '初回503', '�
       setOnlineUserCount,
     } as unknown as Parameters<typeof useMetadataSync>[0]);
 
+    if (mode === '順位購読') {
+      const tab = { current: true };
+      for (let i = 0; i < 12; i++) {
+        sync.scheduleListFactions(false, tab);
+        tab.current = false;
+        await vi.advanceTimersByTimeAsync(5000);
+        tab.current = true;
+      }
+      expect(api.listFactions).not.toHaveBeenCalled();
+      sync.scheduleListFactions(true, tab);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(api.listFactions).toHaveBeenCalledTimes(1);
+      sync.scheduleListFactions(false, tab);
+      sync.scheduleListFactions();
+      tab.current = false;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(api.listFactions).toHaveBeenCalledTimes(2);
+      // 従来の無条件予約と同じ5秒間隔の12回で比較する。
+      vi.mocked(api.listFactions).mockClear();
+      for (let i = 0; i < 12; i++) {
+        sync.scheduleListFactions();
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      expect(api.listFactions).toHaveBeenCalledTimes(12);
+      return;
+    }
     const reconnect = ['新シーズン', '盤面変更', '空一覧', '旧応答'].includes(mode);
     const oldId = mode === '盤面変更' ? 9 : 8;
     const oldRows = [{ id: 1, name: '旧勢力', territory_count: 10 }];

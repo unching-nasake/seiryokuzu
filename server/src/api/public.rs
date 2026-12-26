@@ -800,6 +800,73 @@ pub async fn list_faction_display(
     }
 }
 
+/// 全勢力の領土（占有率の分母）と現役加盟勢力を単一の SQLite スナップショットで読む。
+pub async fn get_alliance_rankings(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) {
+        return r;
+    }
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let season_id = state.current_season_id();
+    let map_generation = state.map_generation.load(Ordering::Acquire);
+    let rows = sqlx::query(
+        "SELECT f.id, f.name, f.territory_count, m.alliance_id,
+                a.name AS alliance_name, a.color_id,
+                (SELECT COUNT(*) FROM faction_members WHERE faction_id=f.id) AS member_count
+         FROM factions f
+         LEFT JOIN live_alliance_members m ON m.season_id=f.season_id AND m.faction_id=f.id
+         LEFT JOIN alliances a ON a.id=m.alliance_id AND a.season_id=f.season_id
+         WHERE f.season_id=? ORDER BY m.alliance_id, m.designated DESC, m.id, f.id",
+    )
+    .bind(season_id)
+    .fetch_all(&state.pool)
+    .await;
+    drop(_lifecycle);
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => return api_internal_err("同盟順位取得失敗", e),
+    };
+    #[derive(Serialize)]
+    struct AllianceRow {
+        id: i64,
+        name: String,
+        color_id: i64,
+        members: Vec<i64>,
+    }
+    let mut alliances = std::collections::BTreeMap::new();
+    let mut factions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: i64 = row.get("id");
+        let alliance_id: Option<i64> = row.get("alliance_id");
+        if let Some(aid) = alliance_id {
+            let Some(name) = row.get::<Option<String>, _>("alliance_name") else {
+                return api_err(StatusCode::SERVICE_UNAVAILABLE, "同盟情報を再取得してください");
+            };
+            alliances.entry(aid).or_insert_with(|| AllianceRow {
+                id: aid,
+                name,
+                color_id: row.get("color_id"),
+                members: Vec::new(),
+            }).members.push(id);
+        }
+        factions.push(serde_json::json!({
+            "id": id, "name": row.get::<String, _>("name"),
+            "territory_count": row.get::<i64, _>("territory_count"),
+            "member_count": row.get::<i64, _>("member_count"),
+            "ranking_alliance_id": alliance_id,
+        }));
+    }
+    let result = serde_json::json!({
+        "season_id": season_id, "map_generation": map_generation,
+        "factions": factions, "alliances": alliances.into_values().collect::<Vec<_>>(),
+    });
+    with_board_generation(Json(result).into_response(), season_id, map_generation)
+}
+
 pub async fn list_factions(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
