@@ -1570,6 +1570,26 @@ describe('batchRunner helpers', () => {
     if (delay !== null) expect(actions[1]).toMatchObject({ x: 3, warMaxCostAp: 3 });
   });
 
+  it('同じ宗主国への先行宣戦が成功した後だけ確認相手から除く', async () => {
+    const { computeWarScopeVersion } = await import('../../shared/diplomacy');
+    const { ctx, plan, posted, buf } = createBatchFixture(() => ({
+      kind: 'ok', ap: 99, costAp: 1, appliedOwner: 1, appliedLayers: 1,
+    }));
+    for (const [i, item] of plan.executable.entries()) {
+      buf.rawCells[item.key * CELL_BYTES + 2] = 1;
+      buf.rawCells[item.key * CELL_BYTES + 4] = i + 2;
+      Object.assign(item, { kind: 'capture', targetFactionId: i + 2, needsWarConfirm: true });
+    }
+    const run = executeMultiSelectBatch(ctx, plan, {
+      mode: 0, colorId: 0, approvedWarFactionIds: new Set([2, 3]),
+      approvedWarScopes: new Map([2, 3].map(id => [id, { immediate: [id, 4], waiting: [] }])),
+    });
+    await vi.runAllTimersAsync();
+    await run;
+    expect(posted.filter(m => m.type === 'sendAction').map(m => m.warScopeVersion))
+      .toEqual([computeWarScopeVersion([2, 4], []), computeWarScopeVersion([3], [])]);
+  });
+
   it.each([true, false])('保護中の同盟員は先行開戦の参戦反映後だけ送信する（反映 %s）', async (joined) => {
     const { ctx, plan, posted, buf } = createBatchFixture(() => ({
       kind: 'ok', ap: 99, costAp: 1,

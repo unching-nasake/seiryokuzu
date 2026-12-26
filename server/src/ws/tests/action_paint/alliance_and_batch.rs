@@ -1,6 +1,49 @@
 use super::*;
 
 #[tokio::test]
+async fn successive_declarations_share_only_the_first_suzerain_front() {
+    let state = setup_alliance_paint().await;
+    for sql in [
+        "DELETE FROM alliance_members",
+        "UPDATE factions SET territory_count=2, core_count=2 WHERE id IN (2,4)",
+        "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+            VALUES(1,5,2,'2026'),(1,5,4,'2026')",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    {
+        let mut b = state.board.write();
+        for x in [11, 20] {
+            let i = b.idx(x, 10);
+            b.cells[i + 1] = b.cells[i];
+            b.mark_chunk_dirty(x + 1, 10);
+        }
+    }
+    let strike = |x, target, opponents: &[i64]| process_cell_action_for_user(
+        &state, "127.0.0.1", 1, ClientActionMsg {
+            x, y: 10, mode: ActionMode::Paint, color_id: 1, expected_faction_id: Some(1),
+            confirm_war: Some(WarConfirm::new(target, 1, 100).with_scope(
+                crate::db::wars::compute_war_scope_version(opponents, &[]))),
+            condition: None,
+        },
+    );
+    let first = strike(11, 2, &[2, 5]).await;
+    assert_eq!(first[1], STATUS_OK);
+    assert_eq!(strike(20, 4, &[4, 5]).await[1], STATUS_WAR_CONFIRM);
+    let second = strike(20, 4, &[4]).await;
+    assert_eq!(second[1], STATUS_OK);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+    let cost = |r: &[u8]| i64::from(u16::from_le_bytes([r[8], r[9]]));
+    assert_eq!(ap, 100 - cost(&first) - cost(&second));
+    let rows: Vec<(i64,i64)> = sqlx::query_as("SELECT faction_b,war_id FROM diplomacy_wars WHERE faction_a=1 ORDER BY faction_b")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(rows, [(2,1), (4,2), (5,1)]);
+    let b = state.board.read();
+    for x in [11, 20] { assert_eq!(b.cells[b.idx(x,10)].faction_id, 1); }
+}
+
+
+#[tokio::test]
 async fn alliance_paint_assigns_the_cell_to_the_route_owner_and_charges_the_player() {
     let state = setup_alliance_paint().await;
     let now = crate::db::now_rfc3339();

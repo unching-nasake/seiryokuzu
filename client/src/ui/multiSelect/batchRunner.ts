@@ -1,3 +1,4 @@
+import { computeWarScopeVersion } from '../../shared/diplomacy';
 import {
   resolveSeaSupplySupport,
   resolveSupport,
@@ -266,10 +267,18 @@ export async function executeMultiSelectBatch(
     colorId: number;
     approvedWarFactionIds: ReadonlySet<number>;
     expectedActor?: BatchWarActor;
-    approvedWarScopeVersions?: ReadonlyMap<number, bigint>;
+    approvedWarScopes?: ReadonlyMap<number, import('../../shared/diplomacy').WarScope>;
   }
 ): Promise<void> {
   if (ctx.multiSelectRunningRef.current) return;
+  // 同じ一括操作で成功応答を受けた宣戦だけを後続の確認範囲から引く。
+  const committed = new Set<number>();
+  const scopeVersion = (fid: number) => {
+    const approved = opts.approvedWarScopes?.get(fid);
+    return approved && computeWarScopeVersion(
+      approved.immediate.filter(id => !committed.has(id)), approved.waiting
+    );
+  };
   const curInit = ctx.stateRef.current;
   if (!curInit.user || curInit.user.faction_id <= 0 || curInit.season.phase !== 'active') {
     ctx.addToast('現在の状態では一括実行できません', 'error');
@@ -958,11 +967,15 @@ export async function executeMultiSelectBatch(
               ? { targetLayers: conditionTargetLayers, reinforceOnly: false }
               : undefined,
           decision.confirmWar && decision.warTargetFactionId !== undefined
-            ? opts.approvedWarScopeVersions?.get(decision.warTargetFactionId)
+            ? scopeVersion(decision.warTargetFactionId)
             : undefined
         );
 
         if (outcome.kind === 'ok') {
+          if (decision.confirmWar && decision.warTargetFactionId !== undefined) {
+            const scope = opts.approvedWarScopes?.get(decision.warTargetFactionId);
+            for (const id of scope?.immediate ?? []) committed.add(id);
+          }
           succeeded += 1;
           if (opts.mode === 0) {
             const okKey = cellKey(step.x, step.y, curBoardW);
