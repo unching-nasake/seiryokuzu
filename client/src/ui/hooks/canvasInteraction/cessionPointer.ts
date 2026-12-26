@@ -1,5 +1,5 @@
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
-import { rasterizeLine } from '../../../shared/autoPaint';
+import { strokeSegment } from './strokeSegment';
 import {
   CessionEditTool,
   collectConnectedFactionCluster, collectConnectedFactionClusterTargets,
@@ -205,8 +205,8 @@ export function handleCessionPointerDown(
   }
 
   const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-  const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
-  const by = Math.max(0, Math.min(bh - 1, rawPos.y));
+  const bx = rawPos.x;
+  const by = rawPos.y;
   const inBoard = rawPos.x >= 0 && rawPos.x < bw && rawPos.y >= 0 && rawPos.y < bh;
 
   if (tool === 'rect' && (ownerFid > 0 || isRequest)) {
@@ -315,11 +315,9 @@ export function handleCessionPointerMove(
       deps.requestOverlayRedraw();
       return true;
     }
-    const bw = deps.stateRef.current.boardWidth;
-    const bh = deps.stateRef.current.boardHeight;
     const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-    const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
-    const by = Math.max(0, Math.min(bh - 1, rawPos.y));
+    const bx = rawPos.x;
+    const by = rawPos.y;
     if (cessionRectDrag.curX !== bx || cessionRectDrag.curY !== by) {
       cessionRectDrag.curX = bx;
       cessionRectDrag.curY = by;
@@ -344,12 +342,12 @@ export function handleCessionPointerMove(
     const buf = deps.buffersRef.current;
     if (buf && bw > 0 && bh > 0 && myFid > 0 && ownerFid > 0) {
       const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-      const tx = Math.max(0, Math.min(bw - 1, rawPos.x));
-      const ty = Math.max(0, Math.min(bh - 1, rawPos.y));
+      const tx = rawPos.x;
+      const ty = rawPos.y;
       if (tx !== cessionStroke.lastX || ty !== cessionStroke.lastY) {
         cessionStroke.movedCell = true;
       }
-      const pts = rasterizeLine(cessionStroke.lastX, cessionStroke.lastY, tx, ty);
+      const pts = strokeSegment(cessionStroke.lastX, cessionStroke.lastY, tx, ty, bw, bh);
       cessionStroke.lastX = tx;
       cessionStroke.lastY = ty;
       const candidateKeys: number[] = [];
@@ -414,8 +412,8 @@ export function handleCessionPointerUp(deps: CessionPointerDeps, e: PointerEvent
     const renderer = deps.rendererRef.current;
     if (buf && renderer && bw > 0 && bh > 0 && myFid > 0 && (ownerFid > 0 || isRequest)) {
       const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-      const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
-      const by = Math.max(0, Math.min(bh - 1, rawPos.y));
+      const bx = rawPos.x;
+      const by = rawPos.y;
       const canAutoSelect =
         !deps.cessionTargetLockedRef?.current &&
         isRequest &&
