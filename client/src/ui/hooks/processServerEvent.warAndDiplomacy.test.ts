@@ -644,6 +644,27 @@ describe('processServerEvent (war & diplomacy)', () => {
     expect(typeof update === 'function' && update(pending)).toBe(pending);
   });
 
+  it('独立戦争の同盟防衛通知を両順で照合し既読IDを維持する', () => {
+    const deps = createMockDeps();
+    deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id: 3 };
+    const now = new Date().toISOString();
+    const local: NotificationItem[] = [];
+    deps.pushNotification = vi.fn((kind, title, message) => {
+      local.push({ id: 'ws', kind, title, message, read: true, createdAt: now });
+      return 'ws';
+    });
+    processServerEvent({ type: 'war_declared', attacker_faction_id: 2, defender_faction_id: 1,
+      attacker_name: '保護B', defender_name: '宗主A', from_independence: true,
+      attacker_allies: [], defender_allies: [3] }, deps);
+    const row = { id: 55, kind: 'war' as const, title: '同盟国の防衛',
+      message: '同盟国「宗主A」に対して保護国「保護B」が独立戦争を宣言しました。停戦中の相手を除き自動参戦します。',
+      action_kind: null, action_target_id: null, read: false, created_at: now };
+    const result = mergeServerNotifications(local, [row]);
+    expect(result.merged).toHaveLength(1);
+    expect(result.syncReadIds).toEqual([55]);
+    expect(sameNotificationEvent(local[0], mergeServerNotifications([], [row]).merged[0])).toBe(true);
+  });
+
   it('負債付き併合通知は独自ポイント単位を含めて履歴先着→WS・WS先着→既読→履歴の両順で1件に同期され既読が維持される', () => {
     const nowIso = new Date().toISOString();
     const debtMsg = '「青国」が「赤字国」の領土（120 マス）を割譲により併合し、メンバー 3 人が移籍しました（負債 -450💎 を継承）';

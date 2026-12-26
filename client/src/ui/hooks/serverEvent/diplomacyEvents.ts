@@ -152,7 +152,10 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
           { pushTarget: true }
         );
       } else if (defenseAlly) {
-        deps.pushNotification('war', '同盟国の防衛', `${e.defender_name} が侵略されました。停戦中の相手を除き自動参戦します。`, 'war', { pushTarget: true });
+        const message = e.from_independence
+          ? `同盟国「${e.defender_name}」に対して保護国「${e.attacker_name}」が独立戦争を宣言しました。停戦中の相手を除き自動参戦します。`
+          : `${e.defender_name} が侵略されました。停戦中の相手を除き自動参戦します。`;
+        deps.pushNotification('war', '同盟国の防衛', message, 'war', { pushTarget: true });
       }
     }
     if (attackerFid > 0 && defenderFid > 0 && attackerFid !== defenderFid) {

@@ -184,6 +184,9 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
     assert_eq!(dip_json["protectorate_max_subjects"], 1);
     assert_eq!(dip_json["protectorate_point_tribute_pct"], 50);
 
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id,designated)
+                 SELECT 1,alliance_id,3,0 FROM alliance_members WHERE faction_id=1")
+        .execute(&state.pool).await.unwrap();
     // 6. 保護国(B)側からの解除 → 宗主国(A)への独立戦争が自動開戦
     let indep_resp = change_protectorate(
         ConnectInfo(addr),
@@ -215,6 +218,14 @@ async fn protectorate_propose_respond_alliance_exclusion_limit_and_independence_
         "SELECT user_id,is_read FROM user_notifications WHERE title='独立戦争・開戦！' ORDER BY user_id",
     ).fetch_all(&state.pool).await.unwrap();
     assert_eq!(history, vec![(u1, false), (u2, true)]);
+    let mut conn = state.pool.acquire().await.unwrap();
+    let (id, body): (i64, String) = sqlx::query_as(
+        "SELECT id,message FROM user_notifications WHERE user_id=? AND title='同盟国の防衛' AND NOT is_read",
+    ).bind(u3).fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(body, "同盟国「宗主A」に対して保護国「保護B」が独立戦争を宣言しました。停戦中の相手を除き自動参戦します。");
+    assert_eq!(crate::db::mark_user_notifications_read(&mut conn, 1, u3, false, &[id]).await.unwrap(), 1);
+    assert!(sqlx::query_scalar::<_, bool>("SELECT is_read FROM user_notifications WHERE id=?")
+        .bind(id).fetch_one(&mut *conn).await.unwrap());
 }
 
 #[tokio::test]
