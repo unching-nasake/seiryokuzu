@@ -58,6 +58,7 @@ export class BoardGLRenderer {
   private devTex!: WebGLTexture;
   private devTexWidth = 1;
   private devTexHeight = 1;
+  private devRetryRequested = false;
   private pendingDevFull = false;
   private pendingDevRects: UploadRect[] = [];
   private lastDevCells: Uint8Array | null = null;
@@ -2017,13 +2018,12 @@ export class BoardGLRenderer {
       this.pendingDevFull = true;
       return true;
     }
-    const checkRestoreDev = this.restorePhase !== 'idle';
+    // texImage2D は同寸でもストレージを再定義する。差分転送の通常経路では検査しない。
+    const restoring = this.restorePhase !== 'idle';
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this.devTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    if (checkRestoreDev) {
-      this.drainGlErrors();
-    }
+    this.drainGlErrors();
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
@@ -2035,17 +2035,27 @@ export class BoardGLRenderer {
       gl.UNSIGNED_BYTE,
       snapshot
     );
-    if (checkRestoreDev) {
-      try {
-        this.assertNoGlError('開発度テクスチャの復旧転送に失敗しました');
-      } catch (err) {
-        this.devTexWidth = 0;
-        this.devTexHeight = 0;
-        this.committedDevBufferGen = null;
+    try {
+      this.assertNoGlError('開発度テクスチャの転送に失敗しました');
+    } catch (err) {
+      this.devTexWidth = 0;
+      this.devTexHeight = 0;
+      this.committedDevBufferGen = null;
+      this.committedDevCells = null;
+      this.pendingDevFull = true;
+      if (restoring) {
         this.failContextRecovery('[BoardGLRenderer] 開発度テクスチャの復旧転送に失敗しました:', err);
-        return false;
+      } else {
+        console.error(err);
+        // 一度だけ自動再試行し、連続失敗時は次の描画要求を待つ。
+        if (!this.devRetryRequested) {
+          this.devRetryRequested = true;
+          this.requestRender();
+        }
       }
+      return false;
     }
+    this.devRetryRequested = false;
     this.devTexWidth = width;
     this.devTexHeight = height;
     // GPU 転送に成功した同一の不変スナップショットをそのまま確定写しとして保持する

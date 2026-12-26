@@ -1901,6 +1901,40 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('通常表示の復旧後に初めて開発度を割り当てる際のOOMを検出し再試行する', () => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 4);
+    const cells = new Uint8Array(16).fill(4);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    const ctx = { ...source, cells, conn: 1 };
+    beginMapDevelopment(cells, source);
+    noteMapDevelopment(cells, source, true);
+    renderer.uploadDevFull(cells, 4, 4, 1);
+    renderer.onContextRestored = () => renderer.uploadFullBoard(new Uint8Array(64), 4, undefined, 4);
+    emit('webglcontextlost');
+    emit('webglcontextrestored');
+    flushFrames();
+    renderer.captureNeutralMap();
+    const original = mock.texImage2D.getMockImplementation() as (...args: unknown[]) => unknown;
+    mock.texImage2D.mockImplementationOnce((...args: unknown[]) => {
+      expect(args[2]).toBe(mock.gl.R8UI);
+      mock.nextTexImageError = 0x0505;
+      return original?.(...args);
+    });
+    renderer.overlayMode = 7;
+    flushFrames(32);
+    expect(renderer.getCommittedDevCells()).toBeNull();
+    expect(renderer.getDevCommittedBufferGen()).toBeNull();
+    expect(renderer.isDevTextureReady(4, 4)).toBe(false);
+    expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+    flushFrames(48);
+    expect(renderer.getCommittedDevCells()).toEqual(cells);
+    renderer.captureNeutralMap(ctx);
+    renderer.dispose();
+  });
+
   it('復旧時にR8UI開発度テクスチャだけOUT_OF_MEMORYになった場合は復旧完了とせず、再試行成功で寸法と世代を確定する', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
