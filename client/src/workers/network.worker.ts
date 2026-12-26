@@ -1098,6 +1098,9 @@ function handleBinaryMessage(
       const patchView = patchBuf ? new DataView(patchBuf) : null;
       const patchU8 = patchBuf ? new Uint8Array(patchBuf) : null;
 
+      // 適用前の8バイトを照合できた連続差分だけ。種別不明・欠落時は通常通り更新する。
+      let recolorOnly = baseVer !== null && count > 0 &&
+        bytes.length === CELL_DIFF_HEADER_BYTES + count * 12;
       let geographyChanged = false;
       sabBeginWrite(ctrl);
       try {
@@ -1114,6 +1117,12 @@ function handleBinaryMessage(
           const rawOff = cellIdx * CELL_BYTES;
 
           // 勢力名ラベル再計算が不要な色変更・重ね塗り・同化更新をスキップできるよう、地形/所有勢力の変化を検出する
+          if (recolorOnly) {
+            recolorOnly = rawCells[rawOff + 1] !== bytes[cellOffset + 5];
+            for (let j = 0; recolorOnly && j < CELL_BYTES; j++) {
+              if (j !== 1 && rawCells[rawOff + j] !== bytes[cellOffset + 4 + j]) recolorOnly = false;
+            }
+          }
           const oldLand = rawCells[rawOff] & 1;
           const newLand = bytes[cellOffset + 4] & 1;
           const oldFid = rawCells[rawOff + 4] | (rawCells[rawOff + 5] << 8);
@@ -1294,6 +1303,7 @@ function handleBinaryMessage(
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
                 hasFactionChange, hasTerrainChange, hasMinimapChange, numeric, changes, transfers,
+              recolorOnly: recolorOnly && appliedCount === count,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1318,6 +1328,7 @@ function handleBinaryMessage(
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
               hasFactionChange, hasTerrainChange, hasMinimapChange, numeric, changes, transfers,
+              recolorOnly: recolorOnly && appliedCount === count,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1349,6 +1360,7 @@ function handleBinaryMessage(
               maxLayers,
               hasTerritoryLogChange,
               hasFactionChange, hasTerrainChange, hasMinimapChange, numeric, changes, transfers,
+              recolorOnly: recolorOnly && appliedCount === count,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,
