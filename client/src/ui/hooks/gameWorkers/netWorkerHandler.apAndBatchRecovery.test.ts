@@ -211,7 +211,7 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     expect(syncUserAp).toHaveBeenCalledWith(99);
   });
 
-  it('別タブの通常塗り後の ap_synced で残高と一括見積もりを即時更新し、古い版や未応答操作との逆転を防ぐ', () => {
+  it('別タブの通常塗り後の ap_synced で再見積もりを予約せず残高を即時更新し、古い版や未応答操作との逆転を防ぐ', () => {
     const syncUserAp = vi.fn();
     const scheduleUserRefresh = vi.fn();
     const schedulePlan = vi.fn();
@@ -243,7 +243,7 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     deps.params.userInitializedRef.current = true;
     scheduleUserRefresh.mockClear();
 
-    // 1. 自タブに未応答操作がなければ ap_synced で即座に残高と一括見積もりを更新する
+    // 1. 自タブに未応答操作がなければ ap_synced で即座に残高だけを更新する
     handler({
       data: {
         type: 'serverEvent',
@@ -253,7 +253,7 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
     } as MessageEvent);
     expect(syncUserAp).toHaveBeenCalledTimes(1);
     expect(syncUserAp).toHaveBeenCalledWith(49);
-    expect(schedulePlan).toHaveBeenCalledTimes(1);
+    expect(schedulePlan).not.toHaveBeenCalled();
 
     // 2. 古い版の ap_synced は無視する
     handler({
@@ -336,7 +336,7 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
       },
     } as MessageEvent);
     expect(syncUserAp).toHaveBeenCalledWith(79);
-    expect(scheduleMultiSelectPlan).toHaveBeenCalledTimes(1);
+    expect(scheduleMultiSelectPlan).not.toHaveBeenCalled();
     expect(apVersionRef.current).toBeGreaterThan(verBeforeSync);
 
     // 4. 版なしの ap_synced は古い値で上書きせず /me で再照合する
@@ -441,7 +441,7 @@ describe('netWorkerHandler (ap & batch recovery)', () => {
       },
     } as MessageEvent);
     expect(syncUserAp).toHaveBeenCalledWith(24);
-    expect(scheduleMultiSelectPlan).toHaveBeenCalledTimes(1);
+    expect(scheduleMultiSelectPlan).not.toHaveBeenCalled();
     expect(apVersionRef.current).toBe(2);
 
     // 4. サーバー再起動後の再接続 (wsConnSeq: 2, conn_id: 202):

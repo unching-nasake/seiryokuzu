@@ -581,7 +581,13 @@ describe('computeMultiSelectPlanDelayMs', () => {
   });
 });
 
-it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず、混合・世代不明なら再計算する SAB=%s', sab => {
+function withLargeBoard(sab: boolean, check: (ctx: {
+  current: () => ReturnType<typeof useMultiSelectController>;
+  buffers: ReturnType<typeof createBoardBuffers>;
+  requests: number[];
+  setAp: (ap: number, rerender?: boolean) => void;
+  addToast: ReturnType<typeof vi.fn>;
+}) => void) {
   vi.useFakeTimers();
   const doc = new FakeDocument();
   vi.stubGlobal('document', doc);
@@ -603,6 +609,7 @@ it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず
   buffers.rawCells[1001 * CELL_BYTES] = 1;
   const deps = {
     user, actionMode: 0, seasonPhase: 'active', stateRef: { current: state },
+    sentActionQueueRef: { current: [] },
     logicWorkerRef: { current: worker }, buffersRef: { current: buffers }, boardSyncedRef: { current: true },
     timelapseModeRef: { current: false }, autoPaintEditActiveRef: { current: false },
     selectedInfoRef: { current: null }, notifyInspectListeners: vi.fn(), setSelectedCell: vi.fn(),
@@ -627,11 +634,27 @@ it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず
     expect(controller.multiSelectPlanPending).toBe(false);
 
     expect(buffers.sabEnabled).toBe(sab);
-    const { deps: network } = makeDeps({
-      buffersRef: deps.buffersRef, boardSyncedRef: deps.boardSyncedRef,
-      scheduleMultiSelectPlanRef: controller.scheduleMultiSelectPlanRef,
+    check({
+      current: () => controller, buffers, requests, addToast: deps.addToast,
+      setAp(ap, rerender = true) {
+        deps.user = state.user = { ...state.user, ap };
+        if (rerender) act(() => render(h(Host, {}), host));
+      },
     });
-    Object.assign(network.params.stateRef.current, state);
+  } finally {
+    render(null, host);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+}
+
+it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず、混合・世代不明なら再計算する SAB=%s', sab => {
+  withLargeBoard(sab, ({ current, buffers, requests, addToast }) => {
+    const plan = current().multiSelectPlan!;
+    const { deps: network } = makeDeps({
+      buffersRef: { current: buffers }, boardSyncedRef: { current: true },
+      scheduleMultiSelectPlanRef: current().scheduleMultiSelectPlanRef,
+    });
     const handler = createNetWorkerMessageHandler(network, vi.fn());
     const send = (boardVersion: number, recolorOnly: boolean, bufferGen?: number) => {
       const patch = new Uint8Array(FALLBACK_PATCH_STRIDE);
@@ -648,20 +671,56 @@ it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず
     };
     for (let i = 1; i <= 10; i++) send(i, true, 1);
     expect(requests).toHaveLength(1);
-    expect(controller.multiSelectPlan).toBe(plan);
-    expect(controller.multiSelectPlanPending).toBe(false);
+    expect(current().multiSelectPlan).toBe(plan);
+    expect(current().multiSelectPlanPending).toBe(false);
     send(11, false, 1);
     expect(requests).toHaveLength(2);
-    controller.handleRequestExecuteMultiSelect();
-    expect(deps.addToast).not.toHaveBeenCalled();
+    current().handleRequestExecuteMultiSelect();
+    expect(addToast).not.toHaveBeenCalled();
     send(12, true);
     expect(requests).toHaveLength(3);
-    expect(controller.applyMultiSelectPlanResult(requests[1], plan)).toBe(false);
-  } finally {
-    render(null, host);
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  }
+    expect(current().applyMultiSelectPlanResult(requests[1], plan)).toBe(false);
+  });
+});
+
+it('AP増減だけなら通常・非開戦の不足判定だけを更新し、応答競合時も最新APを使う', () => {
+  withLargeBoard(false, ({ current, requests, setAp, addToast }) => {
+    const base = current().multiSelectPlan!;
+    const item = {
+      x: 1, y: 1, key: 1001, kind: 'claim' as const, colorId: null, costAp: 5,
+      isEnclave: false, coreDistance: 0, coreDistanceAddedAp: 0, targetFactionId: 0,
+      needsWarConfirm: false, order: 0,
+    };
+    const plan = {
+      ...base, skipped: [], executable: [item], totalCostAp: 10,
+      withoutWar: { ...base, executable: [item], totalCostAp: 5, blockedCount: 0 },
+    };
+    act(() => current().scheduleMultiSelectPlanRef.current());
+    vi.advanceTimersByTime(200);
+    act(() => { current().applyMultiSelectPlanResult(requests[1], plan); });
+    const balances = [9, 5, 4, 10, 11, 1, 5, 0, 10, 20];
+    const flags = balances.map(ap => {
+      setAp(ap);
+      vi.advanceTimersByTime(200);
+      const result = current().multiSelectPlan!;
+      expect(result.executable).toBe(plan.executable);
+      return [result.insufficientAp, result.withoutWar?.insufficientAp];
+    });
+    expect(requests).toHaveLength(2);
+    expect(flags).toEqual(balances.map(ap => [ap < 10, ap < 5]));
+    setAp(2, false);
+    current().handleRequestExecuteMultiSelect();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('APが不足'), 'error');
+    act(() => current().scheduleMultiSelectPlanRef.current());
+    vi.advanceTimersByTime(200);
+    setAp(5);
+    act(() => { expect(current().applyMultiSelectPlanResult(requests[2], plan)).toBe(true); });
+    expect(current().multiSelectPlan).toMatchObject({
+      insufficientAp: true, withoutWar: { insufficientAp: false },
+    });
+    vi.advanceTimersByTime(200);
+    expect(requests).toHaveLength(3);
+  });
 });
 
 it('盤面の連続更新では150msで再見積を送り、最新の応答まで表示を保持して操作を止める', () => {
