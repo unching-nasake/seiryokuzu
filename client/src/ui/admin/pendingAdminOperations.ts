@@ -17,7 +17,7 @@ export interface PendingSeedOp {
 
 interface PendingAdminOperations {
   pendingManualTickOpRef: { current: PendingManualTickOp | null };
-  pendingCaptureOpRef: { current: PendingCaptureOp | null };
+  pendingCaptures: Map<string, PendingCaptureOp>;
   pendingSeedOps: Map<string, PendingSeedOp>;
   pendingApGrants: Map<string, PendingApGrant>;
 }
@@ -29,7 +29,7 @@ export function usePendingAdminOperations(): PendingAdminOperations {
   const shared = useContext(PendingAdminOperationsContext);
   return useMemo(() => shared ?? {
     pendingManualTickOpRef: { current: null },
-    pendingCaptureOpRef: { current: null },
+    pendingCaptures: new Map<string, PendingCaptureOp>(),
     pendingSeedOps: new Map<string, PendingSeedOp>(),
     pendingApGrants: new Map<string, PendingApGrant>(),
   }, [shared]);

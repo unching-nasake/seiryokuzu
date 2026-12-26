@@ -289,7 +289,7 @@ export function DebugPanel({
     const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
       prevOp && prevOp.adminId === adminId && prevOp.key === key
-        ? prevOp
+        ? { ...prevOp }
         : {
             adminId,
             key,
@@ -306,8 +306,8 @@ export function DebugPanel({
         ...payloadBase,
         operation_id: op.operationId,
       });
-      if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
-      if (!isCurrentSession()) return;
+      if (!isCurrentSession() || pendingSeedOps.get(scopeKey) !== op) return;
+      pendingSeedOps.delete(scopeKey);
       onToast(
         res.replayed
           ? `前回の勢力生成（${res.created_count} 勢力・初期中核 ${res.placed_cores} 配置）は既に完了済みです（パスワード再表示不可）`
@@ -316,6 +316,7 @@ export function DebugPanel({
       );
       await refreshAndReport('勢力生成');
     } catch (err) {
+      if (!isCurrentSession() || pendingSeedOps.get(scopeKey) !== op) return;
       if (!isUncertainAdminOperation(err, prevOp !== null && prevOp.key === key)) {
         if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
       }
