@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+import { ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
 
 it('侵略側は宣戦国、防衛側は被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
   const members = [1, 2, 3, 4, 5].map(id => ({ id, attacking: Number(id === 2 || id === 5) }));
@@ -194,4 +194,11 @@ describe('buildCampaignJoinConfirmMessage', () => {
     expect(plan!.immediateIds).toEqual([3]);
     expect(plan!.deferredIds).toEqual([]);
   });
+});
+
+it('承認後の任意参戦は対象外とし、署名済みの待機と交戦を分けて示す', () => {
+  const scope = (fid: number) => ceasefireScope([[1, 4], [2, 4]], fid, String, [[4, 2]]);
+  expect(scope(1)).toContain('1－4（交戦終了）');
+  expect(scope(2)).toContain('2－4（待機解除）');
+  expect(scope(3)).toContain('自勢力は対象外');
 });

@@ -805,11 +805,17 @@ pub async fn list<'e>(
           FROM war_roster WHERE war_id=c.id)),
         'waiting',json((SELECT json_group_array(json_array(attacker,defender)) FROM war_wait WHERE war_id=c.id)),
         'closed',json((SELECT json_group_array(json_array(fid,opponent)) FROM closed_opponents WHERE war_id=c.id)),
-        'effective_in',(SELECT effective_tick-ticks FROM resolved_schedules CROSS JOIN membership_clock WHERE war_id=c.id AND EXISTS(SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2)) AND
-            (SELECT count(*) FROM (SELECT DISTINCT min(rep_a,rep_b),max(rep_a,rep_b) FROM war_joint WHERE war_id=c.id))=1),
-        'schedules',json((SELECT json_group_array(json_object('from',rep1,'to',rep2,'effective_in',effective_tick-ticks))
-          FROM resolved_schedules s CROSS JOIN membership_clock WHERE s.war_id=c.id AND EXISTS(
-            SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2)))),
+        'effective_in',(SELECT effective_tick-ticks FROM resolved_schedules s CROSS JOIN membership_clock
+          WHERE s.war_id=c.id AND EXISTS(SELECT 1 FROM war_joint WHERE war_id=c.id)
+          AND NOT EXISTS(SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND
+            (j.rep_a NOT IN (rep1,rep2) OR j.rep_b NOT IN (rep1,rep2)
+             OR (s.signed_pairs IS NOT NULL AND (j.faction_a,j.faction_b) NOT IN
+                (SELECT value->>0,value->>1 FROM json_each(s.signed_pairs)))))),
+        'schedules',json((SELECT json_group_array(json_object('from',rep1,'to',rep2,
+          'effective_in',effective_tick-ticks,'pairs',json(s.signed_pairs)))
+          FROM resolved_schedules s CROSS JOIN membership_clock WHERE s.war_id=c.id
+            AND rep1 IS NOT NULL AND rep2 IS NOT NULL AND (s.signed_pairs IS NOT NULL OR EXISTS(
+            SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2))))),
         'offers',json((SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id)))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id

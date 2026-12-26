@@ -214,8 +214,22 @@ async fn change(
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
                 if accept {
                     sqlx::query("DELETE FROM war_offers WHERE war_id=? AND sender=? AND recipient=?").bind(war).bind(fid).bind(other).execute(&mut *tx).await.map_err(db)?;
-                    sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick) VALUES(?,?,?,?,?)")
+                    // 署名時の代表が同じでも、全署名席が失効した予約は一意制約の対象から外す。
+                    // 別代表に継承された有効な予約や旧形式の予約は上書きしない。
+                    sqlx::query("DELETE FROM ceasefire_schedules AS s
+                        WHERE s.season_id=?1 AND s.war_id=?2
+                          AND min(sender,recipient)=min(?3,?4) AND max(sender,recipient)=max(?3,?4)
+                          AND EXISTS(SELECT 1 FROM signed_schedule_pairs p WHERE p.schedule_rowid=s.rowid)
+                          AND NOT EXISTS(SELECT 1 FROM resolved_schedules r WHERE r.war_id=s.war_id
+                            AND r.sender=s.sender AND r.recipient=s.recipient)")
+                        .bind(season).bind(war).bind(other).bind(fid).execute(&mut *tx).await.map_err(db)?;
+                    let inserted = sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick)
+                        SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(
+                          SELECT 1 FROM resolved_schedules WHERE season_id=?1 AND war_id=?2
+                            AND rep1 IN (?3,?4) AND rep2 IN (?3,?4))
+                        ON CONFLICT DO NOTHING")
                         .bind(season).bind(war).bind(other).bind(fid).bind(effective).execute(&mut *tx).await.map_err(db)?;
+                    if inserted.rows_affected() != 1 { return Err(stale()); }
                     "一括停戦承認（発効待ち）"
                 } else {
                     reject_cd_key = Some((war, other, fid));

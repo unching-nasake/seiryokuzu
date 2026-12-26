@@ -88,6 +88,131 @@ async fn campaign_rejection_limits_only_sender_and_allows_reverse_offer() {
 }
 
 #[tokio::test]
+async fn recovered_extinct_leader_cannot_negotiate_for_the_surviving_seat() {
+    let (state, addr, _) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=1").execute(&state.pool).await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(run("tok_x", WarAction::Propose).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(run("tok_y", WarAction::Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", WarAction::Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
+}
+
+#[tokio::test]
+async fn signed_wait_survives_loss_of_last_joint_battle_until_due() {
+    let (state, addr, generation) = alliance_fixture().await;
+    {
+        let mut rules = state.game_rules.write();
+        rules.ceasefire_proposal_ticks = 2;
+        rules.ceasefire_grace_ticks = 1;
+    }
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO diplomacy_truces VALUES(1,1,2,10,'2026')").execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,2,3,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(run("tok_y", WarAction::Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", WarAction::Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
+        alliance_id: 1, expected_member_id: Some(2),
+    }).await.status(), StatusCode::OK);
+    let count = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM war_wait").fetch_one(&state.pool);
+    assert_eq!(count().await.unwrap(), 1);
+    assert_eq!(advance_ceasefires(&state, 3).await.len(), 1);
+    assert_eq!(count().await.unwrap(), 0);
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM diplomacy_truces WHERE faction_a=1 AND faction_b=2").execute(&mut *tx).await.unwrap();
+    assert!(!crate::db::wars::resume_at_tick(&mut tx, 1, 1, 2, 10).await.unwrap());
+    tx.commit().await.unwrap();
+    assert_eq!(sqlx::query_as::<_, (i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+        .fetch_all(&state.pool).await.unwrap(), vec![(2,3)]);
+}
+
+#[tokio::test]
+async fn unsigned_late_wait_survives_until_truce_expiry() {
+    let (state, addr, _) = alliance_fixture().await;
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(4,1,'D',4,4,'x')",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(2,1,'防衛',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,2,2),(1,2,4)",
+        "INSERT INTO diplomacy_truces VALUES(1,3,4,100,'2026')",
+    ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    let waits = || sqlx::query_as::<_,(i64,i64)>("SELECT attacker,defender FROM war_wait").fetch_all(&state.pool);
+    assert_eq!(waits().await.unwrap(), vec![(3,4)]);
+    assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
+    assert_eq!(waits().await.unwrap(), vec![(3,4)]);
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM diplomacy_truces WHERE faction_a=3 AND faction_b=4").execute(&mut *tx).await.unwrap();
+    assert!(crate::db::wars::resume_at_tick(&mut tx, 1, 3, 4, 100).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(waits().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn campaign_countdown_lists_only_signed_fronts() {
+    let (state, addr, _) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    let wars = crate::db::wars::list(&state.pool, 1).await.unwrap();
+    assert!(wars[0]["effective_in"].is_null());
+    assert_eq!(wars[0]["schedules"][0]["pairs"], serde_json::json!([[1,2]]));
+    assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
+    assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+        .fetch_all(&state.pool).await.unwrap(), vec![(2,3)]);
+}
+
+#[tokio::test]
+async fn replacement_front_needs_a_new_signature_and_effective_tick() {
+    let (state, addr, generation) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
+        alliance_id: 1, expected_member_id: Some(2),
+    }).await.status(), StatusCode::OK);
+    assert!(advance_ceasefires(&state, 1).await.is_empty());
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert!(advance_ceasefires(&state, 29).await.is_empty());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(), 2);
+    assert_eq!(advance_ceasefires(&state, 1).await.len(), 1);
+    assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+        .fetch_all(&state.pool).await.unwrap(), vec![(2,3)]);
+    assert!(advance_ceasefires(&state, 1).await.is_empty());
+}
+
+#[tokio::test]
 async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
     let (state, addr) = two_leaders().await;
     insert_test_user(&state.pool, "tok_z", "tok_z").await;
@@ -127,6 +252,7 @@ async fn alliance_independent_updates_preserve_other_fields_and_reject_stale_edi
     let run = |action| change_alliance(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"), Json(action),
     );
+    let mut events = state.broadcast_tx.subscribe();
     assert_eq!(run(Create { name: "旧名".into(), color_id: 1 }).await.status(), StatusCode::OK);
     let rename = || Update { alliance_id: 1, name: Some("新名".into()), expected_name: Some("旧名".into()),
         color_id: None, expected_color_id: None };
@@ -139,6 +265,15 @@ async fn alliance_independent_updates_preserve_other_fields_and_reject_stale_edi
     let result: (String, i64) = sqlx::query_as("SELECT name,color_id FROM alliances WHERE id=1")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(result, ("新名".into(), 2));
+    let mut changes = Vec::new();
+    while let Ok(frame) = events.try_recv() {
+        if let Ok(event) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+            if event["type"] == "alliance_changed" {
+                changes.push(event["scope_changed"].as_bool().unwrap_or(true));
+            }
+        }
+    }
+    assert_eq!(changes, [true, false, false]);
 }
 
 #[tokio::test]
@@ -198,7 +333,7 @@ async fn voluntary_leave_blocks_immediate_alliance_creation() {
     state.game_rules.write().alliance_rejoin_cooldown_ticks = 2;
     assert!(run("tok_y", Leave { alliance_id: 1, expected_member_id: None }).await.status().is_success());
     assert!(run("tok_x", Create { name: "解散用".into(), color_id: 2 }).await.status().is_success());
-    assert!(run("tok_x", Disband { alliance_id: 2 }).await.status().is_success());
+    assert!(run("tok_x", Disband { alliance_id: 2, expected_member_id: Some(2) }).await.status().is_success());
     assert_eq!(run("tok_x", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
     assert_eq!(run("tok_y", Create { name: "待機".into(), color_id: 5 }).await.status(), StatusCode::CONFLICT);
 }
@@ -216,12 +351,111 @@ async fn alliance_invitation_checks_enemies_and_transfers_leadership() {
     assert!(run("tok_y",Respond{invite_id:1,accept:true}).await.status().is_success());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title='同盟招待' AND user_id=2")
         .fetch_one(&state.pool).await.unwrap(), 1);
-    assert_eq!(run("tok_y",Disband{alliance_id:1}).await.status(),StatusCode::FORBIDDEN);
+    assert_eq!(run("tok_y",Disband{alliance_id:1,expected_member_id:Some(2)}).await.status(),StatusCode::FORBIDDEN);
     assert!(run("tok_x",Leave{alliance_id:1,expected_member_id:None}).await.status().is_success());
-    assert!(run("tok_y",Disband{alliance_id:1}).await.status().is_success());
+    assert!(run("tok_y",Disband{alliance_id:1,expected_member_id:Some(2)}).await.status().is_success());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title IN ('盟主交代','同盟解散') AND user_id=2")
         .fetch_one(&state.pool).await.unwrap(), 2);
     assert!(alliances::list(&state.pool,1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn losing_joint_encirclement_clears_only_untracked_isolation_before_next_tick() {
+    use AllianceAction::*;
+    for (token, action, enabled) in [
+        ("tok_z", Leave { alliance_id: 1, expected_member_id: Some(2) }, false),
+        ("tok_x", Remove { alliance_id: 1, faction_id: 3, expected_member_id: Some(1), expected_target_member_id: Some(2) }, false),
+        ("tok_x", Disband { alliance_id: 1, expected_member_id: Some(1) }, false),
+        ("tok_z", Leave { alliance_id: 1, expected_member_id: Some(2) }, true),
+    ] {
+        let (state, addr, generation) = alliance_fixture().await;
+        state.game_rules.write().encirclement_capture_ticks = 10;
+        state.game_rules.write().supply_cut_abandon_ticks = if enabled { 10 } else { 0 };
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&state.pool).await.unwrap();
+        crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,2,1,"2026").await.unwrap();
+        {
+            let mut board = state.board.write();
+            for i in [505,506,507,605,606,607,705,706,707] {
+                board.cells[i].faction_id = if i == 606 { 2 } else if i == 607 { 3 } else { 1 };
+                board.cells[i].layers = 1;
+                board.cells[i].color_id = board.cells[i].faction_id as u8;
+            }
+            let chunks: Vec<_> = (0..board.total_chunks).collect();
+            board.mark_index_dirty_ids(&chunks);
+            board.cell_encirclement.insert(606, crate::board::CellEncirclement { owner_faction_id: 2, ticks: 9 });
+        }
+        sqlx::query("UPDATE factions SET territory_count=CASE WHEN id=1 THEN 8 ELSE 2 END, initial_core_used=100")
+            .execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,606,2,9)")
+            .execute(&state.pool).await.unwrap();
+        assert_eq!(alliance_op(&state, addr, &generation, token, action).await.status(), StatusCode::OK);
+        let ticks = sqlx::query_scalar::<_, u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=606")
+            .fetch_optional(&state.pool).await.unwrap();
+        assert_eq!(ticks, enabled.then_some(9));
+        assert_eq!(state.board.read().cell_encirclement.get(&606).map(|e| e.ticks), ticks);
+        if enabled { continue; }
+        let offer = propose_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_z"),
+            Json(CessionProposePayload {
+                target_faction_id: 1, mode: "partial".into(), spans: vec![[6,7,7]], expected_core_count: None,
+            })).await;
+        assert_eq!(offer.status(), StatusCode::OK);
+        let accepted = respond_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+            Path(1), Json(CessionRespondPayload {
+                accept: true, expire_if_empty: false, confirmation_token: None, accepted_debt_floor: None,
+            })).await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(state.board.read().cells[607].faction_id, 1);
+        state.execute_hourly_tick(true).await.unwrap();
+        assert_eq!(state.board.read().cells[606].faction_id, 2);
+        assert_eq!(state.board.read().cell_encirclement.get(&606).map(|e| e.ticks), Some(1));
+        assert_eq!(sqlx::query_scalar::<_,u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=606")
+            .fetch_one(&state.pool).await.unwrap(), 1);
+    }
+}
+
+#[tokio::test]
+async fn disband_requires_the_confirmed_leader_seat_after_rejoining() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |token, action| alliance_op(&state, addr, &generation, token, action);
+    state.game_rules.write().alliance_max_members = 3;
+    for (token, action) in [
+        ("tok_y", Apply { alliance_id: 1 }),
+        ("tok_x", Review { request_id: 1, approve: true }),
+        ("tok_x", Leave { alliance_id: 1, expected_member_id: Some(1) }),
+        ("tok_z", Apply { alliance_id: 1 }),
+        ("tok_y", Review { request_id: 2, approve: true }),
+    ] { assert_eq!(op(token, action).await.status(), StatusCode::OK); }
+    sqlx::query("DELETE FROM alliance_cooldowns WHERE faction_id=1").execute(&state.pool).await.unwrap();
+    state.alliance_mutation_limiter.clear();
+    for (token, action) in [
+        ("tok_x", Apply { alliance_id: 1 }),
+        ("tok_y", Review { request_id: 3, approve: true }),
+        ("tok_y", Transfer { alliance_id: 1, faction_id: 1, expected_member_id: Some(2), expected_target_member_id: Some(4) }),
+    ] { assert_eq!(op(token, action).await.status(), StatusCode::OK); }
+    let before = alliances::list(&state.pool, 1).await.unwrap();
+    // 正しい現役席では解散時に消えるデータも、古い確認では残る。
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(4,1,'D',4,4,'x'),(5,1,'E',5,5,'x')",
+        "INSERT INTO alliance_invites(season_id,alliance_id,faction_id) VALUES(1,1,4)",
+        "INSERT INTO alliance_requests(season_id,alliance_id,faction_id) VALUES(1,1,5)",
+    ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+    let effects = || sqlx::query_as::<_, (i64,i64,i64,i64)>(
+        "SELECT (SELECT id FROM alliance_invites WHERE faction_id=4),
+                (SELECT id FROM alliance_requests WHERE faction_id=5),
+                (SELECT count(*) FROM player_logs),(SELECT count(*) FROM user_notifications)"
+    ).fetch_one(&state.pool);
+    let initial = effects().await.unwrap();
+    for expected_member_id in [None, Some(1)] {
+        assert_eq!(op("tok_x", Disband { alliance_id: 1, expected_member_id }).await.status(), StatusCode::CONFLICT);
+        assert_eq!(alliances::list(&state.pool, 1).await.unwrap(), before);
+        assert_eq!(effects().await.unwrap(), initial);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM alliance_cooldowns")
+            .fetch_one(&state.pool).await.unwrap(), 0);
+    }
+    assert_eq!(op("tok_x", Disband { alliance_id: 1, expected_member_id: Some(4) }).await.status(), StatusCode::OK);
+    assert!(alliances::list(&state.pool, 1).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -376,7 +610,7 @@ async fn alliance_request_limit_and_disband_cleanup() {
     sqlx::query("DELETE FROM factions WHERE id=3").execute(&state.pool).await.unwrap();
     assert_eq!(pending_alliance_count(&state).await, 9);
     assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_x", Disband { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", Disband { alliance_id: 1, expected_member_id: Some(1) }).await.status(), StatusCode::OK);
     assert_eq!(pending_alliance_count(&state).await, 0);
 }
 
@@ -901,6 +1135,43 @@ async fn stale_alliance_seat_ids_reject_remove_transfer_and_leave_with_conflict(
         }).await.status(),
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn last_live_member_exit_clears_old_invites_and_requests() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    insert_test_user(&state.pool, "tok_a", "tok_a").await;
+    assert_eq!(create_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_a"),
+        Json(CreateFactionPayload { name: "tok_a".into(), color_id: 4, x: Some(0), y: Some(4), expected_ap_cost: None })
+    ).await.status(), StatusCode::CREATED);
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=1").execute(&state.pool).await.unwrap();
+    assert_eq!(op("tok_a", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_a", Leave { alliance_id: 1, expected_member_id: Some(2) }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_y", Respond { invite_id: 1, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(op("tok_y", Create { name: "次".into(), color_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE title='同盟招待'")
+        .fetch_one(&state.pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn extinct_seats_cannot_revive_alliance_or_block_withdrawal() {
+    use AllianceAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+    assert_eq!(op("tok_x", Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=1").execute(&state.pool).await.unwrap();
+    assert_eq!(op("tok_y", Respond { invite_id: 1, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(op("tok_z", Withdraw { request_id: 1 }).await.status(), StatusCode::OK);
+    assert!(alliances::list(&state.pool, 1).await.unwrap().is_empty());
+    assert_eq!(op("tok_y", Create { name: "次".into(), color_id: 2 }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_z", Apply { alliance_id: 2 }).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]

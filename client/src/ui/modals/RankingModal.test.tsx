@@ -42,7 +42,7 @@ function makeDiplomacy(alliances: Alliance[], seasonId = 1): DiplomacyState {
 
 const SAMPLE_FACTIONS: FactionSummary[] = [
   {
-    id: 1,
+    ranking_alliance_id: null, id: 1,
     name: '青葉藩',
     color_id: 2,
     leader_user_id: 1,
@@ -417,7 +417,7 @@ describe('RankingModal', () => {
       { id: 10, name: '小規模同盟', color_id: 1, members: [1] },
       { id: 20, name: '大連合', color_id: 3, members: [2, 3] },
     ];
-    const listFactionsSpy = vi.spyOn(api, 'listFactions').mockResolvedValue(factions);
+    const listFactionsSpy = vi.spyOn(api, 'listFactions').mockResolvedValue(factions.map(f => ({ ...f, ranking_alliance_id: f.id === 1 ? 10 : 20 })));
     const diplomacySpy = vi
       .spyOn(api, 'getDiplomacy')
       .mockResolvedValue(makeDiplomacy(alliances, 1));
@@ -474,16 +474,36 @@ describe('RankingModal', () => {
     expect(container.textContent).toContain('現在、結成されている同盟はありません。');
   });
 
+  it('領土10の取得後に100へ増えて加盟しても旧領土で集計しない', async () => {
+    const gate = createDeferred<DiplomacyState>();
+    const member = { ...SAMPLE_FACTIONS[0], id: 2, ranking_alliance_id: null, territory_count: 10 };
+    const joined = makeDiplomacy([{ id: 10, name: '新同盟', color_id: 1, members: [2] }]);
+    vi.spyOn(api, 'listFactions').mockResolvedValueOnce([member])
+      .mockResolvedValue([{ ...member, ranking_alliance_id: 10, territory_count: 100 }]);
+    vi.spyOn(api, 'getDiplomacy').mockReturnValueOnce(gate.promise).mockResolvedValue(joined);
+    renderModal({ phase: 'active', seasonId: 1 });
+    await flushEffects();
+    await clickAlliancesTab();
+    gate.resolve(joined);
+    await flushEffects();
+    expect(container.textContent).not.toContain('新同盟');
+    expect(container.textContent).toContain('加盟勢力情報が揃っていない');
+    vi.advanceTimersByTime(5_000);
+    await flushEffects();
+    expect(container.textContent).toContain('新同盟');
+    expect(container.textContent).toContain('100');
+  });
+
   it('同盟タブは初回片側失敗から再試行で復旧し、前回表示中の欠落・片側失敗では部分合計を出さず更新失敗を明示する', async () => {
-    const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
-    const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
+    const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
+    const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
     const listFactionsSpy = vi
       .spyOn(api, 'listFactions')
       .mockResolvedValueOnce([f1])
       .mockResolvedValueOnce([f1, f2])
       .mockResolvedValueOnce([f1]) // 加盟先 id:2 が欠落
       .mockRejectedValueOnce(new Error('勢力取得エラー'))
-      .mockResolvedValueOnce([f1, f2]);
+      .mockResolvedValueOnce([f1, { ...f2, ranking_alliance_id: null }]);
     const diplomacySpy = vi
       .spyOn(api, 'getDiplomacy')
       .mockRejectedValueOnce(new Error('外交取得エラー'))
@@ -561,7 +581,7 @@ describe('RankingModal', () => {
     await flushEffects();
     expect(container.textContent).not.toContain('旧シーズン同盟');
 
-    newFactions.resolve(SAMPLE_FACTIONS);
+    newFactions.resolve(SAMPLE_FACTIONS.map(f => ({ ...f, ranking_alliance_id: f.id === 1 ? 2 : null })));
     newDiplomacy.resolve(makeDiplomacy([{ id: 2, name: '新シーズン同盟', color_id: 3, members: [1] }], 20));
     await flushEffects();
     expect(container.textContent).toContain('新シーズン同盟');
@@ -575,8 +595,8 @@ describe('RankingModal', () => {
   });
 
   it('同盟タブの加盟勢力名は展開ボタンのタップ相当・Enter・Spaceで開閉できる', async () => {
-    const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
-    const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
+    const f1: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 1, name: '青葉藩', territory_count: 30, member_count: 2 };
+    const f2: FactionSummary = { ...SAMPLE_FACTIONS[0], ranking_alliance_id: 10, id: 2, name: '赤城藩', territory_count: 50, member_count: 3 };
     vi.spyOn(api, 'listFactions').mockResolvedValue([f1, f2]);
     vi.spyOn(api, 'getDiplomacy').mockResolvedValue(
       makeDiplomacy([{ id: 10, name: '青赤同盟', color_id: 1, members: [1, 2] }], 1)

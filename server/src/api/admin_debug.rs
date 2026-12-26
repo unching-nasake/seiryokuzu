@@ -324,6 +324,7 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
                 .and_then(|u| economy_by_fid.get(&u).copied())
                 .unwrap_or_default();
             FactionSummary {
+                ranking_alliance_id: None,
                 id: fid,
                 name: r.get("name"),
                 color_id: r.get("color_id"),

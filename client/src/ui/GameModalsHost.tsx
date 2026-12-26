@@ -178,6 +178,7 @@ export interface GameModalsHostProps {
   authGenRef?: { current: number };
   isAutoPaintSessionCurrent?: (expected: AutoPaintSyncExpectation) => boolean;
   onAutoPaintSaved: (res: AutoPaintConfigResponse, expected?: AutoPaintSyncExpectation) => void;
+  refreshAlliance?: (resolved?: { id: number; generation?: string | null }) => Promise<void>;
   forceRefreshMetadata: () => Promise<void>;
   handleJoinRequestResolved: (applicantUserId: number, requestId: number) => void;
   startAutoPaintEditFromModal: (
@@ -382,6 +383,7 @@ export function GameModalsHost({
   authGenRef,
   isAutoPaintSessionCurrent,
   onAutoPaintSaved,
+  refreshAlliance,
   forceRefreshMetadata,
   handleJoinRequestResolved,
   startAutoPaintEditFromModal,
@@ -499,6 +501,7 @@ export function GameModalsHost({
             : null;
         return (
           <LazyFactionModal
+            refreshAlliance={refreshAlliance}
             key={authGenRef?.current}
             user={user}
             factions={factions}
@@ -769,6 +772,7 @@ export function GameModalsHost({
       )}
       {modal === 'notifications' && (
         <LazyNotificationsModal
+          refreshAlliance={refreshAlliance}
           key={authGenRef?.current}
           onOpenAlliance={onOpenAlliance}
           onOpenPoints={onOpenPoints}

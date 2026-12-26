@@ -378,6 +378,8 @@ export function useMetadataSync({
   }, []);
   const inFlightListFactionsCountRef = useRef(0);
   const diplomacyGenRef = useRef(0);
+  // 空配列を含む、実際に受理した公開外交のみを画像保存に使用する。
+  const acceptedDiplomacyGenRef = useRef(-1);
   const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
   const refreshFactionsNowLocalRef = useRef<() => void>(() => {});
   const inFlightRefreshRef = useRef<Promise<void> | null>(null);
@@ -1062,6 +1064,7 @@ export function useMetadataSync({
       };
       appliedDiplomacySeqRef.current = isAuthoritativeForViewer ? seqAtStart : -1;
       stateRef.current = { ...stateRef.current, diplomacy: d };
+      acceptedDiplomacyGenRef.current = gen;
       setDiplomacy(d);
       if (!diplomacyLoadedRef.current) {
         diplomacyLoadedRef.current = true;
@@ -1500,6 +1503,26 @@ export function useMetadataSync({
   );
 
   const forceRefreshMetadata = useCallback(() => refreshMetadata(true), [refreshMetadata]);
+  const refreshAlliance = useCallback(async (resolved?: { id: number; generation?: string | null }) => {
+    const current = stateRef.current.diplomacy;
+    if (resolved && resolved.generation && current.alliance_generation === resolved.generation) {
+      // 確定済み申請は一覧の再取得やモーダルの開き直しを待たず除外する。
+      const next = { ...current,
+        alliance_requests: current.alliance_requests?.filter(r => r.id !== resolved.id) };
+      stateRef.current = { ...stateRef.current, diplomacy: next };
+      setDiplomacy(next);
+    }
+    const start = diplomacyGenRef.current;
+    const viewer = stateRef.current.user;
+    await forceRefreshMetadata();
+    const latest = stateRef.current.diplomacy;
+    if (acceptedDiplomacyGenRef.current <= start ||
+        acceptedDiplomacyGenRef.current !== diplomacyGenRef.current ||
+        latest.viewer_user_id !== viewer?.id || latest.viewer_faction_id !== viewer?.faction_id ||
+        !latest.alliance_generation) {
+      throw new Error('同盟情報の再取得に失敗しました');
+    }
+  }, [forceRefreshMetadata, stateRef, setDiplomacy]);
   forceRefreshMetadataRef.current = forceRefreshMetadata;
 
   // ティック同期・定期補充時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
@@ -1590,6 +1613,8 @@ export function useMetadataSync({
 
   // 短時間内の連続外交イベントによる /api/diplomacy の二重発行を抑止する
   const scheduleDiplomacyRefreshNow = useCallback(() => {
+    diplomacyGenRef.current += 1;
+    acceptedDiplomacyGenRef.current = -1;
     if (diplomacyTimerRef.current !== null) {
       window.clearTimeout(diplomacyTimerRef.current);
       diplomacyTimerRef.current = null;
@@ -1603,6 +1628,8 @@ export function useMetadataSync({
 
   // 外交イベント集中時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで /api/diplomacy のみ再取得する
   const scheduleJitteredDiplomacyRefresh = useCallback(() => {
+    diplomacyGenRef.current += 1;
+    acceptedDiplomacyGenRef.current = -1;
     if (diplomacyTimerRef.current !== null) return;
     const delay = Math.floor(Math.random() * 2000);
     diplomacyTimerRef.current = window.setTimeout(() => {
@@ -1671,6 +1698,9 @@ export function useMetadataSync({
     scheduleListFactions,
     scheduleUserRefresh,
     refreshDiplomacyNow,
+    refreshAlliance,
+    acceptedDiplomacyGenRef,
+    boardGenerationRef,
     scheduleDiplomacyRefreshNow,
     scheduleJitteredDiplomacyRefresh,
     replayContextRef,

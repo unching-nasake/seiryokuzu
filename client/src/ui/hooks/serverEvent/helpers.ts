@@ -106,7 +106,13 @@ export function filterDiplomacyWithoutFaction(prev: DiplomacyState, fid: number)
   ) {
     return prev;
   }
-  const alliances = prev.alliances?.map(a => ({ ...a, members: a.members.filter(id => id !== fid) }))
+  const alliances = prev.alliances?.map(a => {
+    const index = a.members.indexOf(fid);
+    if (index < 0) return a;
+    const seats = a.member_seats?.length === a.members.length
+      ? a.member_seats.filter((_, i) => i !== index) : undefined;
+    return { ...a, members: a.members.filter((_, i) => i !== index), member_seats: seats };
+  })
     .filter(a => a.members.length);
   const leaders = new Map(alliances?.map(a => [a.id, a.members[0]]));
   const campaigns = prev.campaigns?.filter(c => pairs.get(c.id)?.active.length).map(c => {

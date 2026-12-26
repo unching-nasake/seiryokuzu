@@ -797,6 +797,8 @@ export interface AdminSeedFactionsResult {
 export type FactionDisplay = Pick<FactionSummary, 'id' | 'name' | 'color_id'>;
 
 export interface FactionSummary {
+  /** 領土数と同一SQLで集計した所属。旧応答では未定義。 */
+  ranking_alliance_id?: number | null;
   id: number;
   name: string;
   color_id: number;
@@ -1186,7 +1188,7 @@ export type AllianceAction =
   | { action: 'respond'; invite_id: number; accept: boolean }
   | { action: 'cancel'; invite_id: number }
   | { action: 'leave'; alliance_id: number; expected_member_id?: number }
-  | { action: 'disband'; alliance_id: number };
+  | { action: 'disband'; alliance_id: number; expected_member_id: number };
 
 export interface WarParticipant {
   id: number;
@@ -1233,7 +1235,7 @@ export interface Campaign {
   waiting: [number, number][];
   effective_in?: number | null;
   closed?: [number, number][];
-  schedules?: {from:number; to:number; effective_in:number}[];
+  schedules?: {from:number; to:number; effective_in:number; pairs?: [number, number][] | null}[];
   offers: (CeasefireTiming & { id: number; from: number; to: number })[];
 }
 export type WarAction =

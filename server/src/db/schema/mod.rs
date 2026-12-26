@@ -55,7 +55,8 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v35: war_members に防衛任意参戦の根拠 (defense_protectorate_id, defense_suzerain_fid) を追加し、保護解除後の旧防衛招待を失効可能にする。
 // v36: 停戦予約(ceasefire_schedules)単位で署名時の両陣営を固定する signed_schedule_camps へ移行。
 // v37: 一括停戦の予約ごとに合意対象と両席を保存する。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 37;
+// v38: 復旧後の生存席から実交戦・待機双方の署名範囲を解決する。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 38;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -115,6 +116,9 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
     }
     if version < 37 {
         migrations::migrate_schema_v37(conn).await?;
+    }
+    if version < 38 {
+        migrations::migrate_schema_v38(conn).await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))

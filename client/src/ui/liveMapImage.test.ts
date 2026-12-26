@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { downloadBlob } from '../shared/logExport';
 import { renderFactionLabels2d } from '../shared/factionLabels';
-import { mapAnchorsReady, saveLiveMapImage } from './liveMapImage';
+import { mapAnchorsReady, mapDiplomacyReady, saveLiveMapImage } from './liveMapImage';
 
 vi.mock('../shared/factionLabels', () => ({ renderFactionLabels2d: vi.fn() }));
 vi.mock('../shared/logExport', () => ({ downloadBlob: vi.fn() }));
@@ -82,4 +82,16 @@ it('同期待ち・キャンバス失敗・変換失敗・変換中の変更は�
   finish(blob);
   await retry;
   expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\.png$/), blob);
+});
+
+it.each([4, 6])('mode %i は同世代の公開外交の取得と配色反映まで保存しない', mode => {
+  const diplomacy = { wars: [], ceasefire_proposals: [], truces: [], season_id: 1, map_generation: 2,
+    alliances: [], protectorates: [] };
+  const renderer = { hasAppliedDiplomacy: () => true };
+  expect(mapDiplomacyReady(mode, diplomacy, '1:2', -1, 1, [], renderer)).toBe(false);
+  expect(mapDiplomacyReady(mode, diplomacy, '1:2', 1, 2, [], renderer)).toBe(false);
+  expect(mapDiplomacyReady(mode, diplomacy, '1:3', 2, 2, [], renderer)).toBe(false);
+  expect(mapDiplomacyReady(mode, diplomacy, '1:2', 2, 2, [], { hasAppliedDiplomacy: () => false })).toBe(false);
+  expect(mapDiplomacyReady(mode, diplomacy, '1:2', 2, 2, [], renderer)).toBe(true);
+  expect(mapDiplomacyReady(1, diplomacy, null, -1, 3, [], renderer)).toBe(true);
 });

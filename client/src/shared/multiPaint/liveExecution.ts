@@ -122,6 +122,8 @@ export function buildMultiSelectExecutionSteps(
   const reinforceCost = costConfig?.reinforce_cost ?? DEFAULT_COST_CONFIG.reinforce_cost;
   const steps: MultiSelectExecutionStep[] = [];
 
+  const goal = (item: typeof items[number]) => item.supportOwner ? 1
+    : Math.min(normalizedTarget, item.targetLayers ?? normalizedTarget);
   // ラウンド 1: 空き地・敵地の初回占領/奪取（隣接チェーン順）
   for (const item of items) {
     if (item.kind === 'reinforce') continue;
@@ -136,16 +138,16 @@ export function buildMultiSelectExecutionSteps(
       stepCostAp: firstCost,
       stepBaseCostAp: item.baseCostAp ?? firstCost,
       isFirstStepForCell: true,
-      isFinalStepForCell: Boolean(item.supportOwner) || normalizedTarget <= 1,
+      isFinalStepForCell: goal(item) <= 1,
       stepTargetLayer: 1,
-      finalTargetLayer: item.supportOwner ? 1 : normalizedTarget,
+      finalTargetLayer: goal(item),
     });
   }
 
   // ラウンド 2..N: 低い層から順に重ね塗り
   for (let lv = 2; lv <= normalizedTarget; lv++) {
     for (const item of items) {
-      if (item.supportOwner) continue;
+      if (lv > goal(item)) continue;
       const startL = item.startLayers ?? (item.kind === 'reinforce' ? 1 : 0);
       if (startL >= lv) continue;
       const isFirst = item.kind === 'reinforce' && startL + 1 === lv;
@@ -160,9 +162,9 @@ export function buildMultiSelectExecutionSteps(
         stepCostAp: firstCost,
         stepBaseCostAp: firstCost,
         isFirstStepForCell: isFirst,
-        isFinalStepForCell: lv === normalizedTarget,
+        isFinalStepForCell: lv === goal(item),
         stepTargetLayer: lv,
-        finalTargetLayer: normalizedTarget,
+        finalTargetLayer: goal(item),
       });
     }
   }

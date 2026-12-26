@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
 import type { DiplomacyState } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement } from '../testFakeDom';
+import { filterDiplomacyWithoutFaction } from '../hooks/serverEvent/helpers';
 import { AlliancePanel } from './AlliancePanel';
 
 let root: FakeHTMLElement;
@@ -73,7 +74,7 @@ it('外交一覧が先に更新されたら招待の未取得勢力を番号で�
 it('盟主委譲・除名の確認でも勢力一覧にない対象の番号を示す', () => {
   const confirm = vi.fn(() => false);
   vi.stubGlobal('window', { confirm });
-  show(1, true, { alliances: [{ ...alliance, members: [1, 5] }] });
+  show(1, true, { alliances: [{ ...alliance, members: [1, 5], member_seats: [11, 55] }] });
   for (const label of ['盟主を委譲', '除名']) {
     root.findButtons().find(b => b.textContent === label)!.click();
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('勢力 #5'));
@@ -286,4 +287,68 @@ it('保護国を含む両方向の交戦を招待・申請・承認・受諾で�
   expect(root.textContent).toContain('保護国と交戦中の勢力が関係する同盟には参加できません');
   expect(root.findButtons().find(b => b.textContent === '加盟する')!.disabled).toBe(true);
   expect(root.findButtons().find(b => b.textContent === '辞退')!.disabled).toBe(false);
+});
+
+it.each([1, 2])('勢力%dの消滅直後も残存席で操作する', async removed => {
+  const send = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  vi.stubGlobal('window', { confirm: () => true });
+  const d = filterDiplomacyWithoutFaction({
+    alliances: [{ ...alliance, members: [1, 2, 3], member_seats: [11, 22, 33] }],
+    alliance_generation: 'g', wars: [], truces: [], ceasefire_proposals: [],
+  }, removed);
+  const fid = removed === 1 ? 2 : 1;
+  show(fid, true, d);
+  for (const label of ['盟主を委譲', '除名', '同盟を脱退', '同盟を解散']) {
+    await act(async () => {
+      root.findButtons().find(b => b.textContent === label)!.click();
+      await send.mock.results.at(-1)?.value;
+      await Promise.resolve();
+    });
+  }
+  expect(send.mock.calls.map(([a]) => a)).toEqual([
+    { action: 'transfer', alliance_id: 1, faction_id: 3, expected_member_id: fid * 11, expected_target_member_id: 33 },
+    { action: 'remove', alliance_id: 1, faction_id: 3, expected_member_id: fid * 11, expected_target_member_id: 33 },
+    { action: 'leave', alliance_id: 1, expected_member_id: fid * 11 },
+    { action: 'disband', alliance_id: 1, expected_member_id: fid * 11 },
+  ]);
+  show(fid, true, { alliances: [{ ...alliance, members: [fid, 3], member_seats: [11] }] });
+  expect(root.findButtons().find(b => b.textContent === '除名')!.disabled).toBe(true);
+});
+
+it('承認確定後の一覧失敗では承認を繰り返さず再取得する', async () => {
+  const post = vi.spyOn(api, 'changeAlliance').mockResolvedValue({ ok: true });
+  const refresh = vi.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue(undefined);
+  const toast = vi.fn();
+  const showPending = () => render(<AlliancePanel fid={1} manage locked={false} factions={[]}
+    diplomacy={{ alliances: [alliance], wars: [], truces: [], ceasefire_proposals: [],
+      alliance_generation: 'g', alliance_requests: [{ id: 2, alliance_id: 1, faction_id: 3 }] }}
+    onRefresh={refresh} onToast={toast} />, root as unknown as Element);
+  showPending();
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '承認')!.click();
+    await post.mock.results[0].value;
+    await refresh.mock.results[0].value.catch(() => {});
+  });
+  expect(toast).toHaveBeenCalledWith('加盟申請を承認しました', 'success');
+  expect(root.textContent).toContain('一覧を更新できませんでした');
+  showPending();
+  expect(root.findButtons().some(b => ['承認', '却下'].includes(b.textContent))).toBe(false);
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '一覧を再取得')!.click();
+    await refresh.mock.results[1].value;
+  });
+  expect(refresh).toHaveBeenNthCalledWith(1, { id: 2, generation: 'g' });
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(root.textContent).not.toContain('一覧を更新できませんでした');
+});
+
+it('承認POSTの拒否時は未確定の申請を残す', async () => {
+  const post = vi.spyOn(api, 'changeAlliance').mockRejectedValue(new Error('拒否'));
+  show(1, true, { alliance_generation: 'g', alliance_requests: [{ id: 2, alliance_id: 1, faction_id: 3 }] });
+  await act(async () => {
+    root.findButtons().find(b => b.textContent === '承認')!.click();
+    await post.mock.results[0].value.catch(() => {});
+  });
+  expect(root.findButtons().some(b => b.textContent === '承認')).toBe(true);
 });

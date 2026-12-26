@@ -1,14 +1,47 @@
 use super::*;
 use serde_json::{json, Value};
 
+// action_mutex 保持下で旧資格と変更後の資格を比較し、経過のある成分だけ再照合する。
+pub(super) async fn support_before_exit(
+    state: &AppState, tx: &mut sqlx::SqliteConnection, season: i64,
+) -> Result<Option<crate::db::support::Support>, sqlx::Error> {
+    if state.board.read().cell_encirclement.is_empty() {
+        return Ok(None);
+    }
+    crate::db::support::load_in_tx(tx, season, &Default::default()).await.map(Some)
+}
+
+pub(super) async fn sync_after_exit(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
+    before: Option<crate::db::support::Support>, supply_cut_enabled: bool,
+) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {
+    let Some(before) = before else { return Ok(None) };
+    let support = crate::db::support::load_in_tx(tx, season, &Default::default()).await?;
+    let mut owners = std::collections::HashSet::new();
+    for (&pair, allies) in &before {
+        if support.get(&pair) != Some(allies) {
+            owners.extend([pair.0, pair.1]);
+        }
+    }
+    if owners.is_empty() { return Ok(None) }
+    let wars = sqlx::query_as::<_, (u16, u16)>(
+        "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?",
+    ).bind(season).fetch_all(&mut **tx).await?.into_iter().collect();
+    let plan = crate::board::plan_supply_after_diplomacy(
+        &state.board.read(), Some(&owners), &wars, &support, supply_cut_enabled,
+    );
+    crate::db::delete_encirclement_cells_in_tx(tx, season, &plan.removed).await?;
+    crate::db::upsert_encirclement_cells_in_tx(tx, season, &plan.upserts).await?;
+    Ok(Some(plan))
+}
+
 pub(super) async fn list<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     season: i64,
 ) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (i64, String, i64, i64, i64)>(
         "SELECT a.id,a.name,a.color_id,m.faction_id,m.id FROM alliances a
-         JOIN alliance_members m ON a.id=m.alliance_id
-         JOIN factions f ON f.season_id=a.season_id AND f.id=m.faction_id AND f.is_extinct=0
+         JOIN live_alliance_members m ON a.id=m.alliance_id AND m.season_id=a.season_id
          WHERE a.season_id=? ORDER BY a.id,m.designated DESC,m.id",
     )
     .bind(season)
@@ -81,14 +114,13 @@ pub(super) async fn visible_requests(
     }).collect())
 }
 
-async fn request_leader(db: &mut sqlx::SqliteConnection, season: i64, aid: i64) -> Result<i64, Response> {
+async fn request_leader(db: &mut sqlx::SqliteConnection, season: i64, aid: i64) -> Result<Option<i64>, Response> {
     sqlx::query_scalar(
         "SELECT m.faction_id FROM alliance_members m
          JOIN factions f ON f.season_id=m.season_id AND f.id=m.faction_id AND f.is_extinct=0
          WHERE m.alliance_id=? AND m.season_id=? ORDER BY m.designated DESC,m.id LIMIT 1")
         .bind(aid).bind(season).fetch_optional(db).await
-        .map_err(|e| api_internal_err("盟主の取得失敗", e))?
-        .ok_or_else(|| api_err(StatusCode::CONFLICT, "申請先の同盟が見つかりません"))
+        .map_err(|e| api_internal_err("盟主の取得失敗", e))
 }
 
 async fn ensure_not_protectorate(
@@ -177,15 +209,16 @@ async fn check_alliance_war_conflict(
 }
 
 async fn check_join(
-    tx: &mut sqlx::SqliteConnection, season: i64, id: i64, fid: i64, limit: u16,
-) -> Result<(), Response> {
+    tx: &mut sqlx::SqliteConnection, season: i64, id: i64, fid: i64, limit: u16, founding: bool,
+) -> Result<Option<i64>, Response> {
     let db_err = |e| api_internal_err("加盟条件の確認失敗", e);
     let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM factions WHERE season_id=?1 AND id=?2 AND is_extinct=0)
          AND EXISTS(SELECT 1 FROM alliances WHERE season_id=?1 AND id=?3)
          AND NOT EXISTS(SELECT 1 FROM alliance_members WHERE season_id=?1 AND faction_id=?2)")
         .bind(season).bind(fid).bind(id).fetch_one(&mut *tx).await.map_err(db_err)?;
-    if !valid {
+    let leader = if founding { None } else { request_leader(tx, season, id).await? };
+    if !valid || (!founding && leader.is_none()) {
         return Err(api_err(StatusCode::CONFLICT, "勢力または同盟の状態が変わりました"));
     }
     ensure_not_protectorate(tx, season, fid).await?;
@@ -203,7 +236,8 @@ async fn check_join(
         fid,
         "交戦相手が加盟している同盟には参加できません",
     )
-    .await
+    .await?;
+    Ok(leader)
 }
 
 #[derive(Deserialize)]
@@ -244,7 +278,7 @@ pub enum AllianceAction {
         #[serde(default)]
         expected_target_member_id: Option<i64>,
     },
-    Disband { alliance_id: i64 },
+    Disband { alliance_id: i64, expected_member_id: Option<i64> },
 }
 
 pub async fn change_alliance(
@@ -389,6 +423,9 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut invitation_alliance = own;
     let mut recipient = None;
     let mut join = None;
+    let before = if matches!(action, AllianceAction::Leave { .. } | AllianceAction::Remove { .. } | AllianceAction::Disband { .. }) {
+        support_before_exit(state, &mut tx, season).await.map_err(db_err)?
+    } else { None };
     let private = matches!(
         action,
         AllianceAction::Invite { .. }
@@ -398,6 +435,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             | AllianceAction::Withdraw { .. }
             | AllianceAction::Cancel { .. }
     );
+    let scope_changed = !private && !matches!(action, AllianceAction::Update { .. });
     let invite = matches!(action, AllianceAction::Invite { .. });
     let mut notices = Vec::new();
     let mut notify_all = |users: Vec<i64>, title: &'static str, body: String| {
@@ -438,8 +476,8 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut is_create_join = false;
     let summary = match action {
         AllianceAction::Apply { alliance_id } => {
-            check_join(&mut tx, season, alliance_id, fid, rules.alliance_max_members).await?;
-            let target = request_leader(&mut tx, season, alliance_id).await?;
+            let target = check_join(&mut tx, season, alliance_id, fid, rules.alliance_max_members, false)
+                .await?.ok_or_else(conflict)?;
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM alliance_requests WHERE alliance_id=?")
                 .bind(alliance_id).fetch_one(&mut *tx).await.map_err(db_err)?;
             if count >= 10 {
@@ -462,12 +500,13 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             let aid: i64 = sqlx::query_scalar(
                 "DELETE FROM alliance_requests WHERE id=? AND season_id=? AND faction_id=? RETURNING alliance_id")
                 .bind(request_id).bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?.ok_or_else(conflict)?;
-            let target = request_leader(&mut tx, season, aid).await?;
-            recipient = Some(target);
-            let name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
-                .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
-            notify_all(collect_faction_member_uids_ex(&mut *tx, target).await?,
-                "同盟加盟申請の取り下げ", format!("「{name}」が加盟申請を取り下げました。"));
+            if let Some(target) = request_leader(&mut tx, season, aid).await? {
+                recipient = Some(target);
+                let name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
+                    .bind(fid).fetch_one(&mut *tx).await.map_err(db_err)?;
+                notify_all(collect_faction_member_uids_ex(&mut *tx, target).await?,
+                    "同盟加盟申請の取り下げ", format!("「{name}」が加盟申請を取り下げました。"));
+            }
             "加盟申請取下".into()
         }
         AllianceAction::Review { request_id, approve } => {
@@ -774,6 +813,9 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                  WHERE m.alliance_id=? AND m.season_id=? ORDER BY m.designated DESC,m.id LIMIT 1")
                 .bind(alliance_id).bind(season).fetch_optional(&mut *tx).await.map_err(db_err)?;
             if successor.is_none() {
+                // 復旧後、滅亡席の物理削除より先に最後の生存席が抜ける場合。
+                sqlx::query("DELETE FROM alliance_members WHERE season_id=? AND alliance_id=?")
+                    .bind(season).bind(alliance_id).execute(&mut *tx).await.map_err(db_err)?;
                 let disband_payload = serde_json::json!({
                     "alliance_id": alliance_id,
                     "name": alliance_name,
@@ -867,8 +909,12 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 "同盟除名", "自勢力が同盟から除名されました。".into());
             "同盟除名".into()
         }
-        AllianceAction::Disband { alliance_id } => {
+        AllianceAction::Disband { alliance_id, expected_member_id } => {
             require_leader(alliance_id)?;
+            // 旧端末からの席を特定できない解散も再確認させる。
+            if expected_member_id != own_member_id {
+                return Err(seat_conflict());
+            }
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             let users = sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN
@@ -900,7 +946,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         }
     };
     if let Some((id, joining)) = join {
-        check_join(&mut tx, season, id, joining, rules.alliance_max_members).await?;
+        check_join(&mut tx, season, id, joining, rules.alliance_max_members, is_create_join).await?;
         sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?,?,?)")
             .bind(season)
             .bind(id)
@@ -957,7 +1003,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     // 申請の更新は申請元と現盟主のみ。従来の招待は送信同盟全体にも届ける。
     let audience = if private && request_action {
         Some(sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN (?,?)")
-            .bind(fid).bind(recipient.ok_or_else(conflict)?).fetch_all(&mut *tx).await.map_err(db_err)?)
+            .bind(fid).bind(recipient).fetch_all(&mut *tx).await.map_err(db_err)?)
     } else if private {
         let invited = if declining { fid } else { recipient.ok_or_else(conflict)? };
         Some(sqlx::query_scalar::<_, i64>(
@@ -966,8 +1012,16 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
             .fetch_all(&mut *tx).await.map_err(db_err)?)
     } else { None };
+    let sync = sync_after_exit(state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0)
+        .await.map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
-    if !private { state.invalidate_diplomacy_cache(); }
+    if let Some(plan) = sync {
+        state.board.write().apply_supply_tick_sync_in_place(&plan);
+    }
+    if !private {
+        state.invalidate_diplomacy_cache();
+        if scope_changed { state.invalidate_factions_cache(); }
+    }
     for (mut users, title, body) in notices {
         users.retain(|&id| id != uid);
         if request_action {
@@ -980,11 +1034,11 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         }).to_string()));
         state.enqueue_push_to_users(&users, title, body, "faction", format!("alliance-{title}-{fid}"));
     }
-    if !(private && request_action) {
-        state.invalidate_encirclement_cache();
-    }
+
     let event = encode_event_json(if private && request_action {
         r#"{"type":"alliance_requests_changed"}"#
+    } else if !scope_changed {
+        r#"{"type":"alliance_changed","scope_changed":false}"#
     } else {
         r#"{"type":"alliance_changed"}"#
     });

@@ -87,6 +87,7 @@ export interface FactionModalProps {
     selectedCell: { x: number; y: number } | null;
   }) => void;
   onClose: () => void;
+  refreshAlliance?: (resolved?: { id: number; generation?: string | null }) => Promise<void>;
   onRefresh: () => Promise<void>;
   onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
@@ -147,6 +148,7 @@ export function FactionModal({
   onCaptureFactionCreateSelection,
   onFactionCreated,
   onClose,
+  refreshAlliance,
   onRefresh,
   onJoinRequestResolved,
   onStartCessionEdit,
@@ -951,7 +953,7 @@ export function FactionModal({
               <AlliancePanel diplomacy={diplomacy} factions={factions} fid={myFactionId}
                 logoutId={user?.logout_id}
                 manage={canManageWar} locked={busy || isPhaseLocked} maxNameLen={configuredMaxNameLen}
-                onRefresh={onRefresh} onToast={onToast} />
+                onRefresh={refreshAlliance ?? onRefresh} onToast={onToast} />
             )}
             {factionTab === 'protectorate' && (
               <ProtectoratePanel

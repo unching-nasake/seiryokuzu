@@ -84,6 +84,7 @@ export interface NotificationsModalProps {
     tone?: HighlightedLogTone
   ) => void;
   onClose: () => void;
+  refreshAlliance?: (resolved?: { id: number; generation?: string | null }) => Promise<void>;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
@@ -122,6 +123,7 @@ export function NotificationsModal({
   onJoinRequestResolved,
   onHighlightCells,
   onClose,
+  refreshAlliance,
   onRefresh,
   onToast,
 }: NotificationsModalProps) {
@@ -622,7 +624,7 @@ export function NotificationsModal({
           )}
           {pendingCampaigns.length > 0 && <Campaigns diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} actor={user} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
           {canManageCeasefire && <AlliancePanel invitesOnly diplomacy={diplomacy} factions={factions}
-            fid={myFid} logoutId={user?.logout_id} manage locked={busy} onRefresh={onRefresh} onToast={onToast} />}
+            fid={myFid} logoutId={user?.logout_id} manage locked={busy} onRefresh={refreshAlliance ?? onRefresh} onToast={onToast} />}
           {incomingProtectorates.length > 0 && user && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' }}>
               {incomingProtectorates.map((p) => {

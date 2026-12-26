@@ -1628,6 +1628,15 @@ fn joint_port_after_last_enemy_contact() {
         let first = board.evaluate_action(5, 3, 1, ActionMode::Paint, 1).unwrap();
         let (cell, _) = board.apply_evaluated_action(5, 3, 1, 1, 1, first, false);
         assert_eq!(cell.faction_id, 1);
+        // クライアントの初回取得後と同じ順で、そのマス自体を目標3層まで重ねる。
+        for layer in 2..=3 {
+            let extra = board.evaluate_action(5, 3, 1, ActionMode::Paint, 1);
+            assert_eq!(extra.is_ok(), contact || own_port);
+            if let Ok(eval) = extra {
+                let (painted, _) = board.apply_evaluated_action(5, 3, 1, 1, 1, eval, false);
+                assert_eq!(painted.layers, layer);
+            }
+        }
         let second = board.evaluate_action(6, 4, 1, ActionMode::Paint, 1);
         assert_eq!(second.is_ok(), contact || own_port);
         if let Ok(eval) = second {
