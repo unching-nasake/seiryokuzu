@@ -137,12 +137,6 @@ struct TimelapseBundleFrameMeta {
 }
 
 #[derive(Serialize)]
-struct TimelapseAllianceHistoryEntry {
-    from_frame_id: i64,
-    alliances: Vec<crate::state::TimelapseAllianceSnapshot>,
-}
-
-#[derive(Serialize)]
 struct TimelapseBundleHeader {
     version: u8,
     season_id: i64,
@@ -151,43 +145,9 @@ struct TimelapseBundleHeader {
     max_layers: u8,
     assimilation_required_ticks: u8,
     factions: Vec<TimelapseFactionMeta>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    alliance_history: Option<Vec<TimelapseAllianceHistoryEntry>>,
     frames: Vec<TimelapseBundleFrameMeta>,
     #[serde(flatten)]
     history: crate::db::timelapse_diplomacy::History,
-}
-
-async fn fetch_timelapse_alliance_history(
-    conn: &mut sqlx::SqliteConnection,
-    season_id: i64,
-) -> Result<Option<Vec<TimelapseAllianceHistoryEntry>>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        SELECT frame_id, alliances_json
-        FROM timelapse_alliances
-        WHERE season_id = ?
-        ORDER BY frame_id ASC
-        "#,
-    )
-    .bind(season_id)
-    .fetch_all(&mut *conn)
-    .await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let mut entries = Vec::with_capacity(rows.len());
-    for r in rows {
-        let frame_id: i64 = r.get("frame_id");
-        let raw_json: String = r.get("alliances_json");
-        let alliances: Vec<crate::state::TimelapseAllianceSnapshot> =
-            serde_json::from_str(&raw_json).unwrap_or_default();
-        entries.push(TimelapseAllianceHistoryEntry {
-            from_frame_id: frame_id,
-            alliances,
-        });
-    }
-    Ok(Some(entries))
 }
 
 /// シーズン内の滅亡勢力履歴と生存勢力をマージしてタイムラプス用勢力メタデータ一覧を返す
@@ -389,11 +349,6 @@ pub async fn list_timelapse_frames(
         Err(e) => return api_internal_err("タイムラプス勢力履歴取得失敗", e),
     };
 
-    let alliance_history = match fetch_timelapse_alliance_history(&mut snapshot, season_id).await {
-        Ok(history) => history,
-        Err(e) => return api_internal_err("タイムラプス同盟履歴取得失敗", e),
-    };
-
     let history =
         match crate::db::timelapse_diplomacy::history(&mut snapshot, season_id)
             .await
@@ -408,8 +363,6 @@ pub async fn list_timelapse_frames(
         season: TimelapseSeason,
         frames: Vec<TimelapseFrameMeta>,
         factions: Vec<TimelapseFactionMeta>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        alliance_history: Option<Vec<TimelapseAllianceHistoryEntry>>,
         #[serde(flatten)]
         history: crate::db::timelapse_diplomacy::History,
     }
@@ -417,7 +370,6 @@ pub async fn list_timelapse_frames(
         season,
         frames: rows,
         factions,
-        alliance_history,
         history,
     };
     let heavy = list.history.heavy(list.frames.len());
@@ -1114,11 +1066,6 @@ pub async fn export_timelapse_bundle(
         Err(e) => return api_internal_err("タイムラプス勢力履歴取得失敗", e),
     };
 
-    let alliance_history = match fetch_timelapse_alliance_history(&mut snapshot, season_id).await {
-        Ok(history) => history,
-        Err(e) => return api_internal_err("タイムラプス同盟履歴取得失敗", e),
-    };
-
     let history =
         match crate::db::timelapse_diplomacy::history(&mut snapshot, season_id)
             .await
@@ -1138,7 +1085,6 @@ pub async fn export_timelapse_bundle(
         max_layers: season.max_layers,
         assimilation_required_ticks: season.assimilation_required_ticks,
         factions,
-        alliance_history,
         frames,
         history,
     };

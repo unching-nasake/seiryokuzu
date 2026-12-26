@@ -11,7 +11,114 @@ function makeJsonResponse(body: unknown) {
 
 describe('createEncirclementSyncController', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  function timedController() {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const postMessage = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: { current: new Map() },
+      logicWorkerRef: { current: { postMessage } as unknown as Worker },
+      refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+    return { ctrl, postMessage };
+  }
+
+  it('本文停止中の4097座標とTickを集約し、期限後は基準版を満たす後続だけ採用する', async () => {
+    let setPeak = 0;
+    let mapPeak = 0;
+    // コントローラの生成時だけ履歴の最大件数を計測する集合に差し替える。
+    vi.stubGlobal('Set', class extends Set<number> {
+      override add(value: number) {
+        super.add(value);
+        setPeak = Math.max(setPeak, this.size);
+        return this;
+      }
+    });
+    vi.stubGlobal('Map', class extends Map<number, number> {
+      override set(key: number, value: number) {
+        super.set(key, value);
+        mapPeak = Math.max(mapPeak, this.size);
+        return this;
+      }
+    });
+    const { ctrl, postMessage } = timedController();
+    vi.unstubAllGlobals();
+    let release!: (body: unknown) => void;
+    const body = new Promise(resolve => { release = resolve; });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(makeJsonResponse(body))
+      .mockResolvedValueOnce(makeJsonResponse({ board_version: 30 }))
+      .mockResolvedValueOnce(makeJsonResponse({ board_version: 31, cells: [[499999, 2, 3]] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = ctrl.refreshEncirclementTicks();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 30; i++) {
+      ctrl.noteDiffBoardVersion(i + 2, Array.from({ length: i === 29 ? 153 : 136 }, (_, j) => i * 136 + j));
+      ctrl.scheduleJitteredEncirclementTicksRefresh();
+      await vi.advanceTimersByTimeAsync(490);
+    }
+    await vi.advanceTimersByTimeAsync(299);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const signal = fetchMock.mock.calls[0][1].signal;
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect({ setPeak, mapPeak, aborted: signal.aborted, requests: fetchMock.mock.calls.length })
+      .toEqual({ setPeak: 4096, mapPeak: 4096, aborted: true, requests: 2 });
+    await first;
+    expect(postMessage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    release({ board_version: 99, cells: [[1, 1, 1]] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postMessage.mock.calls.map(([msg]) => msg.boardVersion)).toEqual([31]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ヘッダ待ちの期限と連続503にバックオフを適用し、切断で予約を取り消す', async () => {
+    const { ctrl } = timedController();
+    const fetchMock = vi.fn().mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValue({ ok: false, status: 503 });
+    vi.stubGlobal('fetch', fetchMock);
+    void ctrl.refreshEncirclementTicks();
+    await vi.advanceTimersByTimeAsync(16000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    ctrl.scheduleJitteredEncirclementTicksRefresh();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    ctrl.resetAdoptedBoardVersion();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('切断前の期限が再接続後の要求を解放せず、再切断後は追従しない', async () => {
+    const { ctrl, postMessage } = timedController();
+    const fetchMock = vi.fn().mockResolvedValue(makeJsonResponse(new Promise(() => {})));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = ctrl.refreshEncirclementTicks();
+    await vi.advanceTimersByTimeAsync(5000);
+    ctrl.resetAdoptedBoardVersion();
+    const second = ctrl.refreshEncirclementTicks();
+    await vi.advanceTimersByTimeAsync(11000);
+    await first;
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(false);
+    ctrl.scheduleJitteredEncirclementTicksRefresh();
+    await vi.advanceTimersByTimeAsync(1000);
+    ctrl.resetAdoptedBoardVersion();
+    await second;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('領有変更の連続受信では実行中の一件を枝刈りし一回だけ追従する', async () => {
@@ -36,7 +143,7 @@ describe('createEncirclementSyncController', () => {
       for (let v=2; v<=31; v++) {
         ctrl.noteDiffBoardVersion(v,[v]);
         ctrl.scheduleJitteredEncirclementTicksRefresh();
-        await vi.advanceTimersByTimeAsync(2100);
+        await vi.advanceTimersByTimeAsync(300);
       }
       expect(fetchMock).toHaveBeenCalledTimes(1);
       release(makeJsonResponse({ board_version: 1, active_cells: [[2,1],[99,2]] }));

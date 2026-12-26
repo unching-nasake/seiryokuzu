@@ -519,6 +519,27 @@ impl Board {
         (raw - 1e-9).ceil().max(1.0) as u16
     }
 
+    /// 自国中核の隣接で補給と距離1を同時に保証できる場合だけ、単発1APの候補を返す。
+    /// 候補が複数なら最初の勢力だけを使い、操作勢力と違えば通常の先読みに戻す。
+    pub(crate) fn adjacent_one_ap_attacker(&self, x: usize, y: usize, cfg: &CostConfig) -> Option<u16> {
+        let cell = self.cells[self.idx(x, y)];
+        if !cell.is_land() || cell.is_core() || cell.layers != 1
+            || Self::compute_enemy_capture_cost(1, cfg.claim_cost, cfg.enemy_normal_multiplier) != 1
+            || Self::compute_core_distance_added_ap_from_dist(1, cfg) != 0
+        {
+            return None;
+        }
+        for ny in y.saturating_sub(1)..=(y + 1).min(self.height - 1) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(self.width - 1) {
+                let c = self.cells[self.idx(nx, ny)];
+                if c.is_land() && c.is_core() && c.faction_id != 0 && c.faction_id != cell.faction_id {
+                    return Some(c.faction_id);
+                }
+            }
+        }
+        None
+    }
+
     /// 距離値から中核距離超過による加算 AP を計算する（ステップ切り上げ）
     fn compute_core_distance_added_ap_from_dist(dist: usize, cfg: &CostConfig) -> u16 {
         let rate = cfg.core_distance_rate.round().clamp(0.0, 10.0) as usize;

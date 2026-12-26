@@ -336,19 +336,112 @@ async fn batch_discount_fixture_with_pool(pool: sqlx::SqlitePool) -> Arc<AppStat
 }
 
 #[tokio::test]
+async fn discount_preview_large_front_cost_and_scans() {
+    use crate::ws::action::PREVIEW_SCANS;
+
+    // 50万マス中、100×100 の敵領を完全包囲。攻撃地点の斜め隣に自国中核を置く。
+    for (layers, threshold, expected_scans) in [(1, 1, 0), (2, 1, 1), (1, 0, 1)] {
+        let state = batch_discount_fixture().await;
+        let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        for y in 9..=110 {
+            for x in 9..=110 {
+                let idx = board.idx(x, y);
+                let enemy = (10..110).contains(&x) && (10..110).contains(&y);
+                let cell = &mut board.cells[idx];
+                cell.faction_id = if enemy { 2 } else { 1 };
+                cell.color_id = cell.faction_id as u8;
+                cell.layers = if (x, y) == (10, 10) { layers } else { 1 };
+                cell.set_core((x, y) == (9, 9));
+            }
+        }
+        let home = board.idx(200, 200);
+        board.cells[home].faction_id = 2;
+        board.cells[home].layers = 1;
+        board.cells[home].set_core(true);
+        *state.board.write() = Board::from_cells(1000, 500, board.cells);
+        {
+            let mut cfg = state.cost_config.write();
+            cfg.core_distance_rate = 1.0;
+            cfg.core_distance_threshold = threshold;
+        }
+        let msg = ClientActionMsg {
+            x: 10, y: 10, mode: ActionMode::Paint, color_id: 1,
+            confirm_war: None, expected_faction_id: None, condition: None,
+        };
+        let (reply, scans) = PREVIEW_SCANS.scope(std::cell::Cell::new((0, 0)), async {
+            let reply = crate::ws::process_cell_action_for_user(&state, "127.0.0.1", 1, msg).await;
+            (reply, PREVIEW_SCANS.with(std::cell::Cell::get))
+        }).await;
+        assert_eq!(reply[1], STATUS_OK);
+        let cost = u16::from_le_bytes([reply[8], reply[9]]);
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&state.pool).await.unwrap();
+        eprintln!("layers={layers} threshold={threshold} scans={scans:?} cost={cost} ap={ap}");
+        // 基本1AP、2層の2AP、距離加算込み2APのいずれも割引解決後は1AP。
+        assert_eq!((scans, cost, ap), ((expected_scans, 0), 1, 6));
+    }
+}
+
+#[tokio::test]
+async fn discount_preview_one_ap_rechecks_after_lock_wait() {
+    let state = batch_discount_fixture().await;
+    let msg = ClientActionMsg {
+        x: 10, y: 10, mode: ActionMode::Paint, color_id: 1,
+        confirm_war: None, expected_faction_id: None, condition: None,
+    };
+    let lock = state.action_mutex.lock().await;
+    let permits = state.encirclement_diag_sem.available_permits();
+    let attack = PREVIEW_SCANS.scope(std::cell::Cell::new((0, 0)), async {
+        let reply = process_cell_action_for_user(&state, "127.0.0.1", 1, msg).await;
+        assert_eq!(reply[1], STATUS_OK);
+        assert_eq!(u16::from_le_bytes([reply[8], reply[9]]), 3);
+        assert_eq!(PREVIEW_SCANS.with(std::cell::Cell::get), (0, 1));
+    });
+    let edit = async {
+        // 先読みの枠が返った後、正式評価前に4APへ変更。30%割引後の3APを徴収する。
+        assert_eq!(state.encirclement_diag_sem.available_permits(), permits - 1);
+        let _all = state.encirclement_diag_sem.acquire_many(permits as u32).await.unwrap();
+        state.cost_config.write().enemy_normal_multiplier = 4.0;
+        drop(lock);
+    };
+    tokio::join!(biased; attack, edit);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(ap, 4);
+}
+
+#[tokio::test]
+async fn discount_preview_one_ap_batch_keeps_fraction() {
+    let state = batch_discount_fixture().await;
+    let msg = ClientActionMsg {
+        x: 10, y: 10, mode: ActionMode::Paint, color_id: 1,
+        confirm_war: None, expected_faction_id: None, condition: None,
+    };
+    let mut batch = None;
+    PREVIEW_SCANS.scope(std::cell::Cell::new((0, 0)), async {
+        let (reply, _) = process_cell_action_batch_with_discount(
+            &state, "127.0.0.1", 1, msg, false, 1, &mut batch, None,
+        ).await;
+        assert_eq!(reply[1], STATUS_OK);
+        assert_eq!(PREVIEW_SCANS.with(std::cell::Cell::get), (1, 0));
+    }).await;
+    assert_eq!(batch.unwrap().net_cost_x100_sum, 70);
+}
+
+#[tokio::test]
 async fn discount_preview_survives_simple_reinforce() {
     use crate::ws::action::{PREVIEW_GATE, PREVIEW_SCANS};
     let state = batch_discount_fixture().await;
     let gate = Arc::new(tokio::sync::Barrier::new(2));
     let msg = ClientActionMsg { x: 10, y: 15, mode: ActionMode::Paint, color_id: 1,
         confirm_war: None, expected_faction_id: None, condition: None };
-    let attack = PREVIEW_GATE.scope(gate.clone(), PREVIEW_SCANS.scope(std::cell::Cell::new(0), async {
+    let attack = PREVIEW_GATE.scope(gate.clone(), PREVIEW_SCANS.scope(std::cell::Cell::new((0, 0)), async {
         let mut batch = None;
         let (reply,_) = process_cell_action_batch_with_discount(
             &state,"127.0.0.1",1,msg,false,1,&mut batch,None).await;
         assert_eq!(reply[1],STATUS_OK);
         assert_eq!(u16::from_le_bytes([reply[8],reply[9]]),1);
-        assert_eq!(PREVIEW_SCANS.with(std::cell::Cell::get),1);
+        assert_eq!(PREVIEW_SCANS.with(std::cell::Cell::get), (1, 0));
     }));
     let reinforce = async {
         gate.wait().await;

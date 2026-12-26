@@ -553,7 +553,6 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         deps.apVersionRef.current += 1;
       }
       deps.syncUserAp?.(nextAp);
-      deps.scheduleMultiSelectPlan?.();
     }
     return true;
   }

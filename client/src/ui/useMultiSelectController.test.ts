@@ -1,3 +1,5 @@
+import { makeDeps } from './hooks/gameWorkers/netWorkerHandler.testHelpers';
+import { createNetWorkerMessageHandler } from './hooks/gameWorkers/netWorkerHandler';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { FakeDocument } from './testFakeDom';
@@ -6,6 +8,7 @@ import { buildWarAdjacencyMap } from '../shared/encirclement';
 import { DEFAULT_COST_CONFIG } from '../shared/multiPaint';
 import {
   CELL_BYTES,
+  FALLBACK_PATCH_STRIDE,
   DEFAULT_ENCIRCLEMENT_ATTACK_DISCOUNT_PCT,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   type UserProfile,
@@ -575,6 +578,148 @@ describe('computeMultiSelectPlanDelayMs', () => {
     expect(computeMultiSelectPlanDelayMs(1000, 1120)).toBe(30);
     expect(computeMultiSelectPlanDelayMs(1000, 1150)).toBe(0);
     expect(computeMultiSelectPlanDelayMs(1000, 1300)).toBe(0);
+  });
+});
+
+function withLargeBoard(sab: boolean, check: (ctx: {
+  current: () => ReturnType<typeof useMultiSelectController>;
+  buffers: ReturnType<typeof createBoardBuffers>;
+  requests: number[];
+  setAp: (ap: number, rerender?: boolean) => void;
+  addToast: ReturnType<typeof vi.fn>;
+}) => void) {
+  vi.useFakeTimers();
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', { setTimeout, clearTimeout });
+  const host = doc.body as unknown as Element;
+  const requests: number[] = [];
+  const worker = {
+    postMessage(msg: { type: string; requestId: number }) {
+      if (msg.type === 'planMultiSelect') requests.push(msg.requestId);
+    },
+  };
+  const user = { faction_id: 1, ap: 20, permissions: { can_recolor: true } };
+  const state = {
+    user, boardWidth: 1000, boardHeight: 500, actionMode: 0, season: { phase: 'active' },
+    diplomacy: { wars: [] }, factions: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, initial_core_used: 0 })),
+  };
+  vi.stubGlobal('self', { crossOriginIsolated: sab });
+  const buffers = createBoardBuffers(1000, 500);
+  buffers.rawCells[1001 * CELL_BYTES] = 1;
+  const deps = {
+    user, actionMode: 0, seasonPhase: 'active', stateRef: { current: state },
+    sentActionQueueRef: { current: [] },
+    logicWorkerRef: { current: worker }, buffersRef: { current: buffers }, boardSyncedRef: { current: true },
+    timelapseModeRef: { current: false }, autoPaintEditActiveRef: { current: false },
+    selectedInfoRef: { current: null }, notifyInspectListeners: vi.fn(), setSelectedCell: vi.fn(),
+    setEyedropperActive: vi.fn(), setPaintPaletteOpen: vi.fn(), requestOverlayRedraw: vi.fn(),
+    addToast: vi.fn(),
+  };
+  let controller!: ReturnType<typeof useMultiSelectController>;
+  function Host() {
+    controller = useMultiSelectController(deps as unknown as UseMultiSelectControllerDeps);
+    return null;
+  }
+  try {
+    act(() => render(h(Host, {}), host));
+    act(() => controller.enterMultiSelectMode());
+    const plan = {
+      ...controller.multiSelectPlan!,
+      skipped: [{ x: 1, y: 1, key: 1001, reason: '隣接なし' }],
+    };
+    act(() => { controller.addMultiSelectCells([{ x: 1, y: 1 }]); });
+    vi.advanceTimersByTime(50);
+    act(() => { controller.applyMultiSelectPlanResult(requests[0], plan); });
+    expect(controller.multiSelectPlanPending).toBe(false);
+
+    expect(buffers.sabEnabled).toBe(sab);
+    check({
+      current: () => controller, buffers, requests, addToast: deps.addToast,
+      setAp(ap, rerender = true) {
+        deps.user = state.user = { ...state.user, ap };
+        if (rerender) act(() => render(h(Host, {}), host));
+      },
+    });
+  } finally {
+    render(null, host);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+}
+
+it.each([true, false])('通常塗りは遠隔の純色10差分で再予約せず、混合・世代不明なら再計算する SAB=%s', sab => {
+  withLargeBoard(sab, ({ current, buffers, requests, addToast }) => {
+    const plan = current().multiSelectPlan!;
+    const { deps: network } = makeDeps({
+      buffersRef: { current: buffers }, boardSyncedRef: { current: true },
+      scheduleMultiSelectPlanRef: current().scheduleMultiSelectPlanRef,
+    });
+    const handler = createNetWorkerMessageHandler(network, vi.fn());
+    const send = (boardVersion: number, recolorOnly: boolean, bufferGen?: number) => {
+      const patch = new Uint8Array(FALLBACK_PATCH_STRIDE);
+      patch[5] = boardVersion;
+      if (!recolorOnly) patch[6] = 1;
+      if (sab) buffers.rawCells.set(patch.subarray(4, 4 + CELL_BYTES));
+      act(() => handler({ data: {
+        type: sab ? 'dirtyRect' : 'dirtyRectFallback', boardVersion, recolorOnly, bufferGen,
+        boardWidth: 1000, boardHeight: 500, minX: 0, minY: 0, maxX: 0, maxY: 0,
+        writtenSeq: boardVersion * 2, count: 1, encirclementInvalidatedCells: [],
+        dirtyCells: patch.slice(0, 12).buffer, patchBytes: patch.buffer,
+      }} as MessageEvent));
+      vi.advanceTimersByTime(200);
+    };
+    for (let i = 1; i <= 10; i++) send(i, true, 1);
+    expect(requests).toHaveLength(1);
+    expect(current().multiSelectPlan).toBe(plan);
+    expect(current().multiSelectPlanPending).toBe(false);
+    send(11, false, 1);
+    expect(requests).toHaveLength(2);
+    current().handleRequestExecuteMultiSelect();
+    expect(addToast).not.toHaveBeenCalled();
+    send(12, true);
+    expect(requests).toHaveLength(3);
+    expect(current().applyMultiSelectPlanResult(requests[1], plan)).toBe(false);
+  });
+});
+
+it('AP増減だけなら通常・非開戦の不足判定だけを更新し、応答競合時も最新APを使う', () => {
+  withLargeBoard(false, ({ current, requests, setAp, addToast }) => {
+    const base = current().multiSelectPlan!;
+    const item = {
+      x: 1, y: 1, key: 1001, kind: 'claim' as const, colorId: null, costAp: 5,
+      isEnclave: false, coreDistance: 0, coreDistanceAddedAp: 0, targetFactionId: 0,
+      needsWarConfirm: false, order: 0,
+    };
+    const plan = {
+      ...base, skipped: [], executable: [item], totalCostAp: 10,
+      withoutWar: { ...base, executable: [item], totalCostAp: 5, blockedCount: 0 },
+    };
+    act(() => current().scheduleMultiSelectPlanRef.current());
+    vi.advanceTimersByTime(200);
+    act(() => { current().applyMultiSelectPlanResult(requests[1], plan); });
+    const balances = [9, 5, 4, 10, 11, 1, 5, 0, 10, 20];
+    const flags = balances.map(ap => {
+      setAp(ap);
+      vi.advanceTimersByTime(200);
+      const result = current().multiSelectPlan!;
+      expect(result.executable).toBe(plan.executable);
+      return [result.insufficientAp, result.withoutWar?.insufficientAp];
+    });
+    expect(requests).toHaveLength(2);
+    expect(flags).toEqual(balances.map(ap => [ap < 10, ap < 5]));
+    setAp(2, false);
+    current().handleRequestExecuteMultiSelect();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('APが不足'), 'error');
+    act(() => current().scheduleMultiSelectPlanRef.current());
+    vi.advanceTimersByTime(200);
+    setAp(5);
+    act(() => { expect(current().applyMultiSelectPlanResult(requests[2], plan)).toBe(true); });
+    expect(current().multiSelectPlan).toMatchObject({
+      insufficientAp: true, withoutWar: { insufficientAp: false },
+    });
+    vi.advanceTimersByTime(200);
+    expect(requests).toHaveLength(3);
   });
 });
 

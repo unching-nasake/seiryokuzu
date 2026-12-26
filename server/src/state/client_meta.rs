@@ -50,6 +50,7 @@ impl AppState {
         self.campaign_ceasefire_reject_cooldown.clear();
         self.campaign_ceasefire_cancel_cooldown.clear();
         self.empty_cession_seasons.clear();
+        self.cession_hints.lock().clear();
         self.preview_last_paint.clear();
         self.cession_reject_cooldown.clear();
         self.cession_accept_cooldown.clear();

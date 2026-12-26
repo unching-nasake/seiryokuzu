@@ -136,12 +136,27 @@ pub(super) fn broadcast_dev_clamp(
     state: &AppState,
     clamp: &PreparedDevClamp,
     dev_ver: Option<u64>,
-    resync_already_sent: bool,
+    board_change_count: usize,
 ) {
     let Some(dev_ver) = dev_ver else {
         return;
     };
-    super::entities::broadcast_dev_changes(state, &clamp.diffs, dev_ver, resync_already_sent);
+    let threshold = crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD;
+    if board_change_count == 0 && clamp.diffs.len() > threshold {
+        use std::sync::atomic::Ordering::Acquire;
+        // 旧クライアントには従来の全同期。盤面の版・世代が一致する場合だけ開発度に限定できる。
+        let event = serde_json::json!({
+            "type": "resync_required",
+            "scope": "development",
+            "dev_version": dev_ver,
+            "board_version": state.snapshot_version.load(Acquire).to_string(),
+            "board_generation": format!("{}:{}", state.current_season_id(), state.map_generation.load(Acquire)),
+            "persistent_generation": state.persistent_board_generation.load(Acquire).to_string(),
+        });
+        state.broadcast_event_frame(encode_event_json(&event.to_string()));
+    } else {
+        super::entities::broadcast_dev_changes(state, &clamp.diffs, dev_ver, board_change_count > threshold);
+    }
     let ev = serde_json::json!({ "type": "faction_points_updated" });
     state.broadcast_event_frame(encode_event_json(&ev.to_string()));
 }
@@ -719,7 +734,7 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
         &state,
         &dev_clamp,
         dev_clamp_ver,
-        old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
+        old_core_diffs.len(),
     );
     Ok(payload)
     })

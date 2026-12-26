@@ -903,34 +903,19 @@ pub(super) async fn commit_standard_action(
     }
 
     // 敵領土奪取により進行中の割譲提案・要求の対象マスがすべて失われた場合は同一TX内で自動解消する
-    let auto_cancelled_cessions =
+    let (auto_cancelled_cessions, pending_cession_hints) =
         if ctx.prev_cell.faction_id != 0
             && ctx.prev_cell.faction_id != next_cell.faction_id
             && !ctx.state.empty_cession_seasons.get(&ctx.prev_cell.faction_id)
                 .is_some_and(|season| *season == ctx.season_id)
         {
-            let changed_ownership = [(
-                ctx.msg.x,
-                ctx.msg.y,
-                ctx.prev_cell.faction_id,
-                next_cell.faction_id,
-            )];
-            let mut overrides = std::collections::HashMap::with_capacity(1);
-            overrides.insert((ctx.msg.x, ctx.msg.y), next_cell.faction_id);
-            match crate::api::invalidate_cessions_with_cache(
+            match crate::api::invalidate_cessions_after_loss(
                 &mut ctx.tx,
+                ctx.state,
                 ctx.season_id,
-                &changed_ownership,
-                Some(&ctx.state.empty_cession_seasons),
-                |fid, mode, spans| {
-                    if mode == "all" {
-                        // 通常奪取経路では対象勢力が滅亡しない（残存領土あり）ため false
-                        false
-                    } else {
-                        let board = ctx.state.board.read();
-                        !board.has_any_faction_cell_in_spans_with_overrides(fid, spans, &overrides)
-                    }
-                },
+                ctx.expected_map_gen,
+                ctx.prev_cell.faction_id,
+                (ctx.msg.x, ctx.msg.y),
             )
             .await
             {
@@ -947,7 +932,7 @@ pub(super) async fn commit_standard_action(
                 }
             }
         } else {
-            Vec::new()
+            (Vec::new(), Default::default())
         };
 
     let mut auto_cancel_notifs = Vec::new();
@@ -1079,6 +1064,7 @@ pub(super) async fn commit_standard_action(
         };
         (res, start_ver, dev_ver, encirclement_removed)
     };
+    pending_cession_hints.publish(ctx.state);
     let active_only_encirclement_topology_changed =
         ctx.rules_cfg.encirclement_capture_ticks == 0
             && ctx.state.current_cost_config().encirclement_attack_discount_pct > 0
