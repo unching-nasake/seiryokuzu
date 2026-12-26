@@ -839,7 +839,7 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             &state_clone,
             &dev_clamp,
             dev_clamp_ver,
-            old_core_diffs.len() > crate::protocol::BOARD_DIFF_RESYNC_THRESHOLD,
+            old_core_diffs.len(),
         );
 
         let response_point_unit = if point_unit_changed {

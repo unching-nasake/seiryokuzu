@@ -1483,6 +1483,18 @@ function handleBinaryMessage(
           syncBoardOperableStatus();
           break;
         }
+        // 他の resync や差分欠落を開発度限定の通知で取り消さない。
+        if (event?.type === 'resync_required' && event.scope === 'development' &&
+            currentDevSnapshotUrl && bufferReady && !isFetchingSnapshot && !resyncPending &&
+            !awaitingInitialTick && !waitingForMatchingBoard && connSeq === wsPhysicalConnSeq &&
+            loadedBoardGeneration !== null && event.board_generation === loadedBoardGeneration &&
+            loadedPersistentGeneration !== null && event.persistent_generation === loadedPersistentGeneration &&
+            typeof event.board_version === 'string' &&
+            event.board_version === (lastDiffVersion ?? snapshotFloorVersion)?.toString() &&
+            Number.isSafeInteger(event.dev_version) && event.dev_version > 0) {
+          devSync.invalidate(currentDevSnapshotUrl, event.dev_version);
+          break;
+        }
         self.postMessage({ type: 'serverEvent', event, wsGen, wsConnSeq: connSeq });
         if (event && event.type === 'resync_required' && currentSnapshotUrl && !awaitingInitialTick) {
           enterResyncState();
@@ -1757,14 +1769,15 @@ if (typeof self !== 'undefined') {
           resyncPending,
           wsIdentityVerified: true,
         });
-        if (!boardSyncedOnly || !wsIdentityVerified) {
+        const devPending = msg.mode === 3 && currentDevSnapshotUrl && !devSync.isReady();
+        if (!boardSyncedOnly || !wsIdentityVerified || devPending) {
           self.postMessage({
             type: 'actionSendFailed',
             actionId: msg.actionId,
             wsGen: currentWsGen,
             wsConnSeq: wsPhysicalConnSeq,
-            message: !boardSyncedOnly
-              ? '盤面を同期中です。同期完了後に再度お試しください'
+            message: devPending ? '開発度を同期中です。同期完了後に再度お試しください'
+              : !boardSyncedOnly ? '盤面を同期中です。同期完了後に再度お試しください'
               : 'セッションの本人確認を同期中です。少し待ってから再度お試しください',
           });
           break;

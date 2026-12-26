@@ -24,6 +24,8 @@ export interface DevelopmentSyncDeps {
 
 export interface DevelopmentSync {
   reset: () => void;
+  invalidate: (url: string, version: number) => void;
+  isReady: () => boolean;
   handleDiff: (bytes: Uint8Array) => void;
   fetchSnapshot: (
     devUrl: string,
@@ -40,6 +42,8 @@ export interface DevelopmentSync {
  * 取得中に届いた WS 差分の保留・再生を管理する。
  */
 export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSync {
+  let requiredVersion: number | null = null;
+  let ready = false;
   let devSnapshotVersion: number | null = null;
   let lastDevDiffVersion: number | null = null;
   let isFetchingDevSnapshot = false;
@@ -82,6 +86,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     devSnapshotGen++;
     isFetchingDevSnapshot = false;
     devSyncUnsynced = false;
+    requiredVersion = null;
+    ready = false;
     devSnapshotVersion = null;
     lastDevDiffVersion = null;
     devRetryAttempt = 0;
@@ -235,6 +241,15 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     applyDevDiffBytes(bytes);
   }
 
+  function invalidate(url: string, version: number) {
+    const { bufferGen, wsConnSeq } = deps.getContext();
+    // 通知前の HTTP と部分差分では失効を解除しない。再試行時も必要な版を保持する。
+    requiredVersion = Math.max(requiredVersion ?? 0, version, lastDevDiffVersion ?? 0);
+    ready = false;
+    deps.postMessage({ type: 'devSnapshotUnsynced', bufferGen, reason: 'development invalidated' });
+    fetchSnapshot(url, bufferGen, wsConnSeq, false, true, true);
+  }
+
   function fetchSnapshot(
     devUrl: string,
     myBufGen: number,
@@ -296,6 +311,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       if (isStale()) return;
       if (devRetryAttempt >= MAX_DEV_SNAPSHOT_RETRIES) {
         isFetchingDevSnapshot = false;
+        ready = false;
         devSyncUnsynced = true;
         const hadOverflow = pendingDevDiffOverflow;
         pendingDevDiffOverflow = false;
@@ -325,7 +341,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     };
 
     // 差分付き応答は同一接続で保留・再生できる時だけ許可。再試行は常に完全版。
-    const replay = authoritative && !requireFull && !isRetry && !devSyncUnsynced && myConnSeq === deps.getContext().wsConnSeq;
+    const replay = authoritative && requiredVersion === null && !requireFull && !isRetry && !devSyncUnsynced && myConnSeq === deps.getContext().wsConnSeq;
     void fetch(devUrl, { cache: 'no-store', signal: controller.signal,
       ...(replay ? { headers: { 'x-dev-replay': '1' } } : {}) })
       .then(async (devRes) => {
@@ -342,7 +358,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         const generation = devRes.headers.get('x-board-generation');
         const persistent = devRes.headers.get('x-board-persistent-generation');
         if (
-          (generation != null && generation !== ctxBeforeBody.boardGeneration) ||
+          ((generation != null || requiredVersion !== null) && generation !== ctxBeforeBody.boardGeneration) ||
           (persistent ?? null) !== (ctxBeforeBody.persistentGeneration ?? null)
         ) {
           reset();
@@ -354,6 +370,11 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         const verRaw = devRes.headers.get('x-snapshot-version');
         const parsedVer = verRaw !== null && verRaw.trim() !== '' ? Number(verRaw) : NaN;
         let snapVer = Number.isFinite(parsedVer) ? parsedVer : null;
+        if (requiredVersion !== null && (snapVer === null || !Number.isSafeInteger(snapVer) ||
+            snapVer < Math.max(requiredVersion, lastDevDiffVersion ?? 0))) {
+          scheduleRetry('stale development snapshot');
+          return;
+        }
         if (dw !== ctxBeforeBody.boardWidth || dh !== ctxBeforeBody.boardHeight) {
           scheduleRetry(`size mismatch ${dw}x${dh}`);
           return;
@@ -436,6 +457,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         isFetchingDevSnapshot = false;
         devSyncUnsynced = false;
         devRetryAttempt = 0;
+        ready = authoritative && !hadOverflow;
+        if (ready) requiredVersion = null;
         const reconcileDeferred = !authoritative || hadOverflow || hasPendingDiffs;
         if (sabEnabled) {
           deps.postMessage({
@@ -514,6 +537,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
 
   return {
     reset,
+    invalidate,
+    isReady: () => ready && !isFetchingDevSnapshot,
     handleDiff,
     fetchSnapshot,
     retrySnapshot,

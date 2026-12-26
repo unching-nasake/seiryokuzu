@@ -956,6 +956,103 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     expect(sockets[1].send).toHaveBeenCalledTimes(1);
   });
 
+  async function setupClamp(width = 16, height = 16) {
+    let version = 5;
+    const fetchMock = vi.fn(async (url: string, _init: RequestInit) => new Response(
+      new Uint8Array(width * height * (url === '/dev' ? 1 : CELL_BYTES)),
+      { headers: { 'x-board-width': String(width), 'x-board-height': String(height),
+        'x-snapshot-version': url === '/dev' ? String(version) : '5',
+        'x-board-generation': '1:0', 'x-board-persistent-generation': '0' } }
+    ));
+    const { mockSelf, sockets, posted } = await setupWorkerEnv(fetchMock);
+    const send = (data: object) => mockSelf.onmessage!({ data } as MessageEvent);
+    const receive = (event: object) => sockets[0].onmessage!({ data: new Uint8Array([
+      OP_SERVER_EVENT_JSON, ...new TextEncoder().encode(JSON.stringify(event)),
+    ]).buffer } as MessageEvent);
+    send({ type: 'init', snapshotUrl: '/board', devSnapshotUrl: '/dev', wsUrl: 'ws://localhost/ws',
+      boardWidth: width, boardHeight: height, sabEnabled: false, bufferGen: 1, wsGen: 1 });
+    send({ type: 'syncScreenIdentity', initialized: true, userId: 1, logoutId: 's' });
+    receive({ type: 'ws_session_ready', conn_id: 1, user_id: 1, logout_id: 's' });
+    sendInitialTick(sockets[0]);
+    await vi.advanceTimersByTimeAsync(0);
+    fetchMock.mockClear();
+    const snapshot = posted.find(m => (m as { type: string }).type === 'snapshotReady') as { snapshotGen: number };
+    posted.length = 0;
+    const clamp = { type: 'resync_required', scope: 'development', dev_version: 6,
+      board_version: '5', board_generation: '1:0', persistent_generation: '0' };
+    return { send, receive, posted, fetchMock, clamp, snapshot, socket: sockets[0],
+      setVersion: (v: number) => { version = v; } };
+  }
+
+  it('50万マス30接続で開発度の全量失効と通常の全同期を比較する', async () => {
+    vi.useFakeTimers();
+    const counts = { scoped: [0, 0], full: [0, 0] };
+    for (let i = 0; i < 30; i++) {
+      const { fetchMock, receive, clamp, setVersion } = await setupClamp(1000, 500);
+      setVersion(6);
+      for (const kind of ['scoped', 'full'] as const) {
+        fetchMock.mockClear();
+        receive(kind === 'full' ? { type: 'resync_required' } : clamp);
+        await vi.advanceTimersByTimeAsync(0);
+        for (const [url] of fetchMock.mock.calls) counts[kind][url === '/board' ? 0 : 1]++;
+      }
+      vi.clearAllTimers();
+    }
+    expect(counts).toEqual({ scoped: [0, 30], full: [30, 30] });
+  }, 30000);
+
+  it('失効版より古い応答では開発だけ拒否し、完全版の再取得後に再開する', async () => {
+    vi.useFakeTimers();
+    const { send, receive, clamp, socket, posted, snapshot, fetchMock, setVersion } = await setupClamp();
+    const action = (mode: number) => send({ type: 'sendAction', actionId: 1, wsGen: 1,
+      x: 1, y: 1, mode, colorId: 1, expectedFactionId: 1 });
+    receive(clamp);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotUnsynced', snapshotGen: snapshot.snapshotGen }));
+    action(3);
+    expect(socket.send).not.toHaveBeenCalled();
+    action(0);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    action(3);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    expect(posted).not.toContainEqual(expect.objectContaining({ type: 'devSnapshotReady' }));
+    setVersion(6);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
+      ['/dev', undefined], ['/dev', undefined],
+    ]);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'devSnapshotReady', snapshotVersion: 6 }));
+    action(3);
+    expect(socket.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([{ board_version: '6' }, { board_generation: '1:1' }, { persistent_generation: '1' }])(
+    '盤面版・世代の不一致 %j は通常の全同期を維持する', async mismatch => {
+      vi.useFakeTimers();
+      const { receive, clamp, fetchMock, setVersion } = await setupClamp();
+      setVersion(6);
+      receive({ ...clamp, ...mismatch });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/board', '/dev']);
+    }
+  );
+
+  it('開発度取得中も通常差分は適用し、通常差分が欠落すれば全同期する', async () => {
+    vi.useFakeTimers();
+    const { receive, clamp, socket, posted, fetchMock, setVersion } = await setupClamp();
+    setVersion(6);
+    receive(clamp);
+    const diff = (v: bigint) => socket.onmessage!({ data: buildCellDiffFrame(v, [
+      { x: 1, y: 1, colorId: 1, factionId: 1 },
+    ]) } as MessageEvent);
+    diff(6n);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'dirtyRectFallback' }));
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/dev']);
+    diff(8n);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/dev', '/board', '/dev']);
+  });
+
   it('取得中の再同期通知を後続1回にまとめ、最新の盤面だけを確定する', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(
