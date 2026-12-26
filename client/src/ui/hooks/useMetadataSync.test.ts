@@ -118,6 +118,45 @@ vi.mock('preact/hooks', () => ({
   useState: (value: unknown) => [value, vi.fn()],
 }));
 
+it.each([1, 2, 99])('独立戦争前のGETと再取得503でも保護関係を戻さない（視点%i）', async faction_id => {
+  const { createMockDeps } = await import('./processServerEvent.testHelpers');
+  const { processServerEvent } = await import('./processServerEvent');
+  const { isProtectorateNonAggression, resolveSupport } = await import('../../shared/diplomacy');
+  const deps = createMockDeps();
+  deps.stateRef.current.user = { ...deps.stateRef.current.user!, faction_id };
+  const before = {
+    ...deps.stateRef.current.diplomacy,
+    protectorates: [1, 3].map(id => ({ id, suzerain_faction_id: 2, protectorate_faction_id: id, created_at: 't' })),
+    truces: [{ faction_a: 1, faction_b: 2, remaining_ticks: 10, started_at: 't' }],
+  };
+  deps.stateRef.current.diplomacy = before;
+  let deliver!: (d: DiplomacyState) => void;
+  const request = vi.spyOn(api, 'getDiplomacy')
+    .mockReturnValueOnce(new Promise(resolve => { deliver = resolve; }))
+    .mockRejectedValueOnce(new ApiError(503, 'busy'));
+  try {
+    const sync = useMetadataSync({
+      ...deps, resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {},
+      notifSeqRef: { current: 0 }, unmountedRef: { current: false },
+    } as unknown as Parameters<typeof useMetadataSync>[0]);
+    deps.diplomacyGenRef = sync.diplomacyGenRef;
+    const old = sync.refreshDiplomacyNow();
+    processServerEvent({ type: 'war_declared', from_independence: true,
+      attacker_faction_id: 1, defender_faction_id: 2 }, deps);
+    deliver(before);
+    await old;
+    await sync.refreshDiplomacyNow();
+    expect(request).toHaveBeenCalledTimes(2);
+    const after = deps.stateRef.current.diplomacy;
+    expect(after.protectorates).toEqual([before.protectorates[1]]);
+    expect(after.truces).toEqual([]);
+    expect(isProtectorateNonAggression(after, 1, 2)).toBe(false);
+    expect(resolveSupport(after, 1)?.members ?? []).not.toContain(2);
+  } finally {
+    request.mockRestore();
+  }
+});
+
 it('初期化後の /me 503 では本人情報を消さず再試行する', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('window', globalThis);
