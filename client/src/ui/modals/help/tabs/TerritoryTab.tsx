@@ -31,7 +31,7 @@ export function TerritoryTab({ season }: { season: SeasonStatus }) {
   const enemyCoreMult = costCfg?.enemy_core_multiplier ?? 1.5;
   const maxLayers = rulesCfg?.max_layers ?? MAX_LAYERS;
   const landLimit = rulesCfg?.assimilation_max_distance ?? DEFAULT_ASSIMILATION_MAX_DISTANCE;
-  const seaLimit = rulesCfg?.overseas_assimilation_max_distance ?? 50;
+  const seaLimit = rulesCfg?.overseas_assimilation_max_distance ?? 150;
   const ttl = rulesCfg?.old_core_ttl_ticks ?? 10;
   const capture = rulesCfg?.encirclement_capture_ticks ?? DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS;
   const abandon = rulesCfg?.supply_cut_abandon_ticks ?? DEFAULT_SUPPLY_CUT_ABANDON_TICKS;

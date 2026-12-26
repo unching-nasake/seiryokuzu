@@ -99,7 +99,7 @@ export function AdminTerritorySettings({
               initial_core_quota: DEFAULT_GAME_RULES.initial_core_quota,
               assimilation_required_ticks: 10,
               assimilation_max_distance: DEFAULT_GAME_RULES.assimilation_max_distance,
-              overseas_assimilation_max_distance: 50,
+              overseas_assimilation_max_distance: 150,
               old_core_ttl_ticks: 10,
               encirclement_capture_ticks: DEFAULT_GAME_RULES.encirclement_capture_ticks,
             }))
@@ -217,7 +217,7 @@ export function AdminTerritorySettings({
             </div>
           </div>
           <div class="form-field">
-            <label>海越え自然中核化の範囲（0=無制限 / 1〜1000マス / 標準: 50マス）</label>
+            <label>海越え自然中核化の範囲（0=無制限 / 1〜1000マス / 標準: 150マス）</label>
             <input
               {...fieldError('overseas_assimilation_max_distance')}
               type="number"
@@ -238,7 +238,7 @@ export function AdminTerritorySettings({
                   ...prev,
                   overseas_assimilation_max_distance: Math.max(
                     0,
-                    fallbackNum(prev.overseas_assimilation_max_distance, 50)
+                    fallbackNum(prev.overseas_assimilation_max_distance, 150)
                   ),
                 }))
               }

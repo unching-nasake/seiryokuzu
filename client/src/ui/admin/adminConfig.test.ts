@@ -165,7 +165,7 @@ describe('adminConfig', () => {
     expect(DEFAULT_GAME_RULES.initial_core_quota).toBe(100);
     expect(DEFAULT_GAME_RULES.assimilation_max_distance).toBe(1);
     expect(DEFAULT_GAME_RULES.encirclement_capture_ticks).toBe(10);
-    expect(DEFAULT_GAME_RULES.overseas_assimilation_max_distance).toBe(50);
+    expect(DEFAULT_GAME_RULES.overseas_assimilation_max_distance).toBe(150);
     expect(DEFAULT_GAME_RULES.max_ticks).toBeGreaterThan(1200);
 
     expect(validateApConfig(DEFAULT_AP_CONFIG)).toBeNull();

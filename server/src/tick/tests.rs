@@ -601,8 +601,13 @@ fn overseas_assimilation_respects_max_distance_from_existing_core() {
         board.cells[idx].faction_id = 1;
     }
 
-    // デフォルト 50 マス制限: 距離 50 (target_50, target_diag_50) は進行し、51 / 65 は対象外
-    run_board_tick(&mut board);
+    // 上限 50 マス制限: 距離 50 (target_50, target_diag_50) は進行し、51 / 65 は対象外
+    run_board_tick_with_rules(
+        &mut board,
+        ASSIMILATION_REQUIRED_TICKS,
+        DEFAULT_ASSIMILATION_MAX_DISTANCE,
+        50,
+    );
     assert_eq!(board.cells[target_50].assimilation_ticks(), 1);
     assert_eq!(board.cells[target_diag_50].assimilation_ticks(), 1);
     assert_eq!(board.cells[target_51].assimilation_ticks(), 0);

@@ -25,7 +25,7 @@
     <path d="M138 114v9h44v-9 M370 114v9h220v-9"/>
   </g>
   <text x="160" y="154">★ から 1 マス以内</text>
-  <text x="480" y="154">★ から 50 マス以内</text>
+  <text x="480" y="154">★ から 150 マス以内</text>
   <text x="160" y="185" fill="#b1c2d9">中核と自領でつながる</text>
   <text x="480" y="185" fill="#b1c2d9">発進港と同じ海域の対岸</text>
   <rect x="14" y="204" width="612" height="44" rx="7" fill="#13403f"/>

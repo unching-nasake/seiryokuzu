@@ -73,7 +73,7 @@ async fn new_db_territory_defaults_do_not_override_saved_rules() {
     assert_eq!(defaults.max_layers, 100);
     assert_eq!(defaults.initial_core_quota, 100);
     assert_eq!(defaults.assimilation_max_distance, 1);
-    assert_eq!(defaults.overseas_assimilation_max_distance, 50);
+    assert_eq!(defaults.overseas_assimilation_max_distance, 150);
     assert_eq!(defaults.encirclement_capture_ticks, 10);
 
     let existing = crate::board::GameRulesConfig {

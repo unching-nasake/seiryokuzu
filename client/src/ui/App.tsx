@@ -1777,7 +1777,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const myFactionColorId = myFaction ? myFaction.color_id : null;
   const assimilationReq = season.game_rules?.assimilation_required_ticks ?? 10;
   const assimilationMaxDist = season.game_rules?.assimilation_max_distance ?? DEFAULT_ASSIMILATION_MAX_DISTANCE;
-  const overseasAssimilationMaxDist = season.game_rules?.overseas_assimilation_max_distance ?? 50;
+  const overseasAssimilationMaxDist = season.game_rules?.overseas_assimilation_max_distance ?? 150;
   const tickIntervalMin = Math.max(1, season.game_rules?.tick_interval_minutes ?? 5);
   const tickUnit = tickIntervalMin === 60 ? '時間' : ' Tick';
   const tickShortUnit = tickIntervalMin === 60 ? 'h' : ' Tick';

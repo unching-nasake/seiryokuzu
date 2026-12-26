@@ -124,7 +124,7 @@ export {
 export const MAX_ACTION_RATE_LIMIT = 200;
 export const DEFAULT_RECOLOR_PENALTY_WINDOW_MINUTES = 10;
 export const DEFAULT_RECOLOR_GLOBAL_MAX_PER_SEC = 100;
-const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE = 50;
+const DEFAULT_OVERSEAS_ASSIMILATION_MAX_DISTANCE = 150;
 
 export type GameRulesSection = 'schedule' | 'ap_charge' | 'territory' | 'tick' | 'diplomacy' | 'recolor';
 
