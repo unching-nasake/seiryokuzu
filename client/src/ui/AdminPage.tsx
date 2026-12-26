@@ -680,16 +680,8 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           const me = await api.adminMe();
           if (!isCurrent(generation) || !matchesSession(me)) return;
           setStatus(me);
-          const previewResult = await drawPreview(me.entity_generation);
-          if (!isCurrent(generation)) return;
+          void drawPreview(me.entity_generation);
           await loadDebugAccounts();
-          if (!isCurrent(generation)) return;
-          if (previewResult === 'failed') {
-            setNotice({
-              text: `${committedSummary}。ただしプレビューの取得に失敗しました（再生成は完了しているため再実行せず、プレビューを再取得してください）。`,
-              kind: 'ok',
-            });
-          }
         },
         onCommitError: (err) => handleBoardCommitError(err, generation),
         onRefreshError: (_res, err) => {

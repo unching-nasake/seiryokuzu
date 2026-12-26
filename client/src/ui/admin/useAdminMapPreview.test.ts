@@ -81,6 +81,35 @@ describe('useAdminMapPreview', () => {
     };
   }
 
+  it('本文停止は期限で失敗し再取得後に旧画像を反映しない', async () => {
+    vi.useFakeTimers();
+    const harness = mountHook('old');
+    const canvas = makeMockCanvas();
+    harness.current.previewCanvasRef.current = canvas as unknown as HTMLCanvasElement;
+    let deliver!: (buf: ArrayBuffer) => void;
+    const pending = new Promise<ArrayBuffer>(resolve => { deliver = resolve; });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ...makeSnapshotResponse(2, 2, 1), arrayBuffer: () => pending })
+      .mockResolvedValueOnce(makeSnapshotResponse(4, 2, 6));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await act(async () => {
+        const result = harness.current.drawPreview();
+        await vi.advanceTimersByTimeAsync(15000);
+        expect(await result).toBe('failed');
+      });
+      expect(harness.current.previewError).toBeTruthy();
+      await act(async () => { await harness.current.drawPreview('new'); });
+      deliver(new ArrayBuffer(4 * CELL_BYTES));
+      await pending;
+      expect(canvas.putImageData).toHaveBeenCalledOnce();
+      expect(harness.current.actualLandPct).toBe('75.0');
+    } finally {
+      harness.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it('別画面の再生成時だけ古い盤面を消去し、手元で再取得した盤面は二重取得しない', async () => {
     const harness = mountHook('board-1');
     const canvas = makeMockCanvas();
@@ -100,7 +129,7 @@ describe('useAdminMapPreview', () => {
       deliver(makeSnapshotResponse(4, 2, 2));
       await pending;
     });
-    expect(canvas.width).toBe(4);
+    await vi.waitFor(() => expect(canvas.width).toBe(4));
     expect(harness.current.actualLandPct).toBe('25.0');
     await act(async () => {
       await harness.current.drawPreview('board-3');
