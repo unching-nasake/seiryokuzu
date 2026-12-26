@@ -127,7 +127,8 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
         r#"
         SELECT id, origin, target, attack_name, defense_name
         FROM campaigns
-        WHERE season_id = ? AND (attack_name IS NOT NULL OR defense_name IS NOT NULL)
+        WHERE season_id = ? AND (attack_name IS NOT NULL OR defense_name IS NOT NULL
+            OR EXISTS (SELECT 1 FROM war_members m WHERE m.war_id=campaigns.id AND m.protectorate_id IS NOT NULL))
         ORDER BY id ASC
         "#,
     )
@@ -143,7 +144,8 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
             SELECT wr.war_id, wr.fid, wr.attacking, wr.joined, wr.alive, wr.captured, wr.lost
             FROM war_roster wr
             JOIN campaigns c ON c.id = wr.war_id
-            WHERE c.season_id = ? AND (c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL)
+            WHERE c.season_id = ? AND (c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
+                OR EXISTS (SELECT 1 FROM war_members m WHERE m.war_id=c.id AND m.protectorate_id IS NOT NULL))
             ORDER BY wr.war_id ASC, wr.fid ASC
             "#,
         )

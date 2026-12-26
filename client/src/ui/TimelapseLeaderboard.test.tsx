@@ -3,6 +3,31 @@ import { expect, it, vi } from 'vitest';
 import { FakeDocument } from './testFakeDom';
 import { TimelapseLeaderboard } from './TimelapseLeaderboard';
 
+it('同盟なしの保護国防衛を情勢と出来事で一戦役として表示する', () => {
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  const root = doc.body as unknown as Element;
+  const draw = () => render(<TimelapseLeaderboard displayedFrameId={1}
+    state={{ frameId: 1, tickNumber: 1, prev: null, current: { totalLandCells: 10, occupiedCells: 0, entries: [] } }}
+    factionMap={new Map()} hasDiplomacyData lastEventId={1}
+    diplomacySnapshot={{ campaigns: [{ id: 7, origin: 1, target: 2, members: [] }],
+      wars: [2, 3].map(b => ({ a: 1, b, a_captures: 0, b_captures: 0, war_id: 7 })) }}
+    cumulativeEvents={[{ id: 1, tick_number: 1, kind: 'war_declared', faction_a: 1, faction_b: 2,
+      payload: { attacker: 1, defender: 2, auto_defenders: [3] }, created_at: 't' }]} />, root);
+  try {
+    draw();
+    const tab = (n: number) => doc.body.findAll(el => el.getAttribute('role') === 'tab')[n].click();
+    tab(1); draw();
+    expect(root.textContent).toContain('交戦中 (1)');
+    expect(root.textContent).toContain('勢力 #1 vs 勢力 #2');
+    tab(2); draw();
+    expect(root.textContent).toContain('防衛参戦 +1');
+  } finally {
+    render(null, root);
+    vi.unstubAllGlobals();
+  }
+});
+
 it('1,000件を40行ずつ表示し、新規イベントなしの100フレームで再整形しない', () => {
   const doc = new FakeDocument();
   vi.stubGlobal('document', doc);

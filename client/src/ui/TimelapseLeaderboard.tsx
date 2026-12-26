@@ -488,7 +488,7 @@ export function TimelapseLeaderboard({
       {effectiveTab === 'diplomacy' && (
         <div class="tl-dip-body">
           <section class="tl-dip-section">
-            <div class="tl-dip-section-title">交戦中 ({wars.length})</div>
+            <div class="tl-dip-section-title">交戦中 ({warsByCampaign.size + soloWars.length})</div>
             {wars.length === 0 ? (
               <div class="tl-dip-empty">進行中の戦争はありません</div>
             ) : (
@@ -496,7 +496,9 @@ export function TimelapseLeaderboard({
                 {campaigns.map((camp) => {
                   const campWars = warsByCampaign.get(camp.id) ?? [];
                   if (campWars.length === 0) return null;
-                  const title = `${camp.attack_name ?? '攻撃側'} vs ${camp.defense_name ?? '防衛側'}`;
+                  const attack = camp.attack_name ?? (camp.origin ? getFactionName(camp.origin) : '攻撃側');
+                  const defense = camp.defense_name ?? (camp.target ? getFactionName(camp.target) : '防衛側');
+                  const title = `${attack} vs ${defense}`;
                   return (
                     <div key={`camp-${camp.id}`} class="tl-campaign-group">
                       <div class="tl-campaign-title">{title}</div>

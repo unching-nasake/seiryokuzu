@@ -336,7 +336,7 @@ export function formatTimelapseEventSummary(
       const att = fname(p.attacker ?? event.faction_a);
       const def = fname(p.defender ?? event.faction_b);
       const defAllies = Array.isArray(p.auto_defenders) ? p.auto_defenders.length : 0;
-      const suffix = defAllies > 0 ? `（防衛同盟 +${defAllies}）` : '';
+      const suffix = defAllies > 0 ? `（防衛参戦 +${defAllies}）` : '';
       return { badge: '開戦', tone: 'war', text: `${att} が ${def} へ宣戦布告${suffix}` };
     }
     case 'war_pair_started':

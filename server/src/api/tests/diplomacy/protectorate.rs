@@ -311,6 +311,25 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
     assert_eq!(imm, vec![1, 2]);
     assert!(wait.is_empty());
 
+    // 同盟名が両方なくても、防衛名簿と交戦ペアを同じ戦役として撮影する。
+    for wait in [false, true] {
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+        sqlx::query("DELETE FROM alliance_members").execute(&mut *tx).await.unwrap();
+        if wait {
+            sqlx::query("INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at) VALUES(1,1,4,3,?)")
+                .bind(&now).execute(&mut *tx).await.unwrap();
+        }
+        let war = crate::db::wars::declare_at_tick(&mut tx, 1, 4, 2, &now, 1).await.unwrap();
+        let raw = crate::db::timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(&mut tx, 1, 1).await.unwrap();
+        let snap: crate::db::timelapse_diplomacy::TimelapseDiplomacySnapshot = serde_json::from_str(&raw).unwrap();
+        assert_eq!(snap.campaigns.len(), 1);
+        assert_eq!(snap.campaigns[0].members.len(), 3);
+        assert_eq!(snap.campaigns[0].id, war);
+        assert_eq!(snap.wars.len(), if wait { 1 } else { 2 });
+        assert!(snap.wars.iter().all(|w| w.war_id == Some(war)));
+        tx.rollback().await.unwrap();
+    }
+
     // 攻撃国(4)が保護国(2)へ宣戦布告
     let war_id = crate::db::wars::declare_at_tick(&mut conn, 1, 4, 2, &now, 1)
         .await
