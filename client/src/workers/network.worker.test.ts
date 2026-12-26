@@ -1074,6 +1074,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     const { createNetWorkerMessageHandler } = await import('../ui/hooks/gameWorkers/netWorkerHandler');
     const { deps, buffers, logicPostMessage } = makeDeps({
       wsGenRef: { current: 1 }, requestOverlayRedrawRef: { current: vi.fn() },
+      developmentGenRef: { current: 0 },
     });
     Object.assign(buffers, { boardWidth: 16, boardHeight: 16 });
     const cells = new Uint8Array(256);
@@ -1102,7 +1103,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     socket.onmessage!({ data: frame.buffer } as MessageEvent);
     for (const data of posted) handle({ data } as MessageEvent);
     expect(ready()).toBe(false);
-    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: false });
+    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: false, generation: 2 });
     posted.length = 0;
     release(new Response(new Uint8Array(256).fill(44), { headers: {
       'x-board-width': '16', 'x-board-height': '16', 'x-snapshot-version': '12',
@@ -1112,7 +1113,7 @@ describe('network.worker WebSocket connect timeout & resume recovery', () => {
     for (const data of posted) handle({ data } as MessageEvent);
     expect(ready()).toBe(true);
     expect(cells[0]).toBe(44);
-    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: true });
+    expect(logicPostMessage).toHaveBeenLastCalledWith({ type: 'devReady', ready: true, generation: 4 });
   });
 
   it('失効版より古い応答では開発だけ拒否し、完全版の再取得後に再開する', async () => {
