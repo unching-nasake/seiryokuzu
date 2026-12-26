@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_MULTI_SELECT_CELLS } from '../../../shared/multiPaint';
+import { MAX_MULTI_SELECT_CELLS, cellKey, resolveMultiSelectMaxCells } from '../../../shared/multiPaint';
 import { CELL_BYTES } from '../../../shared/protocol';
 import { createBoardBuffers } from '../../../shared/sab';
 import {
@@ -42,8 +42,14 @@ describe('複数選択のマスを指でなぞる', () => {
   const touch = (x: number) =>
     ({ pointerId: 1, pointerType: 'touch', clientX: x, clientY: 0 }) as PointerEvent;
 
-  function setupStroke() {
+  function setupStroke(width = 5, height = 1) {
     const deps = setup();
+    const buf = createBoardBuffers(width, height);
+    for (let i = 0; i < width * height; i++) buf.rawCells[i * CELL_BYTES] = 1;
+    deps.buffersRef.current = buf;
+    const state = deps.stateRef.current;
+    state.boardWidth = width;
+    state.boardHeight = height;
     const gen = { current: 0 };
     const cells = deps.multiSelectCellsRef.current;
     const renderer = {
@@ -58,17 +64,42 @@ describe('複数選択のマスを指でなぞる', () => {
     deps.multiSelectRectDragRef = { current: null };
     // コントローラーと同様、選択を変更するたびに世代を進める。
     deps.addMultiSelectCells = batch => {
-      for (const cell of batch) cells.set(cell.x, cell);
-      gen.current++;
-      return batch.length;
+      let changed = 0;
+      for (const cell of batch) {
+        const key = cellKey(cell.x, cell.y, width);
+        if (!(buf.rawCells[key * CELL_BYTES] & 1)) continue;
+        const prev = cells.get(key);
+        if (prev && (state.actionMode !== 0 || (prev.colorId ?? null) === (cell.colorId ?? null))) continue;
+        if (!prev && cells.size >= resolveMultiSelectMaxCells(state.season, state.user)) break;
+        cells.set(key, cell);
+        changed++;
+      }
+      if (changed) gen.current++;
+      return changed;
     };
     deps.removeMultiSelectCells = batch => {
-      for (const cell of batch) cells.delete(cell.x);
-      gen.current++;
-      return batch.length;
+      let changed = 0;
+      for (const cell of batch) if (cells.delete(cellKey(cell.x, cell.y, width))) changed++;
+      if (changed) gen.current++;
+      return changed;
     };
-    return { deps, gen, cells, renderer };
+    return { deps, gen, cells, renderer, buf };
   }
+
+  it.each([false, true])('変更のないマスと海を通過して次の陸まで継続する (解除=%s)', removing => {
+    const { deps, gen, cells, renderer, buf } = setupStroke();
+    buf.rawCells[3 * CELL_BYTES] = 0;
+    for (const x of removing ? [0, 4] : [1, 2]) cells.set(x, { x, y: 0, colorId: 12 });
+    handleMultiSelectPointerDown(deps, touch(0), false);
+    expect(gen.current).toBe(1);
+    handleMultiSelectPointerMove(deps, touch(2), renderer);
+    expect(gen.current).toBe(1);
+    handleMultiSelectPointerMove(deps, touch(3), renderer);
+    expect(gen.current).toBe(1);
+    handleMultiSelectPointerUp(deps, touch(4));
+    expect(gen.current).toBe(2);
+    expect([...cells.keys()].sort()).toEqual(removing ? [] : [0, 1, 2, 4]);
+  });
 
   it('飛び越したマスと指を離した位置まで追加し、逆になぞると解除できる', () => {
     const { deps, cells, renderer } = setupStroke();
