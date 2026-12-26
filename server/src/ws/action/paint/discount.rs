@@ -48,6 +48,7 @@ pub(in crate::ws::action) async fn preview_encirclement(
     state: &AppState,
     uid: i64,
     msg: ClientActionMsg,
+    is_batch: bool,
 ) -> Option<EncirclementPreview> {
     if matches!(msg.mode, crate::board::ActionMode::Recolor) {
         return None;
@@ -59,7 +60,7 @@ pub(in crate::ws::action) async fn preview_encirclement(
     let cost = state.current_cost_config();
     let capture_ticks = rules.encirclement_capture_ticks;
     let max_pct = cost.encirclement_attack_discount_pct;
-    let target = {
+    let (target, one_ap_actor) = {
         let board = state.board.read();
         let (x, y) = (msg.x as usize, msg.y as usize);
         if x >= board.width || y >= board.height {
@@ -73,20 +74,37 @@ pub(in crate::ws::action) async fn preview_encirclement(
         {
             return None;
         }
-        cell.faction_id
+        let candidate = if is_batch {
+            None
+        } else {
+            board.adjacent_one_ap_attacker(x, y, &cost)
+        };
+        (cell.faction_id, candidate)
     };
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT CASE WHEN w.faction_a = ?1 THEN w.faction_b ELSE w.faction_a END, u.faction_id
+    // 操作勢力の交戦行だけで支援の可能性を確認。候補なし・一括では副問い合わせを実行しない。
+    let rows: Vec<(i64, i64, bool)> = sqlx::query_as(
+        "SELECT CASE WHEN w.faction_a = ?1 THEN w.faction_b ELSE w.faction_a END, u.faction_id,
+                CASE WHEN u.faction_id = ?4 AND ?4 IN (w.faction_a, w.faction_b) THEN
+                    NOT EXISTS(SELECT 1 FROM alliance_members WHERE season_id=?3 AND faction_id=?4)
+                    AND NOT EXISTS(SELECT 1 FROM protectorates WHERE season_id=?3
+                                   AND (suzerain_faction_id=?4 OR protectorate_faction_id=?4))
+                ELSE 0 END
          FROM diplomacy_wars w JOIN users u ON u.id = ?2
          WHERE w.season_id = ?3 AND ?1 IN (w.faction_a, w.faction_b)
            AND u.ap > 0 AND u.faction_id IS NOT NULL AND u.faction_id != ?1",
     )
-    .bind(i64::from(target)).bind(uid).bind(version.0)
+    .bind(i64::from(target)).bind(uid).bind(version.0).bind(one_ap_actor)
     .fetch_all(&state.pool).await.ok()?;
-    if !rows.iter().any(|(enemy, actor)| enemy == actor) {
+    let (_, _, single_one_ap) = rows.iter().find(|(enemy, actor, _)| enemy == actor)?;
+    // 割引率をキャッシュせず、ロック取得後は常に正式評価する。待機中に2AP以上に
+    // 変わった場合も resolve_attack_discount が最新の盤面で包囲を再判定する。
+    if *single_one_ap && version == preview_version(state)
+        && snapshot == state.snapshot_version.load(Ordering::Acquire)
+        && cost == state.current_cost_config()
+    {
         return None;
     }
-    let enemies = rows.into_iter().filter_map(|(fid, _)| u16::try_from(fid).ok()).collect();
+    let enemies = rows.into_iter().filter_map(|(fid, _, _)| u16::try_from(fid).ok()).collect();
     let mut ports_unchanged = false;
     let mut ports = Vec::new();
     let mut port_global_ver = 0u64;
@@ -655,7 +673,10 @@ async fn evaluate_realtime_encirclement_discount(
     let capture_ticks = rules_cfg.encirclement_capture_ticks;
 
     #[cfg(test)]
-    let _ = super::super::PREVIEW_SCANS.try_with(|n| n.set(n.get()+1));
+    let _ = super::super::PREVIEW_SCANS.try_with(|n| {
+        let (early, locked) = n.get();
+        n.set((early + usize::from(is_preview), locked + usize::from(!is_preview)));
+    });
     let (diag, built_entries) = tokio::task::spawn_blocking(move || {
         // 呼び出し側がキャンセルされても計算終了まで枠を保持する。
         let _permit = preview_permit;

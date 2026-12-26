@@ -567,7 +567,7 @@ async fn process_cell_action_exec(
         if is_neutral_coast {
             paint::prewarm_neutral_port_seas_if_needed(state, uid, msg).await;
         }
-        paint::discount::preview_encirclement(state, uid, msg).await
+        paint::discount::preview_encirclement(state, uid, msg, batch_discount.is_some()).await
     };
     #[cfg(test)]
     if let Ok(gate) = PREVIEW_GATE.try_with(std::sync::Arc::clone) {
@@ -579,7 +579,7 @@ async fn process_cell_action_exec(
     // 競合時は一度だけロック外で再計算。再競合時は従来の確定判定に戻す。
     if preview.as_ref().is_some_and(|p| !p.is_current(state)) {
         drop(action_guard);
-        preview = paint::discount::preview_encirclement(state, uid, msg).await;
+        preview = paint::discount::preview_encirclement(state, uid, msg, batch_discount.is_some()).await;
         action_guard = state.action_mutex.lock().await;
     }
     if state.is_shutting_down() {
@@ -859,7 +859,7 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
 #[cfg(test)]
 tokio::task_local! { pub(crate) static PREVIEW_GATE: std::sync::Arc<tokio::sync::Barrier>; }
 #[cfg(test)]
-tokio::task_local! { pub(crate) static PREVIEW_SCANS: std::cell::Cell<usize>; }
+tokio::task_local! { pub(crate) static PREVIEW_SCANS: std::cell::Cell<(usize, usize)>; }
 
 #[cfg(test)]
 tokio::task_local! { pub(crate) static PREWARM_READS: std::cell::Cell<usize>; }
