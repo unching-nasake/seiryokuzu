@@ -80,7 +80,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ap_refill_halved: true,
       point_settlement_interval_ticks: 10,
       next_point_settlement_in_ticks: 4,
-      point_ap_distribution_cost: 10_000,
+      point_ap_distribution_cost: 1_099_999,
       point_ap_distribution_ticks: 100,
       point_ap_grant_cooldown_ticks: 10,
       ap_grant_cooldown_ticks: 3,
@@ -98,7 +98,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       ceasefire_proposals: [],
       truces: [],
       point_proposals: [
-        { id: 1, from_faction_id: 1, to_faction_id: 2, from_faction_name: '赤国', to_faction_name: '青国', amount: 300, created_at: '2026' },
+        { id: 1, from_faction_id: 1, to_faction_id: 2, from_faction_name: '赤国', to_faction_name: '青国', amount: 1_000_001, created_at: '2026' },
         { id: 2, from_faction_id: 2, to_faction_id: 1, from_faction_name: '青国', to_faction_name: '赤国', amount: 1_500, created_at: '2026' },
       ],
     };
@@ -139,9 +139,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(text).toContain('10KG');
     expect(text).toContain('1,000〜5,000 AP');
     expect(text).toContain('残り 3 Tick');
-    expect(text).toContain('300G');
+    expect(text).toContain('1,000,001G');
+    expect(text).toContain('1,099,999G');
     expect(text).toContain('残高不足');
-    expect(text).toContain('1.5KG');
+    expect(text).toContain('1,500G');
     expect(text).toContain('取り下げ');
     expect(text).not.toContain('満杯');
 
@@ -411,6 +412,14 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(checkOpts.expectedMemberCount).toBe(2);
     expect(checkOpts.checkOnly).toBe(true);
     expect(localStorage.length).toBe(0);
+    act(() => render(h(FactionPointsPanel, {
+      ...baseProps, pointUnit: 'PT', pointApDistributionCost: 1_099_999,
+      detail: { ...detail, points: 2_000_000 },
+    }), root));
+    const purchase = findAll(root as unknown as FakeEl, n => n.tagName === 'BUTTON' && n.textContent === 'APチャージ')[0];
+    act(() => emit(purchase, 'click'));
+    expect(root.textContent).toContain('1,099,999PT を消費');
+
   });
 
   it('見積もり未取得中は購入ボタンを無効化して送信せず、取得後に全条件を送る', async ({ onTestFinished }) => {

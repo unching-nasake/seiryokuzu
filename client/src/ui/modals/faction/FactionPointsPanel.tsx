@@ -14,6 +14,8 @@ import {
   PALETTE_HEX,
 } from '../../../shared/protocol';
 
+const formatPayment = (amount: number) => amount.toLocaleString('ja-JP');
+
 export interface PendingDistributionOp {
   scopeKey: string;
   opId: string;
@@ -365,7 +367,7 @@ export function FactionPointsPanel({
     if (!res.distributed) {
       return `${prefix ? `${prefix}: ` : ''}実配布APが0のため消費・待機は発生しませんでした（抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人）`;
     }
-    return `${prefix ? `${prefix}（` : ''}実付与合計: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人 / 1人あたり割当（上限適用前）: ${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPointsShort(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
+    return `${prefix ? `${prefix}（` : ''}実付与合計: ${res.actual_total_ap.toLocaleString()} AP / 抽選総AP: ${res.drawn_total_ap.toLocaleString()} / 対象: ${res.member_count}人 / 1人あたり割当（上限適用前）: ${res.per_member_ap.toLocaleString()} AP / 消費: ${formatPayment(res.spent_points)}${pointUnit}${prefix ? '）' : ''}`;
   };
 
   const handleConfirmDistribute = () => {
@@ -508,7 +510,7 @@ export function FactionPointsPanel({
         notifyTransfers();
         return api.sendFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
       },
-      `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} を送金しました`,
+      `「${targetName}」へ ${formatPayment(amount)}${pointUnit} を送金しました`,
       {
         onSuccess: () => {
           removeStoredPendingSendOp(op.scopeKey, op.opId);
@@ -540,7 +542,7 @@ export function FactionPointsPanel({
           idempotencyKey: op.opId,
           checkOnly: true,
         }),
-      `前回の送金は確定済みでした（「${targetName}」へ ${formatPointsShort(op.amount)}${pointUnit}）`,
+      `前回の送金は確定済みでした（「${targetName}」へ ${formatPayment(op.amount)}${pointUnit}）`,
       {
         allowWhenPhaseLocked: true,
         onSuccess: () => {
@@ -583,7 +585,7 @@ export function FactionPointsPanel({
         addStoredPendingRequestOp({ ...op, inFlight: true });
         return api.requestFactionPoints(targetId, amount, actor, { idempotencyKey: op.opId });
       },
-      `「${targetName}」へ ${formatPointsShort(amount)}${pointUnit} の支払いを要求しました`,
+      `「${targetName}」へ ${formatPayment(amount)}${pointUnit} の支払いを要求しました`,
       {
         onSuccess: () => {
           removeStoredPendingRequestOp(op.scopeKey, op.opId);
@@ -614,7 +616,7 @@ export function FactionPointsPanel({
           idempotencyKey: op.opId,
           checkOnly: true,
         }),
-      `前回の支払要求は確定済みでした（「${targetName}」へ ${formatPointsShort(op.amount)}${pointUnit}）`,
+      `前回の支払要求は確定済みでした（「${targetName}」へ ${formatPayment(op.amount)}${pointUnit}）`,
       {
         allowWhenPhaseLocked: true,
         onSuccess: () => {
@@ -770,7 +772,7 @@ export function FactionPointsPanel({
         <div class="muted-note" style={{ marginBottom: '6px' }}>
           消費ポイント:{' '}
           <strong title={`${distCost.toLocaleString()} ${pointUnit}`}>
-            {formatPointsShort(distCost)}
+            {formatPayment(distCost)}
             {pointUnit}
           </strong>
           （総AP抽選範囲: {rangeLabel} / 対象: {memberCount}人） ／ クールダウン: {cooldownConfig} Tick
@@ -822,7 +824,7 @@ export function FactionPointsPanel({
           >
             <div>
               <strong>
-                {formatPointsShort(distCost)}
+                {formatPayment(distCost)}
                 {pointUnit}
               </strong>{' '}
               を消費して、総AP抽選範囲 <strong>{rangeLabel}</strong>（{distTicks} Tick分）を対象メンバー{' '}
@@ -865,7 +867,7 @@ export function FactionPointsPanel({
           <div class="muted-note" style={{ marginTop: '4px', color: '#fca5a5' }}>
             ポイントが{' '}
             <span title={`${(distCost - points).toLocaleString()} ${pointUnit}`}>
-              {formatPointsShort(distCost - points)}
+              {formatPayment(distCost - points)}
               {pointUnit}
             </span>{' '}
             不足しています。
@@ -912,7 +914,7 @@ export function FactionPointsPanel({
                 <div>
                   「<strong>{labelName}</strong>」へ{' '}
                   <strong title={`${op.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(op.amount)}
+                    {formatPayment(op.amount)}
                     {pointUnit}
                   </strong>
                 </div>
@@ -967,7 +969,7 @@ export function FactionPointsPanel({
                 <div>
                   「<strong>{labelName}</strong>」へ{' '}
                   <strong title={`${op.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(op.amount)}
+                    {formatPayment(op.amount)}
                     {pointUnit}
                   </strong>{' '}
                   の支払要求
@@ -1086,7 +1088,7 @@ export function FactionPointsPanel({
                   )}
                   <strong>{p.to_faction_name}</strong> から{' '}
                   <strong title={`${p.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(p.amount)}
+                    {formatPayment(p.amount)}
                     {pointUnit}
                   </strong>{' '}
                   の支払い要求
@@ -1105,7 +1107,7 @@ export function FactionPointsPanel({
                       onClick={() =>
                         void runAction(
                           () => api.respondPointProposal(p.id, true, actor),
-                          `「${p.to_faction_name}」へ ${formatPointsShort(p.amount)}${pointUnit} を支払いました`
+                          `「${p.to_faction_name}」へ ${formatPayment(p.amount)}${pointUnit} を支払いました`
                         )
                       }
                     >
@@ -1163,7 +1165,7 @@ export function FactionPointsPanel({
                   )}
                   <strong>{p.from_faction_name}</strong> へ{' '}
                   <strong title={`${p.amount.toLocaleString()} ${pointUnit}`}>
-                    {formatPointsShort(p.amount)}
+                    {formatPayment(p.amount)}
                     {pointUnit}
                   </strong>{' '}
                   を要求中
