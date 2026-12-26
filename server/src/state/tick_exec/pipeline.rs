@@ -898,7 +898,8 @@ impl AppState {
         );
         let retired_enc;
         let (start_ver, dev_ver) = {
-            let mut board = self.board.write();
+            // index_chunk_ids は陸海・領有・中核の変化を含む。塗り手だけの差分も独立して判定。
+            let mut board = self.board.write_tick(&index_chunk_ids, &saved_painter_chunk_ids);
             if dev_changed {
                 let width = board.width;
                 let height = board.height;

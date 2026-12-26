@@ -1122,8 +1122,8 @@ pub async fn get_player_rankings(
         };
 
         let state_for_counts = Arc::clone(&state);
-        let counts = match tokio::task::spawn_blocking(move || {
-            state_for_counts.board.read().collect_painter_counts()
+        let (revision, counts) = match tokio::task::spawn_blocking(move || {
+            state_for_counts.board.painter_counts()
         })
         .await
         {
@@ -1201,7 +1201,7 @@ pub async fn get_player_rankings(
         if let Some(hook) = state.player_rankings_before_store_hook.lock().as_mut() {
             hook();
         }
-        if state.store_player_rankings_cache_if_fresh(season_id, epoch_before, json_bytes.clone()) {
+        if state.store_player_rankings_cache_if_fresh(revision, season_id, epoch_before, json_bytes.clone()) {
             return board_list_response(json_bytes, season_id, state.map_generation.load(Ordering::Acquire));
         }
         if attempt + 1 < MAX_RANKING_RETRIES {
