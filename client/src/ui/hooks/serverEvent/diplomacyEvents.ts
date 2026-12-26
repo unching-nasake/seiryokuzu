@@ -583,6 +583,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     );
     if (isAnnex && fromFid > 0) {
       deps.markActionNotificationsRead('ceasefire_offer', fromFid);
+      deps.markActionNotificationsRead('point_request', fromFid);
       for (const p of deps.stateRef.current.diplomacy.cession_proposals ?? []) {
         if (p.id !== propId && (p.from_faction_id === fromFid || p.to_faction_id === fromFid)) {
           deps.invalidateCessionProposal?.(p.id);
