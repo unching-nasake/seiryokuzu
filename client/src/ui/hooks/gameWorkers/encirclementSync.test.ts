@@ -155,12 +155,12 @@ describe('createEncirclementSyncController', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('集計中の503では再取得後にだけ反映する', async () => {
+  it.each([429, 502, 503, 504])('一時障害%sではRetry-After経過後にだけ反映する', async status => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal('window', globalThis);
       vi.stubGlobal('fetch', vi.fn()
-        .mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockResolvedValueOnce({ ok: false, status, headers: new Headers({ 'Retry-After': '5' }) })
         .mockResolvedValueOnce(makeJsonResponse({ board_version: 8, cells: [[5, 2, 4]] })));
       const postMessage = vi.fn();
       const ctrl = createEncirclementSyncController({
@@ -171,6 +171,8 @@ describe('createEncirclementSyncController', () => {
         unmountedRef: { current: false },
       });
       await ctrl.refreshEncirclementTicks();
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(fetch).toHaveBeenCalledTimes(1);
       expect(postMessage).not.toHaveBeenCalled();
       await vi.runAllTimersAsync();
       expect(postMessage).toHaveBeenCalledTimes(1);
