@@ -2018,3 +2018,25 @@ it('操作元の全既読・一括削除応答が遅れて新着が先着して�
   expect(c.notificationsRef.current.find((n) => n.title === 'ローカル通知')).toBeUndefined();
   expect(c.notificationsRef.current.find((n) => n.title === '新着ローカル通知')).toBeTruthy();
 });
+
+it.each([true, false])('履歴の強制更新503を同じ本人だけ再試行する 切替=%s', async switched => {
+  const user = { id: 1, permissions: {}, logout_id: 'displayed', faction_id: 2 };
+  const stateRef = { current: { user, season: { season_id: 1 }, diplomacy: {} } };
+  const c = setup({ stateRef: stateRef as never });
+  await c.fetchServerNotifications();
+  expect(c.notifServerSyncedKeyRef.current).toBeTruthy();
+  vi.mocked(api.listNotifications).mockRejectedValueOnce(new ApiError(503, 'busy')).mockResolvedValueOnce({
+    season_id: 1, unread_count: 1, items: [{ id: 2, title: '送金', message: '100', kind: 'info',
+      created_at: new Date().toISOString(), read: false, action_kind: null, action_target_id: null }],
+  });
+  c.scheduleNotifReconnectFetch('refresh');
+  c.scheduleNotifReconnectFetch('refresh');
+  await vi.advanceTimersToNextTimerAsync();
+  expect(c.notifServerSyncedKeyRef.current).toBeNull();
+  if (switched) user.id++;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(api.listNotifications).toHaveBeenCalledTimes(switched ? 2 : 3);
+  if (!switched) expect(c.notificationsRef.current).toEqual(expect.arrayContaining([
+    expect.objectContaining({ title: '送金', message: '100', read: false }),
+  ]));
+});

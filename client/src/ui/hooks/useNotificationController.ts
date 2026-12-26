@@ -328,6 +328,11 @@ export function useNotificationController({
   }, []);
 
   const notifFetchGenRef = useRef(0);
+  const historyRetry = useRef<{ timer: number; key: string; attempt: number; map?: number } | null>(null);
+  const cancelHistoryRetry = useCallback(() => {
+    if (historyRetry.current) window.clearTimeout(historyRetry.current.timer);
+    historyRetry.current = null;
+  }, []);
   const pendingWrites = useRef(new Set<Promise<unknown>>());
   const notifServerSyncedKeyRef = useRef<string | null>(null);
   const notifFetchInFlightKeyRef = useRef<string | null>(null);
@@ -365,6 +370,7 @@ export function useNotificationController({
   }, []);
 
   const clearNotifReconnectTimer = useCallback(() => {
+    cancelHistoryRetry();
     if (notifReconnectTimerRef.current !== null) {
       window.clearTimeout(notifReconnectTimerRef.current.timer);
       notifReconnectTimerRef.current = null;
@@ -378,6 +384,13 @@ export function useNotificationController({
       historyOnlyIds.current.clear();
     }
     const unlinkedOnly = reason === 'link';
+    if (!unlinkedOnly) {
+      notifServerSyncedKeyRef.current = null;
+      const { user, season } = stateRef.current;
+      if (reason === 'refresh' && user && historyRetry.current?.map === season.map_generation &&
+          historyRetry.current?.key === notificationHistoryKey(user, season.season_id)) return;
+      cancelHistoryRetry();
+    }
     if (!unlinkedOnly && notifFetchInFlightKeyRef.current !== null) {
       notifFetchGenRef.current++;
       notifFetchInFlightKeyRef.current = null;
@@ -1344,6 +1357,11 @@ export function useNotificationController({
       const id = curUser.logout_id;
       const expectedSeasonId = stateRef.current.season.season_id;
       const syncKey = notificationHistoryKey(curUser, expectedSeasonId);
+      const map = stateRef.current.season.map_generation;
+      const retry = historyRetry.current;
+      if (!opts?.force && retry?.key === syncKey && retry.map === map) return;
+      const attempt = retry?.key === syncKey && retry.map === map ? retry.attempt : 0;
+      cancelHistoryRetry();
       const nowMs = Date.now();
       if (
         !opts?.force &&
@@ -1356,7 +1374,7 @@ export function useNotificationController({
         return;
       }
       const gen = ++notifFetchGenRef.current;
-      if (notifServerSyncedKeyRef.current !== syncKey) notifServerSyncedKeyRef.current = null;
+      notifServerSyncedKeyRef.current = null;
       notifFetchInFlightKeyRef.current = syncKey;
       notifLastFetchAtRef.current = nowMs;
       try {
@@ -1375,11 +1393,11 @@ export function useNotificationController({
           stateRef.current.user.logout_id !== id ||
           stateRef.current.user.faction_id !== expectedFid ||
           stateRef.current.season.season_id !== expectedSeasonId ||
+          stateRef.current.season.map_generation !== map ||
           res.season_id !== expectedSeasonId
         ) {
           return;
         }
-        notifServerSyncedKeyRef.current = syncKey;
 
         const preserveUnmatchedIds = new Set<string>();
         for (const item of notificationsRef.current) {
@@ -1450,6 +1468,7 @@ export function useNotificationController({
 
         historyOwner.current = syncKey;
         setNotifications(merged);
+        notifServerSyncedKeyRef.current = syncKey;
         // 保存待ちの新着を一度だけまとめて再照合する。未保存のままでも再取得を繰り返さない。
         if (merged.some(n => preserveUnmatchedIds.has(n.id) &&
           (notifSeqMapRef.current.get(n.id) ?? 0) > lastLookupSeqRef.current)) {
@@ -1495,7 +1514,19 @@ export function useNotificationController({
           }
         }
       } catch (err) {
-        if (gen === notifFetchGenRef.current) resyncSession(err, id);
+        if (gen !== notifFetchGenRef.current || resyncSession(err, id)) return;
+        const current = () => !unmountedRef.current && gen === notifFetchGenRef.current &&
+          stateRef.current.season.map_generation === map && !!stateRef.current.user &&
+          notificationHistoryKey(stateRef.current.user, stateRef.current.season.season_id) === syncKey;
+        if (current() && attempt < 6 && (!(err instanceof ApiError) || err.status === 0 ||
+            err.status === 408 || err.status === 429 || err.status >= 500)) {
+          const timer = window.setTimeout(() => {
+            if (historyRetry.current?.timer !== timer) return;
+            if (current()) void fetchServerNotificationsRef.current({ force: true });
+            else cancelHistoryRetry();
+          }, Math.min(30000, 1000 * 2 ** attempt));
+          historyRetry.current = { timer, map, key: syncKey, attempt: attempt + 1 };
+        }
         // 一時的な通信失敗・レート制限時は既存のローカル履歴を維持する
       } finally {
         if (gen === notifFetchGenRef.current && notifFetchInFlightKeyRef.current === syncKey) {
