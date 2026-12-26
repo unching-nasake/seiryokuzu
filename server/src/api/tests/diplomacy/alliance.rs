@@ -136,6 +136,34 @@ async fn signed_wait_survives_loss_of_last_joint_battle_until_due() {
 }
 
 #[tokio::test]
+async fn unsigned_late_wait_survives_until_truce_expiry() {
+    let (state, addr, _) = alliance_fixture().await;
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(4,1,'D',4,4,'x')",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(2,1,'防衛',2)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,2,2),(1,2,4)",
+        "INSERT INTO diplomacy_truces VALUES(1,3,4,100,'2026')",
+    ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    use WarAction::*;
+    assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", Join { expected_immediate: None, expected_waiting: None }).await.status(), StatusCode::OK);
+    let waits = || sqlx::query_as::<_,(i64,i64)>("SELECT attacker,defender FROM war_wait").fetch_all(&state.pool);
+    assert_eq!(waits().await.unwrap(), vec![(3,4)]);
+    assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
+    assert_eq!(waits().await.unwrap(), vec![(3,4)]);
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM diplomacy_truces WHERE faction_a=3 AND faction_b=4").execute(&mut *tx).await.unwrap();
+    assert!(crate::db::wars::resume_at_tick(&mut tx, 1, 3, 4, 100).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(waits().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn campaign_countdown_lists_only_signed_fronts() {
     let (state, addr, _) = alliance_fixture().await;
     sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
@@ -407,9 +435,22 @@ async fn disband_requires_the_confirmed_leader_seat_after_rejoining() {
         ("tok_y", Transfer { alliance_id: 1, faction_id: 1, expected_member_id: Some(2), expected_target_member_id: Some(4) }),
     ] { assert_eq!(op(token, action).await.status(), StatusCode::OK); }
     let before = alliances::list(&state.pool, 1).await.unwrap();
+    // 正しい現役席では解散時に消えるデータも、古い確認では残る。
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(4,1,'D',4,4,'x'),(5,1,'E',5,5,'x')",
+        "INSERT INTO alliance_invites(season_id,alliance_id,faction_id) VALUES(1,1,4)",
+        "INSERT INTO alliance_requests(season_id,alliance_id,faction_id) VALUES(1,1,5)",
+    ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+    let effects = || sqlx::query_as::<_, (i64,i64,i64,i64)>(
+        "SELECT (SELECT id FROM alliance_invites WHERE faction_id=4),
+                (SELECT id FROM alliance_requests WHERE faction_id=5),
+                (SELECT count(*) FROM player_logs),(SELECT count(*) FROM user_notifications)"
+    ).fetch_one(&state.pool);
+    let initial = effects().await.unwrap();
     for expected_member_id in [None, Some(1)] {
         assert_eq!(op("tok_x", Disband { alliance_id: 1, expected_member_id }).await.status(), StatusCode::CONFLICT);
         assert_eq!(alliances::list(&state.pool, 1).await.unwrap(), before);
+        assert_eq!(effects().await.unwrap(), initial);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM alliance_cooldowns")
             .fetch_one(&state.pool).await.unwrap(), 0);
     }
