@@ -101,6 +101,40 @@ async fn declaration_after_alliance_joins_an_existing_front_without_new_round() 
 }
 
 #[tokio::test]
+async fn recording_keeps_merged_solo_fronts_and_archived_scores() {
+    let pool = init_memory_db().await.unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+        VALUES(1,1,'A',1,1,'2026'),(2,1,'B',2,2,'2026'),(3,1,'C',3,3,'2026')")
+        .execute(&mut *db).await.unwrap();
+    let first = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+    let second = wars::declare(&mut db, 1, 1, 3, "2027").await.unwrap();
+    sqlx::query("INSERT INTO alliances VALUES(1,1,'BC',1)").execute(&mut *db).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2),(1,1,3)")
+        .execute(&mut *db).await.unwrap();
+    wars::merge_related(&mut db, 1, Some("2028"), Some(1)).await.unwrap();
+    for ended in [false, true] {
+        if ended {
+            sqlx::query("UPDATE diplomacy_wars SET faction_a_captures=7 WHERE faction_b=2").execute(&mut *db).await.unwrap();
+            sqlx::query("DELETE FROM diplomacy_wars WHERE faction_b=2").execute(&mut *db).await.unwrap();
+        }
+        let raw = timelapse_diplomacy::capture_diplomacy_snapshot_json_in_tx(&mut db, 1, 1).await.unwrap();
+        let snap: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let fronts = snap["campaigns"].as_array().unwrap();
+        assert_eq!(fronts.len(), 2);
+        assert_eq!(fronts[0]["id"], first);
+        assert_eq!(fronts[1]["id"], second);
+        for f in fronts {
+            assert_eq!(f["parent_id"], first);
+            assert_eq!(f["parent_defense_name"], "BC");
+        }
+        assert_eq!(fronts[0]["archived"], ended);
+        assert_eq!(fronts[0]["members"][0]["captured"], if ended { 7 } else { 0 });
+        assert!(fronts[0].get("offers").is_none());
+    }
+}
+
+#[tokio::test]
 async fn merging_wars_counts_each_faction_once_and_keeps_individual_pairs() {
     let pool = init_memory_db().await.unwrap();
     let mut db = pool.acquire().await.unwrap();

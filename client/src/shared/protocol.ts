@@ -562,6 +562,7 @@ export interface TimelapseWarSnapshotEntry {
 }
 
 export interface TimelapseCampaignMemberEntry {
+  name?: string;
   fid: number;
   attacking: boolean;
   joined: boolean;
@@ -571,6 +572,10 @@ export interface TimelapseCampaignMemberEntry {
 }
 
 export interface TimelapseCampaignSnapshotEntry {
+  parent_id?: number;
+  parent_attack_name?: string;
+  parent_defense_name?: string;
+  archived?: boolean;
   id: number;
   origin?: number;
   target?: number;

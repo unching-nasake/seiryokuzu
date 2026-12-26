@@ -16,6 +16,8 @@ pub struct TimelapseWarSnapshotEntry {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TimelapseCampaignMemberEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub fid: i64,
     pub attacking: bool,
     pub joined: bool,
@@ -26,6 +28,14 @@ pub struct TimelapseCampaignMemberEntry {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TimelapseCampaignSnapshotEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_attack_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_defense_name: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
     pub id: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<i64>,
@@ -125,9 +135,15 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
 
     let campaign_rows = sqlx::query(
         r#"
-        SELECT id, origin, target, attack_name, defense_name
-        FROM campaigns
-        WHERE season_id = ? AND (attack_name IS NOT NULL OR defense_name IS NOT NULL)
+        SELECT c.id AS id, c.origin, c.target, c.attack_name, c.defense_name,
+               g.parent, g.attack_name parent_attack, g.defense_name parent_defense, 0 archived
+        FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
+        WHERE c.season_id = ?1
+        UNION ALL
+        SELECT war_id, archived->>'$.attacker', archived->>'$.defender',
+               archived->>'$.attack_name', archived->>'$.defense_name',
+               parent, attack_name, defense_name, 1
+        FROM campaign_groups WHERE season_id=?1 AND archived IS NOT NULL
         ORDER BY id ASC
         "#,
     )
@@ -140,11 +156,16 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
     if !campaign_rows.is_empty() {
         let member_rows = sqlx::query(
             r#"
-            SELECT wr.war_id, wr.fid, wr.attacking, wr.joined, wr.alive, wr.captured, wr.lost
+            SELECT wr.war_id, wr.fid, wr.attacking, wr.joined, wr.alive, wr.captured, wr.lost, wr.name
             FROM war_roster wr
             JOIN campaigns c ON c.id = wr.war_id
-            WHERE c.season_id = ? AND (c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL)
-            ORDER BY wr.war_id ASC, wr.fid ASC
+            WHERE c.season_id = ?1 AND wr.joined
+            UNION ALL
+            SELECT g.war_id, m.value->>'$.id', m.value->>'$.attacking', m.value->>'$.joined',
+                   m.value->>'$.alive', m.value->>'$.captured', m.value->>'$.lost', m.value->>'$.name'
+            FROM campaign_groups g, json_each(json_extract(g.archived,'$.members')) m
+            WHERE g.season_id=?1 AND g.archived IS NOT NULL
+            ORDER BY 1, 2
             "#,
         )
         .bind(season_id)
@@ -159,6 +180,7 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
                 .entry(wid)
                 .or_default()
                 .push(TimelapseCampaignMemberEntry {
+                    name: r.get("name"),
                     fid: r.get("fid"),
                     attacking: r.get::<i64, _>("attacking") != 0,
                     joined: r.get::<i64, _>("joined") != 0,
@@ -171,6 +193,10 @@ pub async fn capture_diplomacy_snapshot_json_in_tx(
             let id: i64 = r.get("id");
             campaigns.push(TimelapseCampaignSnapshotEntry {
                 id,
+                parent_id: r.get("parent"),
+                parent_attack_name: r.get("parent_attack"),
+                parent_defense_name: r.get("parent_defense"),
+                archived: r.get::<i64, _>("archived") != 0,
                 origin: r.get("origin"),
                 target: r.get("target"),
                 attack_name: r.get("attack_name"),

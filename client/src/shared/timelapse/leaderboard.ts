@@ -361,3 +361,38 @@ export function buildTimelapseAllianceLeaderboardRows(
     totalRowCount: aggregated.length,
   };
 }
+
+/** 確定済み戦績に、各戦線で交戦中のペアの戦績を一度だけ加算する。 */
+export function recordedCampaigns(
+  fronts: readonly import('../protocol').TimelapseCampaignSnapshotEntry[],
+  warsByCampaign: ReadonlyMap<number, readonly import('../protocol').TimelapseWarSnapshotEntry[]> = new Map(),
+) {
+  const groups = new Map<number, typeof fronts[number][]>();
+  for (const front of fronts) {
+    const id = front.parent_id ?? front.id;
+    const group = groups.get(id);
+    if (group) group.push(front);
+    else groups.set(id, [front]);
+  }
+  return Array.from(groups, ([id, sources]) => {
+    const scores = new Map<number, { captured: number; lost: number }>();
+    for (const source of sources) {
+      for (const m of source.members ?? []) {
+        if (!m.joined) continue;
+        const score = scores.get(m.fid) ?? { captured: 0, lost: 0 };
+        score.captured += m.captured;
+        score.lost += m.lost;
+        scores.set(m.fid, score);
+      }
+      for (const w of warsByCampaign.get(source.id) ?? []) {
+        const a = scores.get(w.a), b = scores.get(w.b);
+        if (!a || !b) continue;
+        a.captured += w.a_captures;
+        a.lost += w.b_captures;
+        b.captured += w.b_captures;
+        b.lost += w.a_captures;
+      }
+    }
+    return { id, sources, scores };
+  });
+}
