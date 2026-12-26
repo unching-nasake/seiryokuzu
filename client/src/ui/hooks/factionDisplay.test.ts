@@ -1,3 +1,5 @@
+import { handleFactionMemberServerEvent } from './serverEvent/factionMemberEvents';
+import { createMockDeps } from './processServerEvent.testHelpers';
 import { handleLifecycleNotificationServerEvent } from './serverEvent/lifecycleEvents';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../../shared/api';
@@ -74,7 +76,7 @@ it('詳細一覧反映後や破棄後は遅れた軽量応答を使わない', a
   const sync = createFactionDisplaySync(publish);
   sync.acceptBoard('2:3');
   sync.refresh();
-  sync.acceptDetails();
+  sync.acceptDetails(rows);
   await Promise.resolve();
   expect(publish).toHaveBeenLastCalledWith(null);
   sync.refresh();
@@ -109,7 +111,37 @@ it.each([true, false])('通知欠落時に同世代の旧名称を失効する�
   resolve(result);
   sync.acceptBoard('2:3');
   await vi.advanceTimersByTimeAsync(100);
+  sync.refreshForMetadata();
   expect(request).toHaveBeenCalledTimes(2);
   expect(publish).not.toHaveBeenCalledWith(rows);
   expect(publish).toHaveBeenLastCalledWith(next);
+});
+
+it('連続建国と独立を即時反映し、古いGETを拒否して最後の1回で不足を補う', async () => {
+  vi.useFakeTimers();
+  const publish = vi.fn();
+  const sync = createFactionDisplaySync(publish);
+  const deps = createMockDeps({ changeFactionDisplay: sync.change });
+  const added = [2, 3, 4].map(id => ({ id, name: '国' + id, color_id: id + 1 }));
+  const all = [...rows, ...added, { id: 5, name: '補完', color_id: 7 }];
+  let resolve!: (value: typeof result) => void;
+  const get = vi.spyOn(api, 'listFactionDisplay')
+    .mockImplementationOnce(() => new Promise(r => { resolve = r; }))
+    .mockResolvedValue({ ...result, rows: all });
+  sync.acceptBoard('2:3');
+  sync.acceptDetails(rows);
+  sync.refresh();
+  for (const f of added) {
+    handleFactionMemberServerEvent({ type: f.id === 3 ? 'faction_seceded' : 'faction_created',
+      faction_id: f.id, name: f.name, color_id: f.color_id, leader_user_id: 80 }, deps);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(publish).toHaveBeenLastCalledWith([...rows, ...added.slice(0, f.id - 1)]);
+  }
+  resolve(result);
+  await vi.advanceTimersByTimeAsync(59);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(publish).toHaveBeenLastCalledWith([...rows, ...added]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(publish).toHaveBeenLastCalledWith(all);
 });

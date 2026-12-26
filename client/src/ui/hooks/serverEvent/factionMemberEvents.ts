@@ -626,9 +626,19 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
     return true;
   }
 
-  if (e.type === 'faction_created') {
+  if (e.type === 'faction_created' || e.type === 'faction_seceded') {
     deps.listFactionsGenRef.current += 1;
-    deps.changeFactionDisplay?.();
+    const id = Number(e.faction_id);
+    const name = e.name;
+    const color_id = e.color_id;
+    deps.changeFactionDisplay?.(rows => {
+      if (!Number.isInteger(id) || id <= 0 || typeof name !== 'string' ||
+          !name.trim() || !Number.isInteger(color_id)) return rows;
+      return [...rows.filter(f => f.id !== id), { id, name, color_id }];
+    }, true);
+  }
+
+  if (e.type === 'faction_created') {
     if (e.name && deps.stateRef.current.user?.id !== Number(e.leader_user_id)) {
       deps.addToast(`新勢力「${e.name}」が設立されました`, 'info');
     } else if (deps.stateRef.current.user?.id === Number(e.leader_user_id)) {
@@ -640,8 +650,6 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
   }
 
   if (e.type === 'faction_seceded') {
-    deps.listFactionsGenRef.current += 1;
-    deps.changeFactionDisplay?.();
     const curUser = deps.stateRef.current.user;
     const newLeaderUid = Number(e.leader_user_id ?? 0);
     const originFid = Number(e.origin_faction_id ?? 0);

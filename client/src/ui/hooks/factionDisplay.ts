@@ -2,7 +2,7 @@ import { api } from '../../shared/api';
 import type { FactionDisplay } from '../../shared/protocol';
 
 type DisplayList = Awaited<ReturnType<typeof api.listFactionDisplay>>;
-export type DisplayChange = (update?: (rows: FactionDisplay[]) => FactionDisplay[]) => void;
+export type DisplayChange = (update?: (rows: FactionDisplay[]) => FactionDisplay[], refill?: boolean) => void;
 
 /** 盤面と公開一覧の到着順を吸収する。詳細一覧が同じ盤面で確定した後は詳細を使う。 */
 export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null) => void) {
@@ -13,8 +13,12 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
+  let eventVersion = 0;
+  let gapRefresh = false;
 
   function cancel() {
+    eventVersion++;
+    gapRefresh = false;
     request?.abort();
     request = undefined;
     pending = undefined;
@@ -91,24 +95,34 @@ export function createFactionDisplaySync(publish: (rows: FactionDisplay[] | null
     }
   }
 
-  const change: DisplayChange = update => {
+  const change: DisplayChange = (update, refill = false) => {
     const incomplete = request || pending || timer !== undefined;
     cancel();
-    if (current && update) show(update(current));
-    if (!update) {
-      // イベント欠落後は同じ盤面でも取得済みの保留結果を使わない。
+    // 盤面待ちの通知には世代がないため、受理後に異なる盤面へ持ち越さない。
+    if (board && current && update) show(update(current));
+    if (!update || refill || incomplete) {
+      // 連続した建国・独立は最後の通知から一度だけ補完する。
+      gapRefresh = !update;
+      const version = eventVersion;
       timer = setTimeout(() => {
+        if (version !== eventVersion) return;
         timer = undefined;
         refresh();
       }, 100);
-    } else if (incomplete) refresh();
+    }
   };
 
   return {
     refresh, acceptBoard, change, cancel,
-    acceptDetails() {
+    refreshForMetadata() {
+      // 欠落通知による全体再同期は、同じ通知で予約した補完と重ねない。
+      if (!gapRefresh) refresh();
+      gapRefresh = false;
+    },
+    acceptDetails(rows: FactionDisplay[]) {
       cancel();
-      show(null);
+      current = rows;
+      publish(null);
     },
   };
 }

@@ -1163,7 +1163,7 @@ export function useMetadataSync({
     listFactionsFailedRef.current = false;
     factionRetryCountRef.current = 0;
     clearFactionRetry();
-    display.acceptDetails();
+    display.acceptDetails(rows);
     setFactions(rows);
   }, [clearFactionRetry, display, setFactions, stateRef]);
 
@@ -1229,7 +1229,7 @@ export function useMetadataSync({
       };
       try {
       const onlineGen = onlineCountWsGenRef?.current;
-      display.refresh();
+      display.refreshForMetadata();
       const seasonRequest = api.getSeasonStatus();
       const remaining = Promise.allSettled([
         api.listFactions().then((list) => {
