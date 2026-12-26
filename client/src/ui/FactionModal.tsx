@@ -307,6 +307,19 @@ export function FactionModal({
     return `${pct}|${rels}`;
   }, [myFactionId, diplomacy.protectorate_point_tribute_pct, diplomacy.protectorates]);
 
+  useLayoutEffect(() => {
+    if (factionTab !== 'points' || timelapseMode || !subscribeGeography || myFactionId <= 0) return;
+    const related = new Set([myFactionId]);
+    for (const rel of diplomacy.protectorates ?? []) {
+      if (rel.suzerain_faction_id === myFactionId) related.add(rel.protectorate_faction_id);
+    }
+    return subscribeGeography(ids => {
+      if (ids && !ids.some(id => related.has(id))) return;
+      if (detailRunning.current) pointsPending.current = true;
+      else void loadFactionDetail(myFactionId, true);
+    });
+  }, [factionTab, timelapseMode, subscribeGeography, myFactionId, diplomacy.protectorates, loadFactionDetail]);
+
   const prevFactionIdRef = useRef<number>(-1);
   const prevRefreshSeqRef = useRef<number>(refreshSeq);
   const prevPointsRef = useRef(pointRefreshSeq);
