@@ -856,12 +856,12 @@ export function HoverInspectorPanel({
                 <strong
                   title={
                     upkeepVal !== undefined
-                      ? `維持費 -${upkeepVal.toLocaleString()} ${pointUnit}/${settlementInterval}T`
+                      ? `維持費 -${upkeepVal.toLocaleString()} ${pointUnit}`
                       : undefined
                   }
                 >
                   {upkeepVal !== undefined
-                    ? `-${formatPointsShort(upkeepVal)} ${pointUnit}/${settlementInterval}T`
+                    ? `-${formatPointsShort(upkeepVal)} ${pointUnit}`
                     : '計算中...'}
                 </strong>
               </div>

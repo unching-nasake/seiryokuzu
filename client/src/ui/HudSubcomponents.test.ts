@@ -720,7 +720,8 @@ describe('HoverInspectorPanel 所有勢力の同盟名表示', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(fetchMeta).toHaveBeenCalledTimes(1);
-      expect(root.textContent).toContain('維持費-1.2K pt/10T');
+      expect(root.textContent).toContain('維持費-1.2K pt');
+      expect(root.textContent).not.toContain('/10T');
       expect(root.textContent).not.toContain('維持費 -1.2K');
       expect(root.textContent).not.toContain('開発度');
       expect(root.textContent).not.toContain('開発不可');
