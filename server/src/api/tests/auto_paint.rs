@@ -1305,6 +1305,35 @@ async fn update_auto_paint_partial_merge_and_same_field_version_conflict() {
     assert_eq!(save(update(v + 1, 3)).await.status(), StatusCode::CONFLICT);
     assert_eq!(save(update(v + 2, 3)).await.status(), StatusCode::OK);
 
+    // 編集開始後に切断し、Botが平時の方針に戻してから再接続する。
+    let enabled = body_2000_check(save(AutoPaintConfigPayload {
+        base_version: Some(v + 3), enabled: Some(true), reserve_ap: Some(1), ..old()
+    }).await).await;
+    let draft = enabled["auto_paint_version"].as_u64().unwrap();
+    for (online, expected) in [(true, 0), (false, 1), (false, 0)] {
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        let mut connected = std::collections::HashSet::new();
+        if online { connected.insert(uid); }
+        let changed = crate::debug_bot::strategy::apply_auto_paint_strategy_updates(
+            &mut tx, 1, &Default::default(), &Default::default(), &Default::default(),
+            &Default::default(), &Default::default(), None, &Default::default(), &connected, 100,
+        ).await.unwrap();
+        assert_eq!(changed, expected);
+        tx.commit().await.unwrap();
+    }
+    let reserve = |version| AutoPaintConfigPayload {
+        base_version: Some(version), reserve_ap: Some(10), ..old()
+    };
+    assert_eq!(save(reserve(draft)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(save(update(draft, 4)).await.status(), StatusCode::CONFLICT);
+    let unrelated = save(AutoPaintConfigPayload {
+        base_version: Some(draft), target_layers: Some(3), ..old()
+    }).await;
+    assert_eq!(unrelated.status(), StatusCode::OK);
+    let latest = body_2000_check(unrelated).await["auto_paint_version"].as_u64().unwrap();
+    assert_eq!(latest, draft + 2);
+    assert_eq!(save(reserve(latest)).await.status(), StatusCode::OK);
+
 }
 
 #[tokio::test]

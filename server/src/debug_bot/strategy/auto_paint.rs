@@ -30,22 +30,23 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
 
     // 所属かつ自動塗り有効なユーザーを取得
     let user_rows = sqlx::query(
-        "SELECT id, faction_id, ap FROM users
+        "SELECT id, faction_id, auto_paint_versions, auto_paint_mode, auto_paint_targets,
+                auto_paint_strategy, auto_paint_strategy_faction_id, auto_paint_ap_mode,
+                auto_paint_reserve_ap FROM users
          WHERE faction_id > 0 AND auto_paint_enabled = 1
          ORDER BY faction_id ASC, id ASC",
     )
     .fetch_all(&mut *tx)
     .await?;
 
-    let mut members_by_fid: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    let mut members_by_fid: BTreeMap<i64, Vec<sqlx::sqlite::SqliteRow>> = BTreeMap::new();
     for row in user_rows {
         let uid: i64 = row.get("id");
         if online_user_ids.contains(&uid) {
             continue;
         }
         let fid: i64 = row.get("faction_id");
-        let ap: i64 = row.get("ap");
-        members_by_fid.entry(fid).or_default().push((uid, ap));
+        members_by_fid.entry(fid).or_default().push(row);
     }
 
     let mut updated = 0usize;
@@ -92,30 +93,8 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                 };
                 reserve.min(normal_cap)
             };
-            for (uid, _ap) in members {
-                let res = sqlx::query(
-                    "UPDATE users
-                     SET auto_paint_mode = 'all',
-                         auto_paint_targets = '{}',
-                         auto_paint_strategy = 'default',
-                         auto_paint_strategy_faction_id = 0,
-                         auto_paint_ap_mode = 'reserve',
-                         auto_paint_reserve_ap = ?
-                     WHERE id = ?
-                       AND (auto_paint_mode != 'all'
-                            OR auto_paint_strategy != 'default'
-                            OR auto_paint_strategy_faction_id != 0
-                            OR auto_paint_ap_mode != 'reserve'
-                            OR auto_paint_reserve_ap != ?)",
-                )
-                .bind(reserve_ap)
-                .bind(uid)
-                .bind(reserve_ap)
-                .execute(&mut *tx)
-                .await?;
-                if res.rows_affected() > 0 {
-                    updated += 1;
-                }
+            for row in members {
+                updated += save_strategy(tx, row, "all", "{}", "default", 0, reserve_ap).await?;
             }
             continue;
         }
@@ -224,7 +203,7 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
 
         let mut assigned_expand = false;
         let mut assigned_targeted = false;
-        for (idx, (uid, _ap)) in members.into_iter().enumerate() {
+        for (idx, row) in members.into_iter().enumerate() {
             let (mode, targets, strategy, strategy_fid) = if idx < defend_count {
                 ("all", "{}".to_string(), "defend", 0i64)
             } else if prefer_unclaimed_over_remote_war
@@ -247,40 +226,43 @@ pub(crate) async fn apply_auto_paint_strategy_updates(
                 ("all", "{}".to_string(), "invade", focus_enemy)
             };
 
-            let res = sqlx::query(
-                "UPDATE users
-                 SET auto_paint_mode = ?,
-                     auto_paint_targets = ?,
-                     auto_paint_strategy = ?,
-                     auto_paint_strategy_faction_id = ?,
-                     auto_paint_ap_mode = 'reserve',
-                     auto_paint_reserve_ap = ?
-                 WHERE id = ?
-                   AND (auto_paint_mode != ?
-                        OR auto_paint_targets != ?
-                        OR auto_paint_strategy != ?
-                        OR auto_paint_strategy_faction_id != ?
-                        OR auto_paint_ap_mode != 'reserve'
-                        OR auto_paint_reserve_ap != ?)",
-            )
-            .bind(mode)
-            .bind(&targets)
-            .bind(strategy)
-            .bind(strategy_fid)
-            .bind(reserve_ap)
-            .bind(uid)
-            .bind(mode)
-            .bind(&targets)
-            .bind(strategy)
-            .bind(strategy_fid)
-            .bind(reserve_ap)
-            .execute(&mut *tx)
-            .await?;
-            if res.rows_affected() > 0 {
-                updated += 1;
-            }
+            updated += save_strategy(tx, row, mode, &targets, strategy, strategy_fid, reserve_ap).await?;
         }
     }
 
     Ok(updated)
+}
+
+// 同一TXで取得済みの値と比較し、所属リセットを含む他項目の版を維持する。
+async fn save_strategy(
+    tx: &mut SqliteConnection, row: sqlx::sqlite::SqliteRow, mode: &str, targets: &str,
+    strategy: &str, target: i64, reserve: i64,
+) -> Result<usize, sqlx::Error> {
+    let mut tracker = row.try_get::<sqlx::types::Json<crate::state::AutoPaintVersionTracker>, _>(
+        "auto_paint_versions",
+    )?.0;
+    let next = tracker.version.saturating_add(1);
+    let mut changed = false;
+    for (field, differs) in [
+        (&mut tracker.mode, row.get::<&str, _>("auto_paint_mode") != mode),
+        (&mut tracker.targets, row.get::<&str, _>("auto_paint_targets") != targets),
+        (&mut tracker.strategy, row.get::<&str, _>("auto_paint_strategy") != strategy),
+        (&mut tracker.strategy_faction_id, row.get::<i64, _>("auto_paint_strategy_faction_id") != target),
+        (&mut tracker.ap_mode, row.get::<&str, _>("auto_paint_ap_mode") != "reserve"),
+        (&mut tracker.reserve_ap, row.get::<i64, _>("auto_paint_reserve_ap") != reserve),
+    ] {
+        if differs {
+            *field = next;
+            changed = true;
+        }
+    }
+    if !changed { return Ok(0); }
+    tracker.version = next;
+    sqlx::query(
+        "UPDATE users SET auto_paint_mode=?, auto_paint_targets=?, auto_paint_strategy=?,
+         auto_paint_strategy_faction_id=?, auto_paint_ap_mode='reserve', auto_paint_reserve_ap=?,
+         auto_paint_versions=? WHERE id=?"
+    ).bind(mode).bind(targets).bind(strategy).bind(target).bind(reserve)
+        .bind(sqlx::types::Json(tracker)).bind(row.get::<i64, _>("id")).execute(tx).await?;
+    Ok(1)
 }
