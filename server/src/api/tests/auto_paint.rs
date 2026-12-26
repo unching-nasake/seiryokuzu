@@ -738,6 +738,51 @@ async fn update_auto_paint_ap_mode_pct_steps_and_reserve_validation() {
 }
 
 #[tokio::test]
+async fn update_auto_paint_ap_mode_ignores_hidden_ratio_reserve() {
+    let pool = init_memory_db().await.unwrap();
+    let state = Arc::new(AppState::new(test_config(), pool,
+        Board::from_terrain(50, 50, &vec![1; 2500]), MapGenParams::default_with_seed(1), 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let addr = SocketAddr::from(([127, 0, 0, 32], 10000));
+    insert_test_user(&state.pool, "ap_mode_u", "tok_ap_mode").await;
+    for sql in [
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(1,1,'A',1,1,'x')",
+        "INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,1,'x')",
+        "UPDATE users SET faction_id=1, auto_paint_reserve_ap=60",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    // 旧端末が非表示の0を添えても、版の有無にかかわらず温存額とその版を維持する。
+    let mut version = 0;
+    let before = version;
+    for with_version in [false, true] {
+        let res = update_auto_paint(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ap_mode"),
+            Json(AutoPaintConfigPayload {
+                expected_faction_id: Some(1), base_version: with_version.then_some(version),
+                ap_mode: Some(crate::board::AutoPaintApMode::Ratio), pct: Some(25),
+                reserve_ap: Some(0), ..Default::default()
+            })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_2000_check(res).await;
+        assert_eq!(body["auto_paint_reserve_ap"], 60);
+        version = body["auto_paint_version"].as_u64().unwrap();
+    }
+    for (ap_mode, amount, base) in [
+        (None, 0, before),
+        (None, 60, version + 1),
+        (Some(crate::board::AutoPaintApMode::Reserve), 0, version + 2),
+    ] {
+        let res = update_auto_paint(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ap_mode"),
+            Json(AutoPaintConfigPayload {
+                expected_faction_id: Some(1), base_version: Some(base), ap_mode,
+                reserve_ap: Some(amount), ..Default::default()
+            })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_2000_check(res).await["auto_paint_reserve_ap"], amount);
+    }
+}
+
+#[tokio::test]
 async fn update_auto_paint_broadcasts_sync_event_to_all_user_ws_connections() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);

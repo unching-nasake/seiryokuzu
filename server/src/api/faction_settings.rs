@@ -1200,8 +1200,12 @@ pub async fn update_auto_paint(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(payload): Json<AutoPaintConfigPayload>,
+    Json(mut payload): Json<AutoPaintConfigPayload>,
 ) -> Response {
+    // 旧割合画面が添える非表示の温存額は、検証・競合判定・保存の対象外。
+    if payload.ap_mode == Some(crate::board::AutoPaintApMode::Ratio) {
+        payload.reserve_ap = None;
+    }
     let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
         Ok(id) => id,
         Err(r) => return r,
