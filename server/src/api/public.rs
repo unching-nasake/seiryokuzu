@@ -1739,6 +1739,15 @@ pub async fn get_board_encirclement(
     let attack_discount_pct = state.current_cost_config().encirclement_attack_discount_pct;
     // 陥落のみ無効・包囲攻撃ボーナス有効時のみ、経過Tickとは別に現在の成立包囲セルを返す
     let need_active_cells = capture_ticks == 0 && attack_discount_pct > 0;
+    let stale = move |s: &AppState| {
+        s.snapshot_version.load(Ordering::Acquire) != version_before
+            || s.diplomacy_cache_epoch.load(Ordering::Acquire) != diplomacy_before
+            || s.encirclement_cache_epoch.load(Ordering::Acquire) != epoch_before
+            || s.current_season_id() != season_id
+            || s.map_generation.load(Ordering::Acquire) != map_gen
+            || s.current_game_rules() != rules_cfg
+            || s.current_cost_config().encirclement_attack_discount_pct != attack_discount_pct
+    };
     let mut force_classify = false;
     let mut attempt = 0u8;
     let (board_version, json_vec) = loop {
@@ -1786,6 +1795,10 @@ pub async fn get_board_encirclement(
             gate.wait().await;
         }
 
+        // 同じ開始版での再試行では復旧しない。待機中の要求に更新ロックを譲る。
+        if stale(&state) {
+            return api_err(StatusCode::SERVICE_UNAVAILABLE, "包囲状態更新中です。再取得してください");
+        }
         let state_bg = Arc::clone(&state);
         let built = match tokio::task::spawn_blocking(move || {
             // 盤面読み取りロック内では版番号と必要なスナップショットの取得だけを行い、
@@ -1795,6 +1808,7 @@ pub async fn get_board_encirclement(
                 let board_version = state_bg
                     .snapshot_version
                     .load(std::sync::atomic::Ordering::Acquire);
+                if stale(&state_bg) { return Ok(None); }
                 let raw_enc_entries: Vec<(usize, u16, u8)> = board
                     .cell_encirclement
                     .iter()
@@ -1808,6 +1822,8 @@ pub async fn get_board_encirclement(
                 let classify_snapshot = if !raw_enc_entries.is_empty()
                     || (need_active_cells && !wars_for_active.is_empty())
                 {
+                    #[cfg(test)]
+                    state_bg.encirclement_copies.fetch_add(1, Ordering::Relaxed);
                     Some((
                         board.cells.clone(),
                         board.width,
@@ -1891,7 +1907,7 @@ pub async fn get_board_encirclement(
             break v;
         }
         attempt += 1;
-        if attempt >= 3 {
+        if stale(&state) || attempt >= 3 {
             return api_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "包囲状態更新中です。再取得してください",

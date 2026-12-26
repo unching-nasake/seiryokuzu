@@ -376,6 +376,8 @@ pub struct AppState {
     preview_last_paint: DashMap<u16, u64>,
     #[cfg(test)]
     pub economy_reads: AtomicU64,
+    #[cfg(test)]
+    pub encirclement_copies: AtomicU64,
     // 勢力ごとに直近の確定版だけ保持し、認可結果や会員情報は共有しない。
     pub(crate) detail_economy: DashMap<u16, (
         crate::api::FactionReadVersion, GameRulesConfig, CostConfig,
@@ -734,6 +736,8 @@ impl AppState {
             preview_last_paint: DashMap::new(),
             #[cfg(test)]
             economy_reads: AtomicU64::new(0),
+            #[cfg(test)]
+            encirclement_copies: AtomicU64::new(0),
             detail_economy: DashMap::new(),
             factions_refresh_lock: tokio::sync::Mutex::new(()),
             factions_cache: parking_lot::RwLock::new(None),

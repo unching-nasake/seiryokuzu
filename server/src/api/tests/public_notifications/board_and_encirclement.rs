@@ -725,6 +725,25 @@ async fn encirclement_fixture() -> (Arc<AppState>, SocketAddr, usize, usize) {
 }
 
 #[tokio::test]
+async fn stale_paint_skips_copy_and_releases_reader() {
+    let (state, ip, _, _) = encirclement_fixture().await;
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let read = || get_board_encirclement(ConnectInfo(ip), State(state.clone()), HeaderMap::new());
+    let first = crate::api::public::ENCIRCLEMENT_READ_GATE.scope(gate.clone(), read());
+    let update = async {
+        gate.wait().await;
+        state.bump_board_version_n(1);
+        gate.wait().await;
+    };
+    let (first, (), second) = tokio::join!(biased; first, update, read());
+    assert_eq!(first.status(),StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(second.status(),StatusCode::OK);
+    assert_eq!(state.encirclement_copies.load(std::sync::atomic::Ordering::Relaxed),1);
+    let bytes = |r: axum::response::Response| axum::body::to_bytes(r.into_body(),usize::MAX);
+    assert_eq!(bytes(second).await.unwrap(),bytes(read().await).await.unwrap());
+}
+
+#[tokio::test]
 async fn get_board_encirclement_rejects_war_read_before_ceasefire() {
     let (state, ip, idx, _) = encirclement_fixture().await;
     let gate = Arc::new(tokio::sync::Barrier::new(2));
@@ -744,6 +763,7 @@ async fn get_board_encirclement_rejects_war_read_before_ceasefire() {
     let (resp, ()) = tokio::join!(request, ceasefire);
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(state.encirclement_cache.read().is_none());
+    assert_eq!(state.encirclement_copies.load(std::sync::atomic::Ordering::Relaxed), 0);
     let retry = get_board_encirclement(ConnectInfo(ip), State(state), HeaderMap::new()).await;
     assert_eq!(retry.status(), StatusCode::OK);
     let body = axum::body::to_bytes(retry.into_body(), usize::MAX).await.unwrap();
