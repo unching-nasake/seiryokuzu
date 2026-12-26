@@ -39,6 +39,7 @@ use tokio::sync::{broadcast, mpsc, watch, Notify};
 
 mod auto_paint;
 mod cache;
+use cache::LiveBoard;
 mod client_meta;
 mod notifications;
 pub use notifications::{CoreAttackBatchNotifyReservation, CoreAttackDbNotifyReservation};
@@ -175,7 +176,7 @@ pub const MAX_PENDING_RECOLOR_LOGS: usize = 4096;
 pub struct AppState {
     pub config: Config,
     pub pool: SqlitePool,
-    pub board: Arc<RwLock<Board>>,
+    pub board: Arc<LiveBoard>,
     pub map_params: RwLock<MapGenParams>,
     pub ap_config: RwLock<ApConfig>,
     pub cost_config: RwLock<CostConfig>,
@@ -547,7 +548,7 @@ impl AppState {
         Self {
             config,
             pool,
-            board: Arc::new(RwLock::new(board)),
+            board: Arc::new(LiveBoard::new(board)),
             map_params: RwLock::new(map_params),
             ap_config: RwLock::new(ApConfig::default()),
             cost_config: RwLock::new(CostConfig::default()),

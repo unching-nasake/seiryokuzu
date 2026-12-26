@@ -1,5 +1,79 @@
 use super::*;
 
+struct PainterCounts {
+    revision: u64,
+    counts: Arc<HashMap<u32, u32>>,
+}
+
+/// 公開盤面の書き込み入口で版を進める。通常塗りではランキングの DB 世代が変わらず、
+/// 塗り手のみの変更では配信用の盤面版も変わらないため、どちらにも依存しない。
+pub struct LiveBoard {
+    inner: RwLock<Board>,
+    revision: AtomicU64,
+    painters: Mutex<Option<PainterCounts>>,
+    #[cfg(test)]
+    pub(crate) scans: AtomicU64,
+}
+
+impl LiveBoard {
+    pub(super) fn new(board: Board) -> Self {
+        Self {
+            inner: RwLock::new(board),
+            revision: AtomicU64::new(0),
+            painters: Mutex::new(None),
+            #[cfg(test)]
+            scans: AtomicU64::new(0),
+        }
+    }
+
+    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, Board> {
+        self.inner.read()
+    }
+
+    #[cfg(test)]
+    pub fn try_read(&self) -> Option<parking_lot::RwLockReadGuard<'_, Board>> {
+        self.inner.try_read()
+    }
+
+    pub fn get_mut(&mut self) -> &mut Board {
+        self.revision.fetch_add(1, Ordering::Release);
+        self.inner.get_mut()
+    }
+
+    pub fn write(&self) -> parking_lot::RwLockWriteGuard<'_, Board> {
+        let guard = self.inner.write();
+        self.revision.fetch_add(1, Ordering::Release);
+        guard
+    }
+
+    // 静止 Tick も配列を差し替えるが、集計対象のチャンクがなければ同じ版を維持する。
+    pub(crate) fn write_tick(
+        &self,
+        index: &[usize],
+        painters: &[usize],
+    ) -> parking_lot::RwLockWriteGuard<'_, Board> {
+        if index.is_empty() && painters.is_empty() {
+            self.inner.write()
+        } else {
+            self.write()
+        }
+    }
+
+    pub(crate) fn painter_counts(&self) -> (u64, Arc<HashMap<u32, u32>>) {
+        let board = self.read();
+        let revision = self.revision.load(Ordering::Acquire);
+        let mut cache = self.painters.lock();
+        if let Some(hit) = cache.as_ref().filter(|hit| hit.revision == revision) {
+            return (revision, Arc::clone(&hit.counts));
+        }
+        #[cfg(test)]
+        self.scans.fetch_add(1, Ordering::Relaxed);
+        let counts = Arc::new(board.collect_painter_counts());
+        *cache = Some(PainterCounts { revision, counts: Arc::clone(&counts) });
+        (revision, counts)
+    }
+}
+
 impl AppState {
     /// 起動エポックを上位32ビットに設定して再起動を跨いだ盤面バージョンの単調増加を保証する
     pub fn init_snapshot_version_for_boot(&self, boot_epoch: u64) {
@@ -385,12 +459,14 @@ impl AppState {
     /// 読み取り開始前からキャッシュ無効化やシーズン切替、進行中更新が起きていない場合のみプレイヤーランキングキャッシュへ格納する
     pub fn store_player_rankings_cache_if_fresh(
         &self,
+        board_revision: u64,
         season_id: i64,
         epoch_before: u64,
         json_bytes: Bytes,
     ) -> bool {
         let mut guard = self.player_rankings_cache.write();
-        if self.player_rankings_inflight_mutations.load(Ordering::Acquire) > 0
+        if self.board.revision.load(Ordering::Acquire) != board_revision
+            || self.player_rankings_inflight_mutations.load(Ordering::Acquire) > 0
             || self.player_rankings_cache_epoch.load(Ordering::Acquire) != epoch_before
             || self.current_season_id() != season_id
         {

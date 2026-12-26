@@ -1,6 +1,47 @@
 use super::*;
 
 #[tokio::test]
+async fn alliance_rankings_read_one_snapshot_without_economy_scans() {
+    let state = Arc::new(AppState::new(
+        test_config(), init_memory_db().await.unwrap(),
+        Board::from_terrain(1000, 500, &vec![1; 500_000]), MapGenParams::default_with_seed(1), 1,
+    ));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    sqlx::query("INSERT INTO factions(id, season_id, name, color_id, leader_user_id, created_at, territory_count)
+        VALUES (1,1,'青',1,1,'now',123), (2,1,'赤',2,2,'now',45)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(7,1,'同盟',7)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,7,1)")
+        .execute(&state.pool).await.unwrap();
+    for id in 1..=30 {
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(?,?,'h',50,1,'now')")
+            .bind(id).bind(format!("p{id}")).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,?,'now')")
+            .bind(id).execute(&state.pool).await.unwrap();
+    }
+    for _ in 0..12 {
+        if let Some((_, _, at, _)) = state.factions_cache.write().as_mut() {
+            *at -= std::time::Duration::from_secs(5);
+        }
+        assert_eq!(list_factions(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await.status(), StatusCode::OK);
+    }
+    assert_eq!(state.economy_reads.swap(0, Ordering::Relaxed), 12);
+    for _ in 0..12 {
+        let res = get_alliance_rankings(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["alliances"][0]["members"], serde_json::json!([1]));
+        assert_eq!(json["factions"][1]["territory_count"], 123);
+        assert_eq!(json["factions"][1]["member_count"], 30);
+        assert_eq!(json["factions"][1]["ranking_alliance_id"], 7);
+    }
+    assert_eq!(state.economy_reads.load(Ordering::Relaxed), 0);
+}
+
+
+#[tokio::test]
 async fn public_refresh_waiters_rebuild_caches_for_the_new_season() {
     let state = Arc::new(AppState::new(
         test_config(), init_memory_db().await.unwrap(),
@@ -41,6 +82,85 @@ async fn public_refresh_waiters_rebuild_caches_for_the_new_season() {
     assert!(state.read_factions_cache(2, ttl).is_ok());
     assert!(state.read_player_rankings_cache(2, ttl).is_ok());
     assert!(state.read_diplomacy_cache(2, ttl).is_ok());
+}
+
+#[tokio::test]
+async fn player_rankings_reuse_counts_across_expiry_and_discard_racing_paints() {
+    let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+    for i in 0..30 {
+        board.cells[i].faction_id = 1;
+        board.set_painter_in_place(i, 0, i as u32 + 1);
+    }
+    let state = Arc::new(AppState::new(
+        test_config(), init_memory_db().await.unwrap(), board, MapGenParams::default_with_seed(1), 1,
+    ));
+    let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    sqlx::query("INSERT INTO factions(id, season_id, name, color_id, leader_user_id, created_at)
+        VALUES (1,1,'青',1,1,'now'), (2,1,'赤',2,2,'now')")
+        .execute(&state.pool).await.unwrap();
+    for id in 1..=30 {
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,created_at) VALUES(?,?,'h',50,1,'now')")
+            .bind(id).bind(format!("p{id}")).execute(&state.pool).await.unwrap();
+    }
+    let poll = || async {
+        if let Some((_, at, _)) = state.player_rankings_cache.write().as_mut() {
+            *at -= std::time::Duration::from_secs(5);
+        }
+        let response = get_player_rankings(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).unwrap()
+    };
+    let check = || async {
+        let rows = poll().await;
+        let expected = state.board.read().collect_painter_counts();
+        assert_eq!(rows.len(), expected.len());
+        for row in &rows {
+            let uid = row["user_id"].as_u64().unwrap() as u32;
+            assert_eq!(row["painted_count"], expected[&uid]);
+        }
+        rows
+    };
+    assert_eq!(check().await.len(), 30);
+    sqlx::query("UPDATE users SET username='変更後', faction_id=2 WHERE id=1")
+        .execute(&state.pool).await.unwrap();
+    // 同じ12回の期限切れごとに従来の全走査と比較。新経路の走査は初回だけ。
+    for _ in 0..12 {
+        drop(state.board.write_tick(&[], &[]));
+        let rows = check().await;
+        assert_eq!(rows[0]["username"], "変更後");
+        assert_eq!(rows[0]["faction_name"], "赤");
+    }
+    assert_eq!(state.board.scans.load(Ordering::Relaxed), 1);
+
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *state.rankings_counted_hook.lock() = Some((ready.clone(), resume.clone()));
+    let epoch = state.player_rankings_cache_epoch.load(Ordering::Acquire);
+    let (_, rows) = tokio::join!(async {
+        ready.notified().await;
+        state.board.write().set_painter_in_place(1, 0, 1);
+        resume.notify_one();
+    }, check());
+    assert_eq!(rows[0]["painted_count"], 2);
+    assert_eq!(state.player_rankings_cache_epoch.load(Ordering::Acquire), epoch);
+
+    state.board.write().cells[0].color_id = 5;
+    check().await;
+    state.board.write_tick(&[], &[0]).set_painter_in_place(0, 0, 3);
+    check().await;
+    state.board.write_tick(&[0], &[]).cells[0].faction_id = 0;
+    check().await;
+    state.board.write().cells[0].faction_id = 2;
+    check().await;
+    state.board.write().cells[0].terrain = 0;
+    check().await;
+    state.board.write().cells[0].terrain = 1;
+    check().await;
+
+    *state.board.write() = Board::from_terrain(50, 50, &[1; 2500]);
+    state.map_generation.fetch_add(1, Ordering::Release);
+    assert!(check().await.is_empty());
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -39,11 +40,11 @@ interface AllianceSnapshot {
 }
 
 function buildAllianceSnapshot(
-  factionsList: FactionSummary[],
+  factionsList: Awaited<ReturnType<typeof api.getAllianceRankings>>['factions'],
   alliancesList: Alliance[]
 ): AllianceSnapshot | null {
   const factionById = new Map(factionsList.map((f) => [f.id, f]));
-  // 領土数と同じ読取時点の所属を正とし、別取得した名簿と双方向で照合する。
+  // 領土数と同じ読取時点の所属を正とし、同時取得した名簿と双方向で照合する。
   const unmatched = new Set(factionsList.filter(f => f.ranking_alliance_id !== null).map(f => f.id));
   const aggregated: Omit<RankedAllianceRow, 'rank'>[] = [];
   for (const alliance of alliancesList) {
@@ -84,6 +85,7 @@ function buildAllianceSnapshot(
 }
 
 export interface RankingModalProps {
+  onFactionSubscription?: (active: boolean) => void;
   factions: FactionSummary[];
   diplomacy?: DiplomacyState;
   phase: SeasonPhase;
@@ -99,6 +101,7 @@ export interface RankingModalProps {
 
 export function RankingModal({
   factions,
+  onFactionSubscription,
   diplomacy,
   phase,
   seasonId,
@@ -114,6 +117,11 @@ export function RankingModal({
   useModalFocusTrap(cardRef);
   const expectedApiSeasonId = apiSeasonId ?? seasonId;
   const [activeTab, setActiveTab] = useState<RankingTab>('factions');
+  useLayoutEffect(() => {
+    if (activeTab !== 'factions') return;
+    onFactionSubscription?.(true);
+    return () => onFactionSubscription?.(false);
+  }, [activeTab, onFactionSubscription]);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(100);
@@ -217,22 +225,10 @@ export function RankingModal({
       setAllianceError(null);
     }
     try {
-      // 別アカウント向けの非公開外交情報を含めないため credentials を送らず公開情報のみ取得する
-      const [factionsList, diplomacy] = await Promise.all([
-        api.listFactions(),
-        api.getDiplomacy({ omitCredentials: true }),
-      ]);
+      const result = await api.getAllianceRankings();
       if (!mountedRef.current || gen !== allianceFetchGenRef.current) return;
-      if (
-        (mapGeneration != null && (
-          diplomacy.season_id !== expectedApiSeasonId || diplomacy.map_generation !== mapGeneration ||
-          factionsList.boardGeneration !== `${expectedApiSeasonId}:${mapGeneration}`
-        )) ||
-        (diplomacy.season_id != null && diplomacy.season_id !== expectedApiSeasonId) ||
-        (factionsList[0]?.season_id != null && factionsList[0].season_id !== expectedApiSeasonId) ||
-        (mapGeneration != null && factionsList[0]?.map_generation != null &&
-          factionsList[0].map_generation !== mapGeneration)
-      ) {
+      if (result.season_id !== expectedApiSeasonId ||
+          (mapGeneration != null && result.map_generation !== mapGeneration)) {
         setAllianceError(
           allianceLoadedRef.current
             ? '別シーズンのデータが返されたため更新できませんでした'
@@ -240,7 +236,7 @@ export function RankingModal({
         );
         return;
       }
-      const snapshot = buildAllianceSnapshot(factionsList, diplomacy.alliances ?? []);
+      const snapshot = buildAllianceSnapshot(result.factions, result.alliances);
       if (!snapshot) {
         setAllianceError(
           allianceLoadedRef.current
