@@ -956,6 +956,15 @@ impl Board {
         Ok(false)
     }
 
+    pub(crate) fn local_core_supply(&self, x: usize, y: usize, fid: u16) -> bool {
+        !self.has_any_core(fid) || (y.saturating_sub(1)..=(y+1).min(self.height-1)).any(|ny| {
+            (x.saturating_sub(1)..=(x+1).min(self.width-1)).any(|nx| {
+                let c = self.cells[self.idx(nx, ny)];
+                c.is_land() && c.faction_id == fid && c.is_core()
+            })
+        })
+    }
+
     /// 指定セル（自勢力陸地）が補給（中核からの陸路または発進港からの海上補給）を受けているか判定する
     pub(crate) fn is_cell_supplied_with_support(
         &self,
@@ -973,6 +982,7 @@ impl Board {
         if !cell.is_land() || cell.faction_id != faction_id {
             return false;
         }
+        if self.local_core_supply(x, y, faction_id) { return true; }
         let mut visited_all = std::collections::HashSet::new();
         self.is_component_supplied_bfs(
             idx,
@@ -1173,6 +1183,27 @@ impl Board {
         own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
         sea_supply_support: Option<&super::SeaSupplySupport>,
     ) -> Result<EvaluatedAction, ActionError> {
+        self.evaluate_with_supply_proof(x, y, faction_id, mode, requested_color_id,
+            cfg, rules, ids, condition, own_port_seas, sea_supply_support, None)
+    }
+
+    /// action_mutex を保持した同一操作の自国隣接確認のみを引き継ぐ。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_with_supply_proof(
+        &self,
+        x: usize,
+        y: usize,
+        faction_id: u16,
+        mode: ActionMode,
+        requested_color_id: u8,
+        cfg: &CostConfig,
+        rules: &GameRulesConfig,
+        ids: &[u16],
+        condition: Option<crate::protocol::PaintCondition>,
+        own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
+        sea_supply_support: Option<&super::SeaSupplySupport>,
+        supplied_actor: Option<(usize, usize, u16)>,
+    ) -> Result<EvaluatedAction, ActionError> {
         if x>=self.width || y>=self.height {return Err(ActionError::OutOfBounds);}
         let cell = self.cells[self.idx(x, y)];
         if !cell.is_land() {
@@ -1296,6 +1327,9 @@ impl Board {
                     let priority = |id: &u16| (*id != faction_id, *id);
                     let adjacent = supply_priority(ids, faction_id)
                         .find(|&id| {
+                            if id == faction_id && supplied_actor == Some((x, y, id)) {
+                                return true;
+                            }
                             let ps = if id == faction_id { own_port_seas } else { None };
                             self.has_supplied_adjacent_faction_with_support(
                                 x,

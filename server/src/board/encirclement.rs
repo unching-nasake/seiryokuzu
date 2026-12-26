@@ -2002,10 +2002,13 @@ pub(crate) fn plan_supply_after_diplomacy(
     support: &SeaSupplySupport,
     supply_cut_enabled: bool,
 ) -> SupplyTickSyncPlan {
-    let seeds = board.cell_encirclement.iter().filter_map(|(&idx, enc)| {
-        affected.is_none_or(|ids| ids.contains(&enc.owner_faction_id))
-            .then_some((idx, enc.owner_faction_id))
-    }).collect();
+    let seeds = if let Some(ids) = affected {
+        let index = board.cell_encirclement.by_owner();
+        ids.iter().filter_map(|&fid| index.get(&fid).map(|indices| (fid, indices)))
+            .flat_map(|(fid, indices)| indices.iter().map(move |&idx| (idx, fid))).collect()
+    } else {
+        board.cell_encirclement.iter().map(|(&idx, enc)| (idx, enc.owner_faction_id)).collect()
+    };
     plan_supply_from_seeds(
         board, seeds, HashMap::new(), HashSet::new(), wars, Some(support), supply_cut_enabled,
     )

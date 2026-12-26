@@ -153,6 +153,11 @@ function publicDiplomacy(data: DiplomacyState): DiplomacyState {
     alliance_rejoin_remaining_ticks: 0,
     protectorate_proposals: [],
     protectorate_rejoin_remaining_ticks: 0,
+    point_proposals: [],
+    ceasefire_schedules: [],
+    ceasefire_proposals: (data.ceasefire_proposals ?? []).map(
+      ({ terms, terms_version, ...proposal }) => proposal
+    ),
     cession_proposals: [],
   };
 }
@@ -380,6 +385,7 @@ export function useMetadataSync({
   const diplomacyGenRef = useRef(0);
   // 空配列を含む、実際に受理した公開外交のみを画像保存に使用する。
   const acceptedDiplomacyGenRef = useRef(-1);
+  const pendingDiplomacy = useRef(-1);
   const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
   const refreshFactionsNowLocalRef = useRef<() => void>(() => {});
   const inFlightRefreshRef = useRef<Promise<void> | null>(null);
@@ -1209,6 +1215,7 @@ export function useMetadataSync({
       detailsAppliedRef.current ??= false;
       const fGen = ++listFactionsGenRef.current;
       const dGen = ++diplomacyGenRef.current;
+      pendingDiplomacy.current = dGen;
       const seqAtStart = notifSeqRef.current;
       const diplomacyFetchStartMs = Date.now();
       const userFetchContext = captureUserFetchContext({
@@ -1225,6 +1232,7 @@ export function useMetadataSync({
       }
       lastRefreshAtRef.current = diplomacyFetchStartMs;
       // WS 先行到着時のユーザー通知欠落を防ぐため、公開メタデータ取得と並列で /api/me を開始する（未ログイン確定済み通常更新時は省略）
+      const authAtStart = authGenRef.current;
       const mePromise = shouldFetchMe ? api.getMe() : null;
       mePromise?.catch(() => {});
       inFlightListFactionsCountRef.current += 1;
@@ -1238,7 +1246,7 @@ export function useMetadataSync({
       const onlineGen = onlineCountWsGenRef?.current;
       display.refreshForMetadata();
       const seasonRequest = api.getSeasonStatus();
-      const remaining = Promise.allSettled([
+      const factionsResult = Promise.allSettled([
         api.listFactions().then((list) => {
           if (gen === refreshGenRef.current && fGen === listFactionsGenRef.current) {
             pendingFactionsRef.current = { gen: fGen, rows: list };
@@ -1250,8 +1258,8 @@ export function useMetadataSync({
           }
           throw error;
         }).finally(releaseListFactionsTracking),
-        api.getDiplomacy(),
       ]);
+      const diplomacyResult = Promise.allSettled([api.getDiplomacy()]);
       const [seasonRes] = await Promise.allSettled([seasonRequest]);
       if (gen !== refreshGenRef.current) return;
 
@@ -1320,7 +1328,46 @@ export function useMetadataSync({
       }
 
       applyPendingFactions();
-      const [factionsRes, diplomacyRes] = await remaining;
+      // シーズン確定後は、収支・本人・公開外交をそれぞれ到着順に反映する。
+      const matchesBoard = (id?: number, map?: number) => {
+        const live = stateRef.current.season;
+        return gen === refreshGenRef.current && !unmountedRef.current &&
+          (id == null || id === live.season_id) &&
+          (map == null || live.map_generation == null || map === live.map_generation) &&
+          (id == null || map == null || boardGenerationRef.current == null ||
+            boardGenerationRef.current === `${id}:${map}`);
+      };
+      const meReady = (async () => {
+        if (!mePromise) return stateRef.current.user;
+        const [result] = await Promise.allSettled([mePromise]);
+        if (authAtStart !== authGenRef.current || !matchesBoard()) return null;
+        if (result.status === 'rejected') return applyUserSyncError(result.reason, userFetchContext);
+        const me = result.value;
+        if (!matchesBoard(me.batch_discount_debt_season_id, me.batch_discount_debt_map_generation)) {
+          if (uGen === userGenRef.current) scheduleUserInitRetry(true);
+          return null;
+        }
+        return applyUserSyncResponse(me, userFetchContext);
+      })();
+      const diplomacyReady = diplomacyResult.then(async ([result]) => {
+        if (result.status === 'fulfilled') {
+          const raw = result.value;
+          const valid = () => matchesBoard(raw.season_id, raw.map_generation) && dGen === diplomacyGenRef.current;
+          if (valid() && !stateRef.current.user) applyDiplomacyResponse(raw, dGen, seqAtStart, true);
+          const me = await meReady;
+          if (valid()) {
+            const live = stateRef.current.user;
+            const personal = me && live && live.id === me.id && live.logout_id === me.logout_id &&
+              live.faction_id === me.faction_id && authAtStart === authGenRef.current &&
+              uGen === userGenRef.current;
+            if (personal || live) applyDiplomacyResponse(raw, dGen, seqAtStart, !personal);
+            applyPendingFactions();
+          }
+        }
+        if (pendingDiplomacy.current === dGen) pendingDiplomacy.current = -1;
+        return result;
+      });
+      const [[factionsRes], diplomacyRes] = await Promise.all([factionsResult, diplomacyReady, meReady]);
       if (gen !== refreshGenRef.current) return;
       if (factionsRes.status === 'rejected') {
         anyCriticalFailure = true;
@@ -1345,13 +1392,6 @@ export function useMetadataSync({
         clearMetadataRetry();
       }
 
-      // 匿名の初回 /me が401でも公開分を表示できるよう先に反映する（公開版は解決判定に使わない）。
-      if (mePromise && !stateRef.current.user && diplomacyRes.status === 'fulfilled') {
-        applyDiplomacyResponse(publicDiplomacy(diplomacyRes.value), dGen, seqAtStart, true);
-      }
-      if (mePromise) {
-        await applyUserRequest(mePromise, userFetchContext);
-      }
       if (anyCriticalFailure || diplomacyRes.status !== 'fulfilled') {
         if (
           lastRefreshStartedSubscribedKeyRef &&
@@ -1360,16 +1400,13 @@ export function useMetadataSync({
           lastRefreshStartedSubscribedKeyRef.current = null;
         }
       }
-      if (diplomacyRes.status === 'fulfilled') {
-        applyDiplomacyResponse(diplomacyRes.value, dGen, seqAtStart);
-        applyPendingFactions();
-      }
       } finally {
+        if (pendingDiplomacy.current === dGen) pendingDiplomacy.current = -1;
         releaseListFactionsTracking();
       }
     },
     [
-      applyUserRequest,
+      applyUserSyncResponse, applyUserSyncError, authGenRef, scheduleUserInitRetry,
       captureUserFetchContext,
       apVersionRef,
       appliedDiplomacySeqRef,
@@ -1602,12 +1639,15 @@ export function useMetadataSync({
       diplomacyTimerRef.current = null;
     }
     const gen = ++diplomacyGenRef.current;
+    pendingDiplomacy.current = gen;
     const seqAtStart = notifSeqRef.current;
     try {
       const d = await api.getDiplomacy();
       applyDiplomacyResponse(d, gen, seqAtStart);
     } catch {
       // 一時エラーは無視
+    } finally {
+      if (pendingDiplomacy.current === gen) pendingDiplomacy.current = -1;
     }
   }, [applyDiplomacyResponse, notifSeqRef]);
   refreshDiplomacyRef.current = refreshDiplomacyNow;
@@ -1715,6 +1755,15 @@ export function useMetadataSync({
     noteFactionBoard,
     displayFactions,
     changeFactionDisplay: display.change,
+    displayReady: display.ready,
+    ensureMapMetadata(mode: number) {
+      display.ensure();
+      const d = stateRef.current.diplomacy;
+      if (pendingDiplomacy.current !== diplomacyGenRef.current && diplomacyTimerRef.current === null &&
+          (acceptedDiplomacyGenRef.current !== diplomacyGenRef.current ||
+           boardGenerationRef.current !== `${d.season_id}:${d.map_generation}` ||
+           !Array.isArray(mode === 4 ? d.alliances : d.protectorates))) void refreshDiplomacyNow();
+    },
     pendingFactionsRef,
     listFactionsFailedRef,
     inFlightListFactionsCountRef,

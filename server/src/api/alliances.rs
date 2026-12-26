@@ -3,12 +3,21 @@ use serde_json::{json, Value};
 
 // action_mutex 保持下で旧資格と変更後の資格を比較し、経過のある成分だけ再照合する。
 pub(super) async fn support_before_exit(
-    state: &AppState, tx: &mut sqlx::SqliteConnection, season: i64,
+    state: &AppState, tx: &mut sqlx::SqliteConnection, season: i64, departing: &[i64],
 ) -> Result<Option<crate::db::support::Support>, sqlx::Error> {
-    if state.board.read().cell_encirclement.is_empty() {
-        return Ok(None);
-    }
-    crate::db::support::load_in_tx(tx, season, &Default::default()).await.map(Some)
+    if state.board.read().cell_encirclement.is_empty() { return Ok(None); }
+    let ids: Vec<_> = departing.iter().filter_map(|&id| u16::try_from(id).ok()).collect();
+    if ids.is_empty() { return Ok(None); }
+    let fighting: bool = sqlx::query_scalar(
+        "WITH ids AS (SELECT value FROM json_each(?2))
+         SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=?1
+            AND (faction_a IN ids OR faction_b IN ids))",
+    ).bind(season).bind(json!(ids).to_string()).fetch_one(&mut *tx).await?;
+    if !fighting { return Ok(None); }
+    // 脱退者の交戦側だけを比較する。平時の空き地支援は包囲に影響しない。
+    let mut before = crate::db::support::load_scoped_in_tx(tx, season, &Default::default(), Some(&ids)).await?;
+    before.retain(|&(actor, enemy), _| enemy != 0 && ids.contains(&actor));
+    Ok((!before.is_empty()).then_some(before))
 }
 
 pub(super) async fn sync_after_exit(
@@ -16,17 +25,37 @@ pub(super) async fn sync_after_exit(
     before: Option<crate::db::support::Support>, supply_cut_enabled: bool,
 ) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {
     let Some(before) = before else { return Ok(None) };
-    let support = crate::db::support::load_in_tx(tx, season, &Default::default()).await?;
+    // 脱退で変わり得るのは本人・同じ敵と交戦する旧支援相手・共同包囲される敵。
+    let mut possible = std::collections::HashSet::new();
+    for (&(actor, enemy), group) in &before {
+        possible.extend([actor, enemy]);
+        possible.extend(group.iter().copied());
+    }
+    {
+        let b = state.board.read();
+        let index = b.cell_encirclement.by_owner();
+        possible.retain(|fid| index.contains_key(fid));
+    }
+    if possible.is_empty() { return Ok(None); }
+    let mut scope = possible.clone();
+    scope.extend(before.keys().map(|p| p.0));
+    let scope: Vec<_> = scope.into_iter().collect();
+    let support = crate::db::support::load_scoped_in_tx(tx, season, &Default::default(), Some(&scope)).await?;
     let mut owners = std::collections::HashSet::new();
     for (&pair, allies) in &before {
-        if support.get(&pair) != Some(allies) {
+        let after = support.get(&pair);
+        if after != Some(allies) {
             owners.extend([pair.0, pair.1]);
+            owners.extend(allies.iter().copied().filter(|id| !after.is_some_and(|a| a.contains(id))));
         }
     }
-    if owners.is_empty() { return Ok(None) }
+    owners.retain(|id| possible.contains(id));
+    if owners.is_empty() { return Ok(None); }
     let wars = sqlx::query_as::<_, (u16, u16)>(
-        "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?",
-    ).bind(season).fetch_all(&mut **tx).await?.into_iter().collect();
+        "WITH ids AS (SELECT value FROM json_each(?2))
+         SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=?1
+         AND (faction_a IN ids OR faction_b IN ids)",
+    ).bind(season).bind(json!(owners).to_string()).fetch_all(&mut **tx).await?.into_iter().collect();
     let plan = crate::board::plan_supply_after_diplomacy(
         &state.board.read(), Some(&owners), &wars, &support, supply_cut_enabled,
     );
@@ -423,9 +452,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut invitation_alliance = own;
     let mut recipient = None;
     let mut join = None;
-    let before = if matches!(action, AllianceAction::Leave { .. } | AllianceAction::Remove { .. } | AllianceAction::Disband { .. }) {
-        support_before_exit(state, &mut tx, season).await.map_err(db_err)?
-    } else { None };
+    let mut before = None;
     let private = matches!(
         action,
         AllianceAction::Invite { .. }
@@ -780,6 +807,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
                 return Err(conflict());
             }
             require_caller_seat(expected_member_id)?;
+            before = support_before_exit(state, &mut tx, season, &[fid]).await.map_err(db_err)?;
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             sqlx::query("DELETE FROM alliance_members WHERE id=? AND alliance_id=? AND faction_id=?")
@@ -871,10 +899,11 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             if expected_target_member_id.is_some_and(|exp| target_seat_id != exp) {
                 return Err(seat_conflict());
             }
+            if faction_id == fid { return Err(conflict()); }
+            before = support_before_exit(state, &mut tx, season, &[faction_id]).await.map_err(db_err)?;
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
-            if faction_id == fid
-                || sqlx::query("DELETE FROM alliance_members WHERE id=? AND alliance_id=? AND faction_id=?")
+            if sqlx::query("DELETE FROM alliance_members WHERE id=? AND alliance_id=? AND faction_id=?")
                     .bind(target_seat_id)
                     .bind(alliance_id)
                     .bind(faction_id)
@@ -915,6 +944,10 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             if expected_member_id != own_member_id {
                 return Err(seat_conflict());
             }
+            let members = sqlx::query_scalar::<_, i64>(
+                "SELECT faction_id FROM alliance_members WHERE season_id=? AND alliance_id=?")
+                .bind(season).bind(alliance_id).fetch_all(&mut *tx).await.map_err(db_err)?;
+            before = support_before_exit(state, &mut tx, season, &members).await.map_err(db_err)?;
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(alliance_id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
             let users = sqlx::query_scalar("SELECT user_id FROM faction_members WHERE faction_id IN

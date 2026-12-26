@@ -153,6 +153,7 @@ fn extract_token(headers: &HeaderMap) -> Option<String> {
     extract_bearer_token(headers)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct FactionReadVersion {
     pub(crate) season_id: i64,
     pub(crate) map: u64,

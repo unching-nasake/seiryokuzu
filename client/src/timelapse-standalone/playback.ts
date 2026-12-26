@@ -149,3 +149,10 @@ export function restoreFrame(
   dirty.current = true;
   renderer.requestRender();
 }
+
+/** 表示対象のフレームに描く名前または線があるときだけ所有者配列を集計する。 */
+export function needsFrameAnchors(names: boolean, warLines: boolean, mode: number,
+  diplomacy?: { wars?: readonly unknown[]; protectorates?: readonly unknown[] } | null) {
+  return names || (warLines && !!diplomacy?.wars?.length) ||
+    (mode === 6 && !!diplomacy?.protectorates?.length);
+}

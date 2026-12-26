@@ -8,7 +8,7 @@ import {
   reconcilePinchOnPointerEnd,
   type PinchState,
 } from '../shared/boardViewport';
-import { createLabelQueue, needsLayerData, restoreFrame } from './playback';
+import { createLabelQueue, needsFrameAnchors, needsLayerData, restoreFrame } from './playback';
 import LabelWorker from './labels.worker?worker&inline';
 import { render } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -526,11 +526,7 @@ function StandaloneTimelapseApp({
     labelDirtyRef.current = true;
     const renderer = rendererRef.current;
     if (!renderer) return;
-    if (
-      showFactionNames ||
-      (hasDiplomacyData && showWarLines) ||
-      (overlayMode === 6 && currentProtectorates.length > 0)
-    ) {
+    if (needsFrameAnchors(showFactionNames, showWarLines, overlayMode, currentDiplomacySnapshot)) {
       const fid = currentFrameIdRef.current;
       if (fid !== null) {
         const cachedAnchors = getCachedLabelAnchors(fid);
@@ -558,10 +554,9 @@ function StandaloneTimelapseApp({
         let cached = refreshOverlay ? currentGpuRef.current : touchTimelapseCacheEntry(cache, frameMeta.id);
         let anchors = getCachedLabelAnchors(frameMeta.id);
         const frameProtectorates = resolveProtectoratesForFrame(frameMeta.id);
-        const needAnchors =
-          showFactionNamesRef.current ||
-          (hasDiplomacyData && showWarLinesRef.current) ||
-          (overlayModeRef.current === 6 && frameProtectorates.length > 0);
+        const frameDiplomacy = resolveTimelapseDiplomacyState(meta.diplomacy_snapshots, frameMeta.id);
+        const needAnchors = needsFrameAnchors(showFactionNamesRef.current,
+          showWarLinesRef.current, overlayModeRef.current, frameDiplomacy);
         const needRawForLabels = needAnchors && !anchors;
         const needRawForLayers = needsLayerData(
           overlayModeRef.current, renderer.camera.zoom, frameMeta.id, reconstructor.getCurrent()?.frameId
@@ -623,6 +618,7 @@ function StandaloneTimelapseApp({
           cached.boardHeight,
           cached.hasOldCore
         );
+        currentWarsRef.current = frameDiplomacy?.wars ?? [];
         currentFrameIdRef.current = frameMeta.id;
         currentProtectoratesRef.current = frameProtectorates;
         currentGpuRef.current = cached;
@@ -667,6 +663,14 @@ function StandaloneTimelapseApp({
         setLoadFailed(true);
         setPlaying(false);
         return;
+      }
+      // 復元中に表示設定が変わった場合も最新フレームだけを補完する。
+      const id = meta.frames[index]?.id;
+      if (id != null && needsFrameAnchors(showFactionNamesRef.current, showWarLinesRef.current,
+          overlayModeRef.current, resolveTimelapseDiplomacyState(meta.diplomacy_snapshots, id))) {
+        const cached = getCachedLabelAnchors(id);
+        if (cached) currentAnchorsRef.current = cached;
+        else setOverlayRefreshSeq(n => n + 1);
       }
       setLoadedState({ key: frameKey, startedAt });
     })();

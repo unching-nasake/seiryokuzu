@@ -178,6 +178,11 @@ export function FactionModal({
   const detailGenRef = useRef(0);
   const detailRunning = useRef(false);
   const pointsPending = useRef(false);
+  const geographyPending = useRef(false);
+  const geographyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nextGeography = useRef(0);
+  const [updating, setUpdating] = useState(false);
+  const requestGeography = useRef<() => void>(() => {});
   const myFactionId = user?.faction_id ?? 0;
   // 切替直後は取得開始の effect よりも先に描画される。
   const detailError = detailFailure?.factionId === myFactionId ? detailFailure.message : null;
@@ -246,6 +251,9 @@ export function FactionModal({
     if (!mountedRef.current || currentFactionRef.current !== fid) return;
     const gen = ++detailGenRef.current;
     pointsPending.current = false;
+    geographyPending.current = false;
+    if (geographyTimer.current !== null) clearTimeout(geographyTimer.current);
+    geographyTimer.current = null;
     detailRunning.current = fid > 0;
     const current = () => mountedRef.current && gen === detailGenRef.current && currentFactionRef.current === fid;
     if (fid <= 0) {
@@ -293,6 +301,8 @@ export function FactionModal({
           return;
         }
         setDetailLoading(false);
+        if (geographyPending.current) requestGeography.current();
+        else setUpdating(false);
       }
     }
   }, []);
@@ -316,11 +326,35 @@ export function FactionModal({
     for (const rel of diplomacy.protectorates ?? []) {
       if (rel.suzerain_faction_id === myFactionId) related.add(rel.protectorate_faction_id);
     }
-    return subscribeGeography(ids => {
+    // 領有通知は成功応答を破棄せず、先行・末尾とも開始間隔を1秒以上にする。
+    const schedule = () => {
+      if (!mountedRef.current || !geographyPending.current || detailRunning.current ||
+          geographyTimer.current !== null) return;
+      const delay = nextGeography.current - performance.now();
+      if (delay > 0) {
+        geographyTimer.current = setTimeout(() => {
+          geographyTimer.current = null;
+          requestGeography.current();
+        }, Math.ceil(delay));
+        return;
+      }
+      nextGeography.current = performance.now() + 1000;
+      void loadFactionDetail(myFactionId, true);
+    };
+    requestGeography.current = schedule;
+    schedule();
+    const unsubscribe = subscribeGeography(ids => {
       if (ids && !ids.some(id => related.has(id))) return;
-      if (detailRunning.current) pointsPending.current = true;
-      else void loadFactionDetail(myFactionId, true);
+      geographyPending.current = true;
+      setUpdating(true);
+      schedule();
     });
+    return () => {
+      unsubscribe();
+      requestGeography.current = () => {};
+      if (geographyTimer.current !== null) clearTimeout(geographyTimer.current);
+      geographyTimer.current = null;
+    };
   }, [factionTab, timelapseMode, subscribeGeography, myFactionId, diplomacy.protectorates, loadFactionDetail]);
 
   const prevFactionIdRef = useRef<number>(-1);
@@ -569,6 +603,8 @@ export function FactionModal({
           </div>
         )}
 
+        {updating && factionTab === 'points' && detail?.id === myFactionId &&
+          <small role="status">収支を更新中…</small>}
         {user && myFactionId > 0 && detail && detail.id === myFactionId && (
           <div>
             {detailError && (

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { computeFactionLabelAnchors } from '../shared/factionLabels';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM as threshold } from '../shared/layerHeatmap';
-import { enqueueSnapshotLabels, finishSnapshotLabels, createLabelQueue, labelOwners, needsLayerData, restoreFrame } from './playback';
+import { enqueueSnapshotLabels, finishSnapshotLabels, createLabelQueue, labelOwners, needsFrameAnchors, needsLayerData, restoreFrame } from './playback';
 
 it('実行中と最新の保留だけを残し、旧応答で二重送信しない', () => {
   const jobs = new Map();
@@ -108,4 +108,21 @@ it('WebGL復旧時に直前のフレームと勢力・同盟情報を復元し�
   renderer.updateFactionMetadata.mockClear();
   restoreFrame(renderer, { gpu, boardWidth: 3, boardHeight: 2 }, [], dirty);
   expect(renderer.updateFactionMetadata).toHaveBeenCalledWith([], 0, new Set(), [], undefined, [], undefined);
+});
+
+it('平和→交戦→平和のシークと設定変更で必要なフレームだけアンカーを要求する', () => {
+  const frames = [{wars: []}, {wars: [{}]}, {wars: [], protectorates: [{}]}];
+  expect(frames.map(d => needsFrameAnchors(false, true, 0, d))).toEqual([false,true,false]);
+  expect(frames.map(d => needsFrameAnchors(false, false, 6, d))).toEqual([false,false,true]);
+  expect(frames.every(d => needsFrameAnchors(true, false, 0, d))).toBe(true);
+  const worker = { postMessage: vi.fn(), terminate: vi.fn() } as unknown as Worker;
+  const queue = createLabelQueue(() => worker);
+  const raw = new Uint8Array(1000 * 500 * 8);
+  for (const [id, frame] of frames.entries()) {
+    if (!needsFrameAnchors(false, true, 0, frame)) continue;
+    void queue.run(raw, 1000, 500, id);
+    worker.onmessage!(new MessageEvent('message', {data: []}));
+  }
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+  queue.dispose();
 });

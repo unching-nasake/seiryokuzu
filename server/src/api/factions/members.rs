@@ -585,6 +585,10 @@ where
         }
 
         after_db_read(attempt).await;
+        if !version.unchanged(&state) {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
+            continue;
+        }
 
         let members: Vec<FactionMemberInfo> = mrows
             .into_iter()
@@ -613,13 +617,21 @@ where
                 Ok(v) => v,
                 Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
             };
+        if !version.unchanged(&state) {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
+            continue;
+        }
         let econ = if let Ok(fid_u16) = u16::try_from(faction_id) {
-            let board_arc = Arc::clone(&state.board);
+            let read_state = Arc::clone(&state);
+            let read_version = version;
             let rules_bg = rules_cfg;
             let cost_bg = cost_cfg;
             match tokio::task::spawn_blocking(move || {
-                let board = board_arc.read();
-                crate::board::compute_faction_economy_with_upkeep_details(
+                let board = read_state.board.read();
+                if !read_version.unchanged(&read_state) { return None; }
+                #[cfg(test)]
+                read_state.economy_reads.fetch_add(1, Ordering::Relaxed);
+                Some(crate::board::compute_faction_economy_with_upkeep_details(
                     &board,
                     fid_u16,
                     &wars,
@@ -632,11 +644,15 @@ where
                 .by_faction
                 .get(&fid_u16)
                 .copied()
-                .unwrap_or_default()
+                .unwrap_or_default())
             })
             .await
             {
-                Ok(v) => v,
+                Ok(None) => {
+                    if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
+                    continue;
+                },
+                Ok(Some(v)) => v,
                 Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
             }
         } else {

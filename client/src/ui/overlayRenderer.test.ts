@@ -267,7 +267,7 @@ describe('renderOverlayFrame', () => {
     const stateRef = ref({ user: null, factions: [], season: { season_id: 2, map_generation: 3 } });
     const params = {
       stateRef, resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {},
-      userInitializedRef: ref(true), unmountedRef: ref(false), apVersionRef: ref(0),
+      authGenRef: ref(0), userInitializedRef: ref(true), unmountedRef: ref(false), apVersionRef: ref(0),
       autoPaintVersionRef: ref(0), notifSeqRef: ref(0),
     } as unknown as Parameters<typeof useMetadataSync>[0];
     let sync!: ReturnType<typeof useMetadataSync>;

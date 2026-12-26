@@ -946,3 +946,24 @@ describe('netWorkerHandler (connection & dirtyRect)', () => {
   });
 
 });
+
+it.each([true, false])('色だけの10差分は包囲取得を予約せず、不明差分は予約する SAB=%s', sab => {
+  const { deps, buffers } = makeDeps();
+  buffers.sabEnabled = sab;
+  Object.assign(deps.params.stateRef.current.season, {
+    game_rules: { encirclement_capture_ticks: 0 },
+    cost_config: { encirclement_attack_discount_pct: 20 },
+  });
+  const handler = createNetWorkerMessageHandler(deps, vi.fn());
+  const send = (boardVersion: number, recolorOnly?: boolean) => handler({ data: {
+    type: sab ? 'dirtyRect' : 'dirtyRectFallback', boardVersion, recolorOnly,
+    bufferGen: 1, boardWidth: 4, boardHeight: 4, minX: 0, minY: 0, maxX: 0, maxY: 0,
+    writtenSeq: boardVersion * 2, count: 1, encirclementInvalidatedCells: [],
+    dirtyCells: new ArrayBuffer(12), patchBytes: new ArrayBuffer(FALLBACK_PATCH_STRIDE),
+  }} as MessageEvent);
+  for (let i = 1; i <= 10; i++) send(i, true);
+  expect(deps.scheduleJitteredEncirclementTicksRefresh).not.toHaveBeenCalled();
+  send(11);
+  send(12, false);
+  expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledTimes(2);
+});

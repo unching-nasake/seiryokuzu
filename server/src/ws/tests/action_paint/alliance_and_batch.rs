@@ -989,3 +989,74 @@ async fn recovered_suzerain_controls_indirect_first_strike_block() {
         assert_eq!(board.cells[board.idx(11,10)].faction_id, if survives { 2 } else { 1 });
     }
 }
+
+#[tokio::test]
+async fn coastal_reinforce_reuses_ports_until_inland_cut() {
+    let state = setup_alliance_paint().await;
+    state.game_rules.write().paint_burst = 100;
+    let mut terrain = vec![1; 10000];
+    terrain[2000..2100].fill(0);
+    let mut board = Board::from_terrain(100, 100, &terrain);
+    for y in 15..20 {
+        board.cells[y*100+10].faction_id = 1;
+        board.cells[y*100+10].layers = 1;
+    }
+    board.cells[1510].set_core(true);
+    board.mark_chunk_dirty(10,15);
+    for x in 10..44 {
+        board.cells[2100+x].faction_id = 1;
+        board.cells[2100+x].layers = 1;
+    }
+    *state.board.write() = board;
+    sqlx::query("UPDATE users SET ap=10000 WHERE id=1").execute(&state.pool).await.unwrap();
+    let paint = |x| process_cell_action_for_user(&state, "127.0.0.1", 1, ClientActionMsg {
+        x, y: 21, mode: ActionMode::Paint, color_id: 1, confirm_war: None,
+        expected_faction_id: Some(1), condition: None,
+    });
+    assert_eq!(paint(10).await[1], STATUS_OK);
+    let cached = || state.faction_port_seas_cache.get(&1).unwrap().4.clone();
+    let first = cached();
+    for x in 11..41 {
+        let reply = paint(x).await;
+        assert_eq!(reply[1], STATUS_OK, "{x}: {}", String::from_utf8_lossy(&reply));
+        assert!(std::sync::Arc::ptr_eq(&first, &cached()));
+    }
+    for (fid, status) in [(0, STATUS_ERROR), (1, STATUS_OK)] {
+        {
+            let mut b = state.board.write();
+            b.cells[1710].faction_id = fid;
+            b.mark_chunk_dirty(10,17);
+            state.bump_encirclement_port_seas_for_factions(&[1]);
+        }
+        assert_eq!(paint(41).await[1], status);
+        assert!(!std::sync::Arc::ptr_eq(&first, &cached()));
+    }
+}
+
+#[tokio::test]
+async fn manual_enemy_evaluation_reuses_actor_supply() {
+    for remote in [false, true] {
+        let state = setup_alliance_paint().await;
+        if remote {
+            let mut b = state.board.write();
+            for x in 2..=10 {
+                let i = b.idx(x,10);
+                b.cells[i].faction_id = 1;
+                b.cells[i].layers = 1;
+                b.cells[i].set_core(x == 2);
+                b.mark_chunk_dirty(x,10);
+            }
+        }
+        crate::board::SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+        let reply = process_cell_action_for_user(&state, "127.0.0.1", 1, ClientActionMsg {
+            x: 11, y: 10, mode: ActionMode::Paint, color_id: 1,
+            confirm_war: None, expected_faction_id: Some(1), condition: None,
+        }).await;
+        assert_eq!(reply[1], STATUS_WAR_CONFIRM);
+        crate::board::SUPPLY_SEARCHES.with(|v| assert_eq!(
+            v.borrow().iter().filter(|&&fid| fid == 1).count(), usize::from(remote)));
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ap, 100);
+    }
+}

@@ -1361,3 +1361,51 @@ async fn joint_schedule_honors_solo_and_alliance_seats_after_transfer() {
         .fetch_all(&state.pool).await.unwrap();
     assert_eq!(ended, vec![2,4]);
 }
+
+#[tokio::test]
+async fn peaceful_exit_ignores_unrelated_campaign_and_history() {
+    let (state, addr, generation) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(10,1,'X',10),(20,1,'Y',20)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("WITH RECURSIVE n(x) AS (VALUES(10) UNION ALL SELECT x+1 FROM n WHERE x<29)
+        INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+        SELECT 1,CASE WHEN x<20 THEN 10 ELSE 20 END,x FROM n")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+        SELECT 80,faction_id,'member',id,alliance_id=10,1 FROM alliance_members WHERE alliance_id IN (10,20)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("WITH RECURSIVE n(x) AS (VALUES(10) UNION ALL SELECT x+1 FROM n WHERE x<19)
+        INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,war_id,started_at)
+        SELECT 1,a.x,b.x+10,80,'2026' FROM n a CROSS JOIN n b")
+        .execute(&state.pool).await.unwrap();
+    {
+        let mut b = Board::from_terrain(1000,500,&vec![1;500000]);
+        let history: std::collections::HashMap<_,_> = (0..50000).map(|i| {
+            b.cells[i].faction_id = 10;
+            (i, crate::board::CellEncirclement { owner_faction_id: 10, ticks: 1 })
+        }).collect();
+        b.cell_encirclement = history.into();
+        *state.board.write() = b;
+    }
+    crate::board::PROGRESS_READS.with(|n| n.set(0));
+    let reads = std::cell::Cell::new(0);
+    crate::db::support::SUPPORT_READS.scope(reads, async {
+        let _guard = state.action_mutex.lock().await;
+        let mut tx = crate::db::begin_immediate(&state.pool).await.unwrap();
+        // 旧経路の全戦役読取と対象を限定した処理を同じTXで比較する。
+        let old = crate::db::support::load_in_tx(&mut tx, 1, &Default::default()).await.unwrap();
+        assert_eq!(old.keys().filter(|k| k.1 != 0).count(), 200);
+        assert!(old.contains_key(&(3, 0)));
+        crate::db::support::SUPPORT_READS.with(|n| assert_eq!(n.replace(0), 1));
+        let before = alliances::support_before_exit(&state, &mut tx, 1, &[3]).await.unwrap();
+        assert!(before.is_none());
+        crate::db::support::SUPPORT_READS.with(|n| assert_eq!(n.get(), 0));
+        tx.rollback().await.unwrap();
+    }).await;
+    let action = AllianceAction::Leave { alliance_id: 1, expected_member_id: Some(2) };
+    assert_eq!(alliance_op(&state, addr, &generation, "tok_z", action).await.status(), StatusCode::OK);
+    crate::board::PROGRESS_READS.with(|n| assert_eq!(n.get(), 0));
+    assert_eq!(state.board.read().cell_encirclement.len(), 50000);
+}

@@ -243,6 +243,7 @@ export function createSiegeClusterCacheStats(): SiegeClusterCacheStats {
 }
 
 interface SiegeClusterCacheEntry {
+  mapRef?: EncirclementTicksMap;
   version: number;
   boardWidth: number;
   boardHeight: number;
@@ -431,52 +432,49 @@ function updateClusterTicksFromMap(
   };
 }
 
-const supplyCutClusterCache = new WeakMap<
-  EncirclementTicksMap,
-  { version: number; boardWidth: number; boardHeight: number; limitTicks: number; clusters: SiegeClusterGeometry[] }
->();
+// 正式応答は新しい Map、差分は削除のみ。形状版を引き継ぐのはセルと所有者が一致した場合だけ。
+const supplyShapes = new WeakMap<EncirclementTicksMap, object>();
+let supplyCutClusterCache = new WeakMap<object, SiegeClusterCacheEntry>();
 
-/** 補給切れ（空き地化）クラスター幾何情報を専用閾値でキャッシュ取得する */
+export function registerSupplyShape(map: EncirclementTicksMap, previous?: EncirclementTicksMap) {
+  supplyShapes.set(map, (previous && supplyShapes.get(previous)) ?? {});
+}
+
 export function getCachedSupplyCutClusters(
   map: EncirclementTicksMap | null | undefined,
   version: number,
   boardWidth: number,
   boardHeight: number,
-  supplyCutLimitTicks: number
+  supplyCutLimitTicks: number,
+  stats?: SiegeClusterCacheStats
 ): readonly SiegeClusterGeometry[] {
-  if (!map || map.size === 0 || boardWidth <= 0 || boardHeight <= 0) {
-    return [];
-  }
+  if (!map || !map.size || boardWidth <= 0 || boardHeight <= 0) return [];
   const limit = Math.max(0, Math.trunc(supplyCutLimitTicks));
-  const cached = supplyCutClusterCache.get(map);
-  if (
-    cached &&
-    cached.version === version &&
-    cached.boardWidth === boardWidth &&
-    cached.boardHeight === boardHeight &&
-    cached.limitTicks === limit
-  ) {
-    return cached.clusters;
+  const shape = supplyShapes.get(map);
+  const key = shape ?? map;
+  const cached = supplyCutClusterCache.get(key);
+  if (cached && cached.boardWidth === boardWidth && cached.boardHeight === boardHeight &&
+      cached.cellCount === map.size && cached.captureTicks === limit) {
+    if (cached.mapRef === map && (shape || cached.version === version)) {
+      if (stats) stats.cacheHits++;
+      return cached.clusters;
+    }
+    if (shape || isSameTicksShape(cached, map, boardWidth, boardHeight)) {
+      const updated = updateClusterTicksFromMap(cached, map, version, limit, stats);
+      supplyCutClusterCache.set(key, { ...updated, mapRef: map });
+      return updated.clusters;
+    }
   }
-  const rawClusters = groupIntoConnectedClusters(map, boardWidth, boardHeight, true);
-  const built = buildSiegeClusterEntry(rawClusters, boardWidth, boardHeight, limit, version);
-  const tagged = built.clusters.map((c) => ({
-    ...c,
-    kind: 'supply_cut' as const,
-    limitTicks: limit,
-  }));
-  supplyCutClusterCache.set(map, {
-    version,
-    boardWidth,
-    boardHeight,
-    limitTicks: limit,
-    clusters: tagged,
-  });
-  return tagged;
+  const raw = groupIntoConnectedClusters(map, boardWidth, boardHeight, true);
+  const built = buildSiegeClusterEntry(raw, boardWidth, boardHeight, limit, version, stats);
+  const clusters = built.clusters.map(c => ({ ...c, kind: 'supply_cut' as const, limitTicks: limit }));
+  supplyCutClusterCache.set(key, { ...built, mapRef: map, clusters });
+  return clusters;
 }
 
 /** テストや再同期後にモジュール内の直近形状キャッシュを明示的にクリアする */
 export function resetSiegeClusterGeometryCache(): void {
+  supplyCutClusterCache = new WeakMap();
   lastSiegeClusterEntry = null;
   lastActiveSiegeClusterEntry = null;
 }

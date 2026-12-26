@@ -729,12 +729,11 @@ export function planMultiSelectExecution(
     }
   };
   virtualCorePortSeasByAlly.set(params.myFactionId, virtualCorePortSeas);
-  // 初期候補を列挙する間だけ同じ外交・所有・港を参照できる。仮取得開始前に破棄する。
-  let initialSupply: Map<number, Set<number>> | undefined = new Map();
+  // 自国港・中核への経路はこの計画内で所有を追加する限り維持される。
+  const domestic = new Map<number, Set<number>>();
   const componentKeys = (fid: number) => {
-    if (!initialSupply) return undefined;
-    let keys = initialSupply.get(fid);
-    if (!keys) initialSupply.set(fid, keys = new Set());
+    let keys = domestic.get(fid);
+    if (!keys) domestic.set(fid, keys = new Set());
     return keys;
   };
   // 共同敵に依存する補給は仮取得で失われる。候補の解放履歴とは分け、
@@ -750,6 +749,8 @@ export function planMultiSelectExecution(
     },
   };
   const recheckJointSupply = (key: number, fid: number): boolean => {
+    if (ownerAt(key) !== fid) return false;
+    if (domestic.get(fid)?.has(key)) return true;
     const proof = jointByCell.get(key);
     if (proof && !extinct.has(proof.enemy)) {
       for (const contact of proof.contacts) {
@@ -764,11 +765,11 @@ export function planMultiSelectExecution(
       encScanCache, boardHeight, virtualCorePortSeasByAlly.get(fid), connected,
       fid === params.myFactionId ? virtualUnsupplied : virtualUnsuppliedByAlly.get(fid),
       undefined, virtualSeaSupplySupport ?? params.seaSupplySupport,
-      virtualCorePortSeasByAlly, indexIsolation, undefined, virtualBoard
+      virtualCorePortSeasByAlly, indexIsolation, componentKeys(fid), virtualBoard
     );
   };
   const isOwnCellSuppliedAt = (key: number): boolean => {
-    if (virtualAcquired.size && jointOwners.has(params.myFactionId)) {
+    if (jointOwners.has(params.myFactionId) && (virtualAcquired.size || jointByCell.has(key))) {
       return recheckJointSupply(key, params.myFactionId);
     }
     if (virtualSupplied.has(key)) return true;
@@ -827,7 +828,7 @@ export function planMultiSelectExecution(
             virtualUnsuppliedByAlly.set(adjFid, allyUnsupplied);
           }
           if (
-            virtualAcquired.size && jointOwners.has(adjFid)
+            (virtualAcquired.size || jointByCell.has(key)) && jointOwners.has(adjFid)
               ? recheckJointSupply(key, adjFid)
               : virtualAllies.get(key) === adjFid ||
             virtualSuppliedByAlly.get(adjFid)?.has(key) ||
@@ -1050,7 +1051,6 @@ export function planMultiSelectExecution(
   };
   rebuildFrontier();
   encScanCache.onInitialSupplyComplete?.();
-  initialSupply = undefined;
 
   const enqueueAdjacentNeighbors = (x: number, y: number): void => {
     for (let dy = -1; dy <= 1; dy++) {
@@ -1760,7 +1760,10 @@ export function planMultiSelectExecution(
   // 補給切れを追跡しない設定では、解囲した時点で同じ成分の経過が消える。
   // 変更境界に接する経過ありの成分だけを辿り、受け取ったマップは変更しない。
   const clearedTicks = new Set<number>();
+  // この手の反映後から次の仮取得までだけ有効。分断・外交・港の変更をまたがない。
+  const enclosedNow = new Set<number>();
   const clearRelievedTicks = (step: PaintCandidate) => {
+    enclosedNow.clear();
     const ticks = params.encirclementTicksMap;
     if (!warAdjMap || !ticks?.size || params.supplyCutAbandonTicks !== 0 ||
         step.kind === 'reinforce' || !remainingCount) return;
@@ -1775,15 +1778,21 @@ export function planMultiSelectExecution(
     const seen = new Set<number>();
     neighbors(step.key, key => {
       const owner = ticks.get(key)?.ownerFactionId;
-      if (!owner || seen.has(key) || clearedTicks.has(key) || ownerAt(key) !== owner) return;
+      if (!owner || enclosedNow.has(key) || seen.has(key) || clearedTicks.has(key) || ownerAt(key) !== owner) return;
+      let component: readonly number[] | undefined;
       const enclosed = isCellEncircled(rawCells, boardWidth, key % boardWidth,
         Math.floor(key / boardWidth), warAdjMap, encScanCache, {
           keys: virtualAcquired, factionId: params.myFactionId, alliedOwners: virtualAllies,
           extinctFactions: extinct,
-        }, boardHeight, virtualSeaSupplySupport ?? params.seaSupplySupport);
+        }, boardHeight, virtualSeaSupplySupport ?? params.seaSupplySupport, cells => { component = cells; });
+      if (enclosed && component) {
+        for (const cell of component) enclosedNow.add(cell);
+        return;
+      }
       const queue = [key];
       seen.add(key);
       for (const cell of queue) {
+        encScanCache.onEncirclementVisit?.();
         if (!enclosed) clearedTicks.add(cell);
         neighbors(cell, n => {
           if (seen.has(n) || ticks.get(n)?.ownerFactionId !== owner || ownerAt(n) !== owner) return;
@@ -2000,7 +2009,7 @@ export function planMultiSelectExecution(
       const appliedEncPct =
         potentialEncPct > 0 &&
         warAdjMap &&
-        isCellEncircled(
+        (enclosedNow.has(chosen.key) || isCellEncircled(
           rawCells,
           boardWidth,
           chosen.x,
@@ -2017,7 +2026,7 @@ export function planMultiSelectExecution(
             : undefined,
           boardHeight,
           virtualSeaSupplySupport ?? params.seaSupplySupport
-        )
+        ))
           ? potentialEncPct
           : 0;
       if (appliedEncPct > 0) {

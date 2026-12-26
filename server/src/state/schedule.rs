@@ -1348,6 +1348,8 @@ impl AppState {
         self.clear_all_season_cooldowns();
         drop(presence);
         self.clear_snapshot_cache();
+        // シーズン移行時は旧録画の保持対象も変わる。
+        self.invalidate_timelapse_frames(None);
         self.invalidate_factions_cache();
 
         *self.game_rules.write() = next_rules;

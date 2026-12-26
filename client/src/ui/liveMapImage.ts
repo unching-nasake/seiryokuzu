@@ -2,7 +2,7 @@ import type { MapDevelopment } from '../renderer/mapDevelopment';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { downloadBlob } from '../shared/logExport';
-import type { DiplomacyState, FactionClusterAnchor, FactionDisplay, FactionSummary, ProtectorateRelation } from '../shared/protocol';
+import type { DiplomacyState, FactionClusterAnchor, FactionDisplay, ProtectorateRelation } from '../shared/protocol';
 import { renderProtectorateLines2d } from '../shared/timelapseWarLines';
 
 // 全量受信（同寸法の世代交代を含む）と領有差分で boardLabelVersion が単調増加する。
@@ -15,7 +15,7 @@ export function mapAnchorsReady(
 
 export function mapDiplomacyReady(
   mode: number, diplomacy: DiplomacyState, board: string | null | undefined,
-  accepted: number, requested: number, factions: readonly FactionSummary[],
+  accepted: number, requested: number, factions: readonly FactionDisplay[],
   renderer: Pick<BoardGLRenderer, 'hasAppliedDiplomacy'>,
 ): boolean {
   if (mode !== 4 && mode !== 6) return true;

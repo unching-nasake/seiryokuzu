@@ -935,7 +935,7 @@ async fn change(
                     .unwrap_or_default();
 
             let before = if fid == suzerain {
-                super::alliances::support_before_exit(state, &mut tx, season).await.map_err(db_err)?
+                super::alliances::support_before_exit(state, &mut tx, season, &[suzerain, protectorate]).await.map_err(db_err)?
             } else { None };
             sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
                 .bind(rel_id)

@@ -857,18 +857,30 @@ where
             .unwrap_or(0);
 
         after_sql_read(attempt).await;
+        if !version.unchanged(&state) {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
+            continue;
+        }
 
         let (wars, protectorates) = match load_active_economy_diplomacy(&state.pool, season_id).await {
             Ok(v) => v,
             Err(e) => return api_internal_err("勢力収支計算用の外交情報取得失敗", e),
         };
+        if !version.unchanged(&state) {
+            if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
+            continue;
+        }
         let rules_cfg = state.current_game_rules();
         let cost_cfg = state.current_cost_config();
-        let board_arc = Arc::clone(&state.board);
+        let read_state = Arc::clone(&state);
+        let read_version = version;
         let economy_by_fid = match tokio::task::spawn_blocking(move || {
             // 盤面ロック内ではスナップショット取得のみ行い、全勢力収支計算はロック外で実行して書き込み待ちを抑える
             let (cells, dev, w, h, topo) = {
-                let board = board_arc.read();
+                let board = read_state.board.read();
+                if !read_version.unchanged(&read_state) { return None; }
+                #[cfg(test)]
+                read_state.economy_reads.fetch_add(1, Ordering::Relaxed);
                 (
                     board.cells.clone(),
                     board.cell_development.clone(),
@@ -877,7 +889,7 @@ where
                     board.get_or_build_terrain_topology(),
                 )
             };
-            crate::board::compute_board_economy(
+            Some(crate::board::compute_board_economy(
                 &cells,
                 &dev,
                 w,
@@ -891,11 +903,15 @@ where
                 None,
                 false,
             )
-            .by_faction
+            .by_faction)
         })
         .await
         {
-            Ok(m) => m,
+            Ok(None) => {
+                if attempt + 1 < MAX_CONSISTENT_ATTEMPTS { tokio::task::yield_now().await; }
+                continue;
+            }
+            Ok(Some(m)) => m,
             Err(e) => return api_internal_err("勢力収支計算タスク失敗", e),
         };
 

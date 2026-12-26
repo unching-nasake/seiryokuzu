@@ -291,10 +291,24 @@ pub(super) fn build_faction_candidates_for_faction(
 }
 
 /// 1パスで全勢力の既存領土有無・中核数・自動塗り対象勢力の中核連結元・全体モード隣接候補を一括構築する
+#[cfg(test)]
 pub(in crate::state) fn preprocess_auto_paint_board(
     tmp_board: &Board,
     active_auto_paint_factions: &HashSet<u16>,
     active_all_factions: &HashSet<u16>,
+    wars: &HashSet<(i64, i64)>,
+    cost_cfg: &CostConfig,
+    use_parallel: bool,
+) -> AutoPaintPreprocessResult {
+    preprocess_for_consumers(tmp_board, active_auto_paint_factions, active_all_factions,
+        active_auto_paint_factions, wars, cost_cfg, use_parallel)
+}
+
+pub(in crate::state) fn preprocess_for_consumers(
+    tmp_board: &Board,
+    active_auto_paint_factions: &HashSet<u16>,
+    active_all_factions: &HashSet<u16>,
+    proximity_consumers: &HashSet<u16>,
     wars: &HashSet<(i64, i64)>,
     cost_cfg: &CostConfig,
     use_parallel: bool,
@@ -424,11 +438,11 @@ pub(in crate::state) fn preprocess_auto_paint_board(
         }
     }
 
-    // 中核距離倍率有効時は、アクティブ勢力ごとの「中核からしきい値以内」マスクを O(N) で事前構築し、Step 3 や周辺更新の O(チャンク) 走査を回避する
+    // 中核距離倍率有効時は、拡張手番・支援先ごとの「中核からしきい値以内」マスクを O(N) で事前構築し、Step 3 や周辺更新の O(チャンク) 走査を回避する
     let core_proximity_by_faction: HashMap<u16, CoreProximityMask> =
         if cost_cfg.core_distance_rate > 0.0 {
             let threshold = cost_cfg.core_distance_threshold as usize;
-            let mut prox_fids: Vec<u16> = active_auto_paint_factions.iter().copied().collect();
+            let mut prox_fids: Vec<u16> = proximity_consumers.iter().copied().collect();
             prox_fids.sort_unstable();
             if run_parallel && prox_fids.len() >= 2 {
                 prox_fids
@@ -665,5 +679,29 @@ mod tests {
         assert!(!mask.is_within(500, 500));
         assert!(mask.mark_core(500, 500, 1000, 1000));
         assert!(mask.is_within(505, 495));
+    }
+}
+
+#[test]
+fn defense_mask_is_only_needed_for_expansion_or_support() {
+    for count in [2, 65, 5000] {
+        let mut board = Board::from_terrain(1000, 500, &vec![1; 500000]);
+        for n in 0..count {
+            let i = n * 499999usize / (count - 1);
+            board.cells[i].faction_id = 1;
+            board.cells[i].set_core(true);
+        }
+        let mut cost = CostConfig::default();
+        cost.core_distance_rate = 1.0;
+        let active = HashSet::from([1]);
+        let run = |consumers: &HashSet<u16>| preprocess_for_consumers(&board, &active,
+            &HashSet::new(), consumers, &HashSet::new(), &cost, true);
+        let defense = run(&HashSet::new());
+        let mixed = run(&active);
+        assert!(defense.core_proximity_by_faction.is_empty());
+        assert_eq!(mixed.core_proximity_by_faction.len(), 1);
+        assert_eq!(mixed.owned_cells_by_faction, defense.owned_cells_by_faction);
+        assert_eq!(mixed.is_core_connected, defense.is_core_connected);
+        assert_eq!(mixed.core_counts, defense.core_counts);
     }
 }

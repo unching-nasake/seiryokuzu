@@ -183,7 +183,7 @@ it('初期化後の /me 503 では本人情報を消さず再試行する', asyn
   }
 });
 
-it.each(['refresh', '初回503', '建国', 'WS予約済', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
+it.each(['公開先行', '本人先行', '旧本人', 'refresh', '初回503', '建国', 'WS予約済', 'ws', 'gap', '新シーズン', '盤面変更', '空一覧', '旧応答'])('ゲストの /me 401 先着時に公開情報の世代と反映順を守る %s', async mode => {
   const onlineCountFromWsRef = { current: false };
   const onlineCountWsGenRef = { current: 2 };
   vi.useFakeTimers();
@@ -307,7 +307,44 @@ it.each(['refresh', '初回503', '建国', 'WS予約済', 'ws', 'gap', '新シ�
     }
 
     // 1. 公開情報取得を開始（応答はまだ返らない）
+    let rejectMe!: (e: Error) => void;
+    if (mode === '公開先行') {
+      vi.mocked(api.getMe).mockImplementationOnce(() => new Promise((_, reject) => { rejectMe = reject; }));
+    }
+    if (mode === '本人先行' || mode === '旧本人') {
+      vi.mocked(api.getMe).mockResolvedValueOnce({ id: 6, faction_id: 2, permissions: {}, ap: 10,
+        username: 'user', batch_discount_debt_season_id: 9,
+        batch_discount_debt_map_generation: mode === '本人先行' ? 4 : 3 } as never);
+    }
     const metaPromise = sync.refreshMetadata(true);
+    if (['公開先行','本人先行','旧本人'].includes(mode)) {
+      sync.noteFactionBoard('9:4');
+      resolveSeason({ season_id: 9, map_generation: 4, phase: 'active', tick_number: 1 } as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setUser).toHaveBeenCalledTimes(mode === '本人先行' ? 1 : 0);
+      resolveDiplomacy({ ...stateRef.current.diplomacy, season_id: 9, map_generation: 4,
+        point_proposals: [{ id: 3 }], ceasefire_schedules: [{ id: 4 }],
+        ceasefire_proposals: [{ id: 5, terms: [{ amount: 10 }], terms_version: 'v' }],
+        protectorates: [], viewer_user_id: 7, viewer_faction_id: 2, alliance_invites: [{ id: 1 }] } as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setDiplomacy).toHaveBeenCalledWith(expect.objectContaining({
+        alliance_invites: [], point_proposals: [], ceasefire_schedules: [],
+        ceasefire_proposals: [{ id: 5 }],
+      }));
+      for (const mode of [4,6,4,6]) sync.ensureMapMetadata(mode);
+      for (const request of [api.getSeasonStatus, api.getMe, api.listFactions, api.getDiplomacy, display]) {
+        expect(request).toHaveBeenCalledOnce();
+      }
+      expect(setFactions).not.toHaveBeenCalled();
+      if (mode === '公開先行') {
+        rejectMe(new ApiError(401, 'unauthorized'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(setUser).toHaveBeenCalledWith(null);
+      }
+      resolveFactions([] as never);
+      await metaPromise;
+      return;
+    }
 
     if (mode === '建国' || mode === 'WS予約済') {
       const old = resolveFactions ?? (() => {});

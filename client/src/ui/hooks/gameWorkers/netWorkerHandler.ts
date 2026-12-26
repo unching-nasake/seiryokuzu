@@ -967,7 +967,7 @@ const activeOnlySiegeMode =
   (params.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0;
 if (
   syncRes.needsEncirclementRefresh ||
-  (!msg.repackOnly && !preserveEncirclementTicks && activeOnlySiegeMode)
+  (!msg.repackOnly && !preserveEncirclementTicks && activeOnlySiegeMode && msg.recolorOnly !== true)
 ) {
   deps.scheduleJitteredEncirclementTicksRefresh();
 }
@@ -1093,7 +1093,7 @@ deps.noteEncirclementDiffVersion?.(
 const activeOnlySiegeMode =
   (params.stateRef.current.season.game_rules?.encirclement_capture_ticks ?? 1) === 0 &&
   (params.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0;
-if (!preserveEncirclementTicks && activeOnlySiegeMode && count > 0) {
+if (!preserveEncirclementTicks && activeOnlySiegeMode && count > 0 && msg.recolorOnly !== true) {
   deps.scheduleJitteredEncirclementTicksRefresh();
 }
 showChanges(deps, msg);
