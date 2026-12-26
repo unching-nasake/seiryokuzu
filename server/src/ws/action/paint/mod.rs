@@ -214,6 +214,17 @@ async fn prepare_paint_plan(
     let mut sea_supply_support = crate::board::SeaSupplySupport::new();
     let mut supply_owners = Vec::new();
     let mut overseas = false;
+    // action_mutex 内で同じ盤面・港版を事前評価と本評価に使用する。
+    let needs_reinforce_ports = target == Some(fid) && fid != 0
+        && matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored) && {
+            let b = state.board.read();
+            let c = b.cells[b.idx(x, y)];
+            c.is_land() && !c.is_core() && !b.local_core_supply(x, y, fid)
+                && crate::board::is_cell_coastal_4(&b.cells, b.width, b.height, x, y)
+        };
+    let mut own_port_seas = if needs_reinforce_ports {
+        get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, fid).await
+    } else { None };
     let mut neutral_coastal_non_adj = false;
     let mut domestic_eval = None;
     if let Some(t) = target {
@@ -244,7 +255,7 @@ async fn prepare_paint_plan(
         } else if paint && actor.allied && !cell.is_core() {
             // 自力で補給できれば評価結果を再利用。飛び地は支援で通常取得に変わるため再評価する。
             match evaluate_board_for_paint(
-                &board, &actor, msg, cost_cfg, rules_cfg, support, None, Some(&sea_supply_support),
+                &board, &actor, msg, cost_cfg, rules_cfg, support, own_port_seas.as_deref(), Some(&sea_supply_support),
             ) {
                 Ok(eval) if !eval.is_enclave => domestic_eval = Some(eval),
                 _ => supply_owners.push(fid),
@@ -260,11 +271,9 @@ async fn prepare_paint_plan(
             })?;
         sea_supply_support.extend(entries);
     }
-    let own_port_seas = if neutral_coastal_non_adj {
-        get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, actor.my_faction_id).await
-    } else {
-        None
-    };
+    if neutral_coastal_non_adj {
+        own_port_seas = get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, fid).await;
+    }
     let eval = if let Some(eval) = domestic_eval {
         eval
     } else if overseas {
