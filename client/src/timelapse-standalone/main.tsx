@@ -140,8 +140,10 @@ function StandaloneTimelapseApp({
   const [glContextStatus, setGlContextStatus] = useState<'ok' | 'lost' | 'failed'>('ok');
   const [glRenderReady, setGlRenderReady] = useState(true);
   const playbackGenRef = useRef(0);
-  const invalidatePlayback = useCallback(() => {
-    playbackGenRef.current += 1;
+  const autoTarget = useRef<number | null>(null);
+  const advance = useCallback((next: number) => {
+    autoTarget.current = next;
+    setIndex(next);
   }, []);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -645,18 +647,37 @@ function StandaloneTimelapseApp({
     [meta, reconstructor]
   );
 
+  const invalidatePlayback = useCallback(() => {
+    playbackGenRef.current += 1;
+    if (autoTarget.current === null || displayedIndex === null) return;
+    autoTarget.current = null;
+    // タイマー発火済みの自動送りだけを失効させ、確定済みのGPU盤面を維持する。
+    loadGenRef.current++;
+    labels.cancel();
+    isLoadingFrameRef.current = false;
+    setLoading(false);
+    setIndex(displayedIndex);
+  }, [displayedIndex, labels]);
+
   // 新しいシークの反映から次の描画までに古い展開結果が届いても転送しない。
   useLayoutEffect(() => {
     const frameKey = `${meta.frames[index]?.id ?? 'none'}:${index}`;
-    let cancelled = false;
     const startedAt = performance.now();
+    if (index === displayedIndex && currentFrameIdRef.current === meta.frames[index]?.id && !loadFailed) {
+      setLoadedState({ key: frameKey, startedAt });
+      return;
+    }
+    let cancelled = false;
     setLoadedState(null);
     setLoadFailed(false);
     setLoadError(null);
 
     void (async () => {
-      const ok = await showFrameAt(index);
-      if (cancelled) return;
+      const result = showFrameAt(index);
+      const gen = loadGenRef.current;
+      const ok = await result;
+      if (cancelled || gen !== loadGenRef.current) return;
+      autoTarget.current = null;
       if (!ok) {
         // 読込中に変更された勢力名・層数も、直前の盤面に反映する。
         setOverlayRefreshSeq(n => n + 1);
@@ -716,7 +737,7 @@ function StandaloneTimelapseApp({
     index,
     loadedState,
     setPlaying,
-    setIndex,
+    advance,
     playbackGenRef
   );
 
