@@ -110,6 +110,7 @@ export class FakeHTMLElement extends FakeNode {
   scrollHeight = 0;
   clientHeight = 0;
   onclick: unknown = null;
+  onchange: unknown = null;
   oninput: unknown = null;
   onkeydown: unknown = null;
   onblur: unknown = null;
@@ -206,10 +207,10 @@ export class FakeHTMLElement extends FakeNode {
     }
   }
 
-  triggerInput(nextValue: string): void {
+  triggerInput(nextValue: string, type: 'input' | 'change' = 'input'): void {
     this.value = nextValue;
     const ev: FakeEvent = {
-      type: 'input',
+      type,
       bubbles: true,
       target: this,
       currentTarget: this,
@@ -222,10 +223,10 @@ export class FakeHTMLElement extends FakeNode {
         ev.propagationStopped = true;
       },
     };
-    for (const cb of [...(this.listeners.get('input') ?? [])]) {
+    for (const cb of [...(this.listeners.get(type) ?? [])]) {
       cb.call(this, ev);
     }
-    if (typeof this.oninput === 'function') {
+    if (type === 'input' && typeof this.oninput === 'function') {
       (this.oninput as (e: FakeEvent) => void).call(this, ev);
     }
   }
