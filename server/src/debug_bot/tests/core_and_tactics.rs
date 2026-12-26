@@ -83,6 +83,60 @@ async fn debug_bot_strategy_updates_auto_paint_and_declares_war() {
 }
 
 #[tokio::test]
+async fn debug_bot_bridge_supply_is_atomic_and_survives_reload() {
+    let state = setup_test_state().await;
+    let params = MapGenParams::default_with_seed(1);
+    let mut board = Board::from_terrain(params.width, params.height, &vec![1; params.width * params.height]);
+    let island = board.idx(12, 10);
+    for x in 10..=12 {
+        let idx = board.idx(x, 10);
+        board.cells[idx].faction_id = if x == 11 { 2 } else { 1 };
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(x == 10);
+    }
+    let bridge = island - 1;
+    let enemy = board.cells[bridge];
+    let diffs = [(11,10,board.cells[island])];
+    board.cell_encirclement.insert(island, crate::board::CellEncirclement {
+        owner_faction_id: 1, ticks: 9,
+    });
+    let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+    db::persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+    db::replace_encirclement_in_tx(&mut tx, 1, &board.cell_encirclement).await.unwrap();
+    tx.commit().await.unwrap();
+    let chunks = board.extract_chunks_bytes_with_diffs(&diffs);
+    *state.board.write() = board;
+    for fail in [true, false] {
+        let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+        let sync = tactics::persist_tactical_supply(&state, &mut tx, 1, &diffs, true).await.unwrap();
+        assert_eq!(sync.removed, vec![island]);
+        db::save_chunks_in_tx(&mut tx, 1, &chunks).await.unwrap();
+        if fail {
+            assert!(sqlx::query("SELECT * FROM missing_bot_table").execute(&mut *tx).await.is_err());
+            tx.rollback().await.unwrap();
+        } else {
+            tx.commit().await.unwrap();
+            let mut board = state.board.write();
+            board.apply_cell_diffs_in_place(&diffs);
+            board.apply_supply_tick_sync_in_place(&sync);
+        }
+        let (mut loaded, _) = db::load_existing_board_only(&state.pool, 1).await.unwrap().unwrap();
+        assert_eq!(loaded.cells[bridge].faction_id, if fail { 2 } else { 1 });
+        assert_eq!(loaded.cells[bridge], state.board.read().cells[bridge]);
+        assert_eq!(loaded.cell_encirclement.get(&island), state.board.read().cell_encirclement.get(&island));
+        if fail {
+            assert_eq!(loaded.cell_encirclement[&island].ticks, 9);
+        } else {
+            assert!(!loaded.cell_encirclement.contains_key(&island));
+            loaded.apply_cell_diffs_in_place(&[(11,10,enemy)]);
+            crate::tick::run_board_tick_step1(&mut loaded, 100, 10, 10, 10, 10,
+                &HashSet::new(), &HashMap::new(), None);
+            assert_eq!(loaded.cell_encirclement[&island].ticks, 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn debug_bot_tactics_respects_max_actions_cap() {
     let state = setup_test_state().await;
     let season_id = state.current_season_id();
