@@ -450,6 +450,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             State(state.clone()),
             auth_headers("tok_cd_a"),
             Json(CeasefireProposePayload {
+                expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
                 counter_proposal_id: None,
@@ -487,6 +488,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             State(state.clone()),
             auth_headers("tok_cd_a"),
             Json(CeasefireProposePayload {
+                expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
                 counter_proposal_id: None,
@@ -505,6 +507,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             State(state.clone()),
             auth_headers("tok_cd_a"),
             Json(CeasefireProposePayload {
+                expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
                 counter_proposal_id: None,
@@ -551,6 +554,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
             State(state.clone()),
             auth_headers("tok_cd_b"),
             Json(CeasefireProposePayload {
+                expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_a,
                 terms: Vec::new(),
                 counter_proposal_id: None,

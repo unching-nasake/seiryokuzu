@@ -1147,6 +1147,7 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
             State(Arc::clone(&state)),
             confirmed_actor_headers("tok_la", uid_leader_a, 1),
             Json(CeasefireProposePayload {
+                expected_war: Some((None, "2026".into())),
                 target_faction_id: 2,
                 terms: vec![CeasefireTermInput::PointTransfer {
                     from_faction_id: 2,

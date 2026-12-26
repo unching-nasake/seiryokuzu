@@ -917,6 +917,7 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             State(state.clone()),
             headers(2),
             Json(api::CeasefireProposePayload {
+                expected_war: Some((None, "2026".into())),
                 target_faction_id: receiver,
                 counter_proposal_id: None,
                 terms: if mode == 1 {

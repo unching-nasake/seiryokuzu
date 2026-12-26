@@ -941,6 +941,7 @@ async fn notifications_api_lifecycle_auth_validation_and_ws_sync() {
                 h
             },
             Json(CeasefireProposePayload {
+                expected_war: Some((None, now.clone())),
                 target_faction_id: 1,
                 terms: Vec::new(),
                 counter_proposal_id: None,

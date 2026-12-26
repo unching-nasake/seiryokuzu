@@ -35,6 +35,7 @@ export type CeasefirePointTransferChoice = 'none' | 'demand' | 'offer';
 export interface CeasefireTermsModalDraft {
   targetFactionId: number;
   counterProposalId: number | null;
+  expectedWar?: [number | null, string];
   returnModal: GameModalKind;
   offerCession: CeasefireCessionDraft | null;
   requestCession: CeasefireCessionDraft | null;
@@ -340,6 +341,11 @@ export function useCeasefireTermsController({
     unmountedRef,
   ]);
 
+  function currentWar(d: DiplomacyState, a: number, b: number) {
+    return d.wars.find(w => (w.faction_a === a && w.faction_b === b) ||
+      (w.faction_a === b && w.faction_b === a));
+  }
+
   const openProposeModal = useCallback(
     (targetFactionId: number, returnModal: GameModalKind = 'faction') => {
       const curUser = stateRef.current.user;
@@ -358,8 +364,14 @@ export function useCeasefireTermsController({
         faction_id: curUser.faction_id,
         logout_id: curUser.logout_id,
       };
+      const war = currentWar(stateRef.current.diplomacy, curUser.faction_id, targetFactionId);
+      if (!war?.started_at) {
+        addToast('交戦情報を更新してから再確認してください', 'error');
+        return;
+      }
       const draft: CeasefireTermsModalDraft = {
         targetFactionId,
+        expectedWar: [war.war_id ?? null, war.started_at],
         counterProposalId: null,
         returnModal,
         offerCession: null,
@@ -703,6 +715,14 @@ export function useCeasefireTermsController({
 
     const myFid = curUser.faction_id;
     const targetFid = draft.targetFactionId;
+    if (draft.counterProposalId == null) {
+      const war = currentWar(stateRef.current.diplomacy, myFid, targetFid);
+      if (!war || !draft.expectedWar || (war.war_id ?? null) !== draft.expectedWar[0] ||
+          war.started_at !== draft.expectedWar[1]) {
+        addToast('交戦が変わりました。条件を作り直してください', 'error');
+        return;
+      }
+    }
     const terms: CeasefireTermInput[] = [];
     if (draft.offerCession && draft.offerCession.spans.length > 0) {
       terms.push({
@@ -765,6 +785,7 @@ export function useCeasefireTermsController({
     const operation = beginOperation();
     try {
       await api.proposeCeasefire(targetFid, curUser, {
+        ...(draft.expectedWar ? { expected_war: draft.expectedWar } : {}),
         ...(terms.length > 0 ? { terms } : {}),
         ...(isCounter ? { counter_proposal_id: draft.counterProposalId! } : {}),
       });

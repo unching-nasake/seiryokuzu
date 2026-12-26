@@ -104,7 +104,7 @@ function makeUser(): UserProfile {
 
 function makeDiplomacy(overrides?: Partial<DiplomacyState>): DiplomacyState {
   return {
-    wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+    wars: [2, 3, 4].map(faction_b => ({ faction_a: 1, faction_b, started_at: '2026' })),
     alliances: [],
     protectorates: [],
     ceasefire_proposals: [
@@ -185,6 +185,20 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     return result;
   }
 
+  it('起草後の終戦・同じ相手との再戦に草稿を送信しない', async () => {
+    const d = makeDiplomacy();
+    const h = renderHook(makeUser(), d, 1);
+    h.openProposeModal(2);
+    d.wars = [];
+    await h.submitDraft();
+    d.wars = [{ faction_a: 1, faction_b: 2, started_at: '2026', war_id: 22 }];
+    await h.submitDraft();
+    expect(apiMock.proposeCeasefire).not.toHaveBeenCalled();
+    h.openProposeModal(2);
+    await h.submitDraft();
+    expect(apiMock.proposeCeasefire.mock.calls[0][2].expected_war).toEqual([22, '2026']);
+  });
+
   it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
     const user = makeUser();
     const d = deferred<CeasefireProposalDetail>();
@@ -256,7 +270,7 @@ describe('useCeasefireTermsController preview refresh & close', () => {
 
     // 条件不成立通知後: 予定は消えているが戦争は継続中
     const dipAfterFail = makeDiplomacy({
-      wars: [{ faction_a: 1, faction_b: 2, started_at: '2026' }],
+      wars: [2, 3, 4].map(faction_b => ({ faction_a: 1, faction_b, started_at: '2026' })),
       ceasefire_schedules: [],
     });
     h = renderHook(user, dipAfterFail, 2);
