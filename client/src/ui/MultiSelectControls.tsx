@@ -138,10 +138,10 @@ export function MultiSelectBar({
   }, [isMobile]);
 
   useEffect(() => {
-    if (running || paletteOpen || layerPickerOpen) {
+    if (paletteOpen || layerPickerOpen) {
       setCollapsed(false);
     }
-  }, [running, paletteOpen, layerPickerOpen]);
+  }, [paletteOpen, layerPickerOpen]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -269,6 +269,23 @@ export function MultiSelectBar({
               ? `${isTouchUi ? 'タップ' : 'クリック'}で同じ勢力の陸続きの領土を一括選択・解除`
               : 'ドラッグでマップ移動（選択は変わりません）';
 
+  const cancelButton = (
+    <button
+      key="cancel"
+      type="button"
+      class="btn btn-sm btn-danger"
+      disabled={progress?.canceling}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.repeat) {
+          e.preventDefault();
+        }
+      }}
+      onClick={onCancelRun}
+    >
+      {progress?.canceling ? '中断中...' : isTouchUi ? '中断' : '中断 (Esc)'}
+    </button>
+  );
+
   const clusterButton = (
     <button
       type="button"
@@ -312,7 +329,11 @@ export function MultiSelectBar({
             })()}
           </span>
           <span style={{ fontSize: '12px', fontWeight: 700 }}>
-            {running ? `残り ${selectedCount} マス` : `選択 ${selectedCount} / ${maxCells} マス`}
+            {running
+              ? collapsed && progress && progress.total > 0
+                ? `残り ${selectedCount} マス (${progress.completed}/${progress.total}回)`
+                : `残り ${selectedCount} マス`
+              : `選択 ${selectedCount} / ${maxCells} マス`}
           </span>
           {!running && selectedCount > 0 && (
             <span
@@ -375,7 +396,6 @@ export function MultiSelectBar({
               type="button"
               class="btn btn-sm"
               aria-expanded={!collapsed}
-              disabled={running}
               title={collapsed ? 'ツール一覧を展開します' : 'ツールバーを折りたたんでマップを広く表示します'}
               onClick={() => setCollapsed((prev) => !prev)}
             >
@@ -440,26 +460,31 @@ export function MultiSelectBar({
             </button>
           </div>
           <div class="toolbar-collapsed-primary">
-            <button
-              type="button"
-              class={`btn btn-sm ${
-                plan && plan.warTargets.length > 0 && canRun ? 'btn-gold' : 'btn-primary'
-              }`}
-              disabled={!canRun}
-              title={
-                hasUnpaintable
-                  ? `塗れないマス（${skippedPreview}）を選択から解除すると実行できます`
-                  : undefined
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && e.repeat) {
-                  e.preventDefault();
+            {running ? (
+              cancelButton
+            ) : (
+              <button
+                key="execute"
+                type="button"
+                class={`btn btn-sm ${
+                  plan && plan.warTargets.length > 0 && canRun ? 'btn-gold' : 'btn-primary'
+                }`}
+                disabled={!canRun}
+                title={
+                  hasUnpaintable
+                    ? `塗れないマス（${skippedPreview}）を選択から解除すると実行できます`
+                    : undefined
                 }
-              }}
-              onClick={onExecute}
-            >
-              {executeButtonLabel}
-            </button>
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && e.repeat) {
+                    e.preventDefault();
+                  }
+                }}
+                onClick={onExecute}
+              >
+                {executeButtonLabel}
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -998,16 +1023,10 @@ export function MultiSelectBar({
             クリア
           </button>
           {running ? (
-            <button
-              type="button"
-              class="btn btn-sm btn-danger"
-              disabled={progress?.canceling}
-              onClick={onCancelRun}
-            >
-              {progress?.canceling ? '中断中...' : isTouchUi ? '中断' : '中断 (Esc)'}
-            </button>
+            cancelButton
           ) : (
             <button
+              key="execute"
               type="button"
               class={`btn btn-sm ${
                 plan && plan.warTargets.length > 0 && canRun ? 'btn-gold' : 'btn-primary'

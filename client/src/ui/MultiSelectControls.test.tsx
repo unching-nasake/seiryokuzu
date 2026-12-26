@@ -381,6 +381,252 @@ describe('MultiSelectBar', () => {
     expect(runBtn).toBeDefined();
     expect(runBtn!.disabled).toBe(false);
   });
+
+  it('折りたたんだ状態で実行しても自動展開されず、中断と手動展開が可能', async () => {
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      running: false,
+    });
+    await flushEffects();
+
+    const collapseBtn = container.findButtons().find((b) => b.textContent.includes('▼ 畳む'));
+    expect(collapseBtn).toBeDefined();
+    collapseBtn!.click();
+    await flushEffects();
+
+    const aside = container.findAll((el) => el.tagName === 'ASIDE')[0];
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    renderBar({
+      ...props,
+      actionMode: 0,
+      paletteOpen: false,
+      running: true,
+      progress: {
+        total: 3,
+        completed: 1,
+        succeeded: 1,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 1, y: 2 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+
+    expect(aside.className).toContain('toolbar-collapsed');
+    const expandBtn = container.findButtons().find((b) => b.textContent.includes('▲ ツール'));
+    expect(expandBtn).toBeDefined();
+    expect(expandBtn!.disabled).toBe(false);
+
+    const cancelBtn = container.findButtons().find((b) => b.textContent.includes('中断'));
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn!.disabled).toBe(false);
+    cancelBtn!.click();
+    expect(props.onCancelRun).toHaveBeenCalledTimes(1);
+
+    expandBtn!.click();
+    await flushEffects();
+    expect(aside.className).not.toContain('toolbar-collapsed');
+  });
+
+  it('折りたたみ状態の実行ボタンでEnterを長押ししても、実行開始後のrepeat Enterで誤中断せず再押下で中断できる', async () => {
+    const executablePlan = {
+      executable: [
+        {
+          x: 1,
+          y: 1,
+          key: 11,
+          kind: 'claim' as const,
+          costAp: 1,
+          targetFactionId: 0,
+          needsWarConfirm: false,
+          colorId: null,
+          isEnclave: false,
+          coreDistance: 1,
+          coreDistanceAddedAp: 0,
+          order: 1,
+        },
+      ],
+      alreadySatisfied: [],
+      skipped: [],
+      totalCostAp: 1,
+      totalActionCount: 1,
+      targetLayers: null,
+      insufficientAp: false,
+      counts: { claim: 1, reinforce: 0, capture: 0, recolor: 0 },
+      warTargets: [],
+      enclaveCount: 0,
+      coreDistancePenaltyCount: 0,
+      reorderedForAdjacency: false,
+    };
+
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      plan: executablePlan,
+      running: false,
+    });
+    await flushEffects();
+
+    // 1. 折りたたみ状態にする
+    const collapseBtn = container.findButtons().find((b) => b.textContent.includes('▼ 畳む'))!;
+    collapseBtn.click();
+    await flushEffects();
+    const aside = container.findAll((el) => el.tagName === 'ASIDE')[0];
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    // 2. 折りたたみ状態の実行ボタンで初回 Enter を押下（ネイティブ既定クリック再現）
+    const execBtn = container.findButtons().find((b) => b.textContent.includes('一括実行') && !b.disabled)!;
+    const initialEnter = execBtn.triggerKeyDown({ key: 'Enter', repeat: false });
+    expect(initialEnter.defaultPrevented).toBe(false);
+    if (!initialEnter.defaultPrevented) {
+      execBtn.click();
+    }
+    expect(props.onExecute).toHaveBeenCalledTimes(1);
+
+    // 3. 実行開始（running: true）へ切り替え
+    renderBar({
+      ...props,
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      plan: executablePlan,
+      running: true,
+      progress: {
+        total: 1,
+        completed: 0,
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 1, y: 1 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    // key を分離しているため、実行ボタンと中断ボタンは別 DOM 要素になる
+    const cancelBtn = container.findButtons().find((b) => b.textContent.includes('中断'))!;
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn).not.toBe(execBtn);
+
+    // 4. 押しっぱなしの repeat Enter（中断ボタンに届いても既定動作を止める）
+    const repeatOnCancel = cancelBtn.triggerKeyDown({ key: 'Enter', repeat: true });
+    expect(repeatOnCancel.defaultPrevented).toBe(true);
+    if (!repeatOnCancel.defaultPrevented) {
+      cancelBtn.click();
+    }
+    expect(props.onCancelRun).toHaveBeenCalledTimes(0);
+
+    // 実行ボタン側に残った場合でも repeat Enter は抑止される
+    const repeatOnExec = execBtn.triggerKeyDown({ key: 'Enter', repeat: true });
+    expect(repeatOnExec.defaultPrevented).toBe(true);
+    expect(props.onCancelRun).toHaveBeenCalledTimes(0);
+
+    // 5. 一度離して新しく Enter を押下（repeat: false）するとネイティブ既定クリックで中断される
+    const freshEnter = cancelBtn.triggerKeyDown({ key: 'Enter', repeat: false });
+    expect(freshEnter.defaultPrevented).toBe(false);
+    if (!freshEnter.defaultPrevented) {
+      cancelBtn.click();
+    }
+    expect(props.onCancelRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('折りたたみ中でも重ね塗りの進捗(completed/total回)を表示し、完了・中断・エラー後や通常複数マス実行も正しく切り替える', async () => {
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      running: false,
+    });
+    await flushEffects();
+
+    const collapseBtn = container.findButtons().find((b) => b.textContent.includes('▼ 畳む'))!;
+    collapseBtn.click();
+    await flushEffects();
+    const aside = container.findAll((el) => el.tagName === 'ASIDE')[0];
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    // 1. 1マス重ね塗り: selectedCount は 1 のまま progress のみ進行
+    renderBar({
+      ...props,
+      selectedCount: 1,
+      running: true,
+      progress: {
+        total: 99,
+        completed: 36,
+        succeeded: 36,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 2, y: 3 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('残り 1 マス (36/99回)');
+    expect(container.findButtons().find((b) => b.textContent.includes('中断'))).toBeDefined();
+
+    renderBar({
+      ...props,
+      selectedCount: 1,
+      running: true,
+      progress: {
+        total: 99,
+        completed: 37,
+        succeeded: 37,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 2, y: 3 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('残り 1 マス (37/99回)');
+
+    // 2. 完了・中断・エラー後 (running: false) は progress が残っていても通常表示に戻る
+    renderBar({
+      ...props,
+      selectedCount: 1,
+      running: false,
+      progress: {
+        total: 99,
+        completed: 37,
+        succeeded: 37,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 2, y: 3 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('選択 1 / 100 マス');
+    expect(container.textContent).not.toContain('(37/99回)');
+
+    // 3. 通常の複数マス実行
+    renderBar({
+      ...props,
+      selectedCount: 3,
+      running: true,
+      progress: {
+        total: 5,
+        completed: 2,
+        succeeded: 2,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 4, y: 5 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+    expect(container.textContent).toContain('残り 3 マス (2/5回)');
+  });
 });
 
 it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {
