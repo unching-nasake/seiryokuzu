@@ -689,6 +689,9 @@ pub async fn board_development_snapshot(
     with_board_generation(resp, season, map)
 }
 
+#[cfg(test)]
+tokio::task_local! { pub(crate) static ECON_SQL: std::cell::Cell<usize>; }
+
 /// 勢力収支計算用の生存勢力間戦争ペア・保護国関係を一括取得する
 pub(crate) async fn load_active_economy_diplomacy(
     pool: &sqlx::SqlitePool,
@@ -704,7 +707,11 @@ pub(crate) async fn load_economy_diplomacy_in_tx(
     conn: &mut sqlx::SqliteConnection,
     season_id: i64,
 ) -> Result<(std::collections::HashSet<(u16, u16)>, Vec<(u16, u16)>), sqlx::Error> {
+    #[cfg(test)]
+    let _ = ECON_SQL.try_with(|n| n.set(n.get() + 1));
     let extinct = crate::db::wars::load_extinct_faction_ids(&mut *conn, season_id).await?;
+    #[cfg(test)]
+    let _ = ECON_SQL.try_with(|n| n.set(n.get() + 1));
     let war_rows = crate::db::wars::load_pairs(&mut *conn, season_id).await?;
     let mut wars = std::collections::HashSet::with_capacity(war_rows.len());
     for (a, b) in war_rows {
@@ -714,6 +721,8 @@ pub(crate) async fn load_economy_diplomacy_in_tx(
             }
         }
     }
+    #[cfg(test)]
+    let _ = ECON_SQL.try_with(|n| n.set(n.get() + 1));
     let prot_rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id = ?",
     )
