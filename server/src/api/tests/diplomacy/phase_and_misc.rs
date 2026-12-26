@@ -358,6 +358,10 @@ async fn dissolve_faction_clears_board_chunks_diplomacy_and_notifies_members() {
     .await
     .unwrap();
 
+    sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+                 VALUES(99,1,'宗主',99,?,'2026')").bind(u_other).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                 VALUES(1,99,?,'2026')").bind(fid).execute(&state.pool).await.unwrap();
     // 非勢力主による解散は 403 で拒否される
     assert_eq!(
         dissolve_faction(
@@ -381,6 +385,9 @@ async fn dissolve_faction_clears_board_chunks_diplomacy_and_notifies_members() {
     .await;
     assert_eq!(res.status(), StatusCode::OK);
 
+    let cause: String = sqlx::query_scalar("SELECT payload_json->>'$.reason' FROM timelapse_events
+        WHERE kind='protectorate_ended'").fetch_one(&state.pool).await.unwrap();
+    assert_eq!(cause, "dissolved");
     // 1) DB の勢力・メンバー・戦争がクリアされ、タイムラプス履歴は残る
     let f_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM factions WHERE id = ?")
         .bind(fid)

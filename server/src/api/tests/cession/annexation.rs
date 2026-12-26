@@ -596,6 +596,8 @@ async fn cession_request_annexation_permissions_and_execution() {
 #[tokio::test]
 async fn annexation_transfers_debt_and_positive_points_and_guards_debt_token() {
     let (state, addr, fid_a, fid_b, _, _) = setup_annexation().await;
+    sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                 VALUES(1,?,?,'2026')").bind(fid_b).bind(fid_a).execute(&state.pool).await.unwrap();
     // A は負債 -350、B は残高 100
     sqlx::query("UPDATE factions SET points = -350 WHERE id = ?")
         .bind(fid_a)
@@ -701,6 +703,10 @@ async fn annexation_transfers_debt_and_positive_points_and_guards_debt_token() {
         .await
         .unwrap();
     assert_eq!(b_points, -400);
+    let cause: String = sqlx::query_scalar("SELECT payload_json->>'$.reason' FROM timelapse_events
+        WHERE kind='protectorate_ended'").fetch_one(&state.pool).await.unwrap();
+    assert_eq!(cause, "annexed");
+
 
     let debt_notif: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_notifications WHERE season_id = 1 AND message LIKE '%-500%'",

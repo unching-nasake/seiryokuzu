@@ -390,7 +390,7 @@ async fn cleanup_removed_faction_relations_in_tx(
             let payload = serde_json::json!({
                 "suzerain_faction_id": suzerain_id,
                 "protectorate_faction_id": protectorate_id,
-                "reason": "extinct",
+                "reason": reason.as_str(),
             });
             super::timelapse_diplomacy::record_timelapse_event_in_tx(
                 &mut **tx,
@@ -633,6 +633,8 @@ async fn war_end_records_removal_cause_and_final_score() {
             .execute(&mut *tx).await.unwrap();
         super::wars::declare(&mut tx, 1, 1, 2, "2026").await.unwrap();
         sqlx::query("UPDATE diplomacy_wars SET faction_a_captures=7").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                     VALUES(1,3,2,'2026')").execute(&mut *tx).await.unwrap();
         match cause {
             RemovalReason::Annexed => { annex_faction_in_tx_at_tick(&mut tx, 1, 2, 3, 8).await.unwrap(); }
             RemovalReason::Extinct => dissolve_faction_in_tx_at_tick(&mut tx, 1, 2, 8).await.unwrap(),
@@ -641,5 +643,8 @@ async fn war_end_records_removal_cause_and_final_score() {
         let rows: Vec<(String, i64)> = sqlx::query_as("SELECT payload_json->>'$.reason',payload_json->>'$.a_captures'
             FROM timelapse_events WHERE kind='war_ended'").fetch_all(&mut *tx).await.unwrap();
         assert_eq!(rows, [(cause.as_str().to_owned(), 7)]);
+        let reason: String = sqlx::query_scalar("SELECT payload_json->>'$.reason'
+            FROM timelapse_events WHERE kind='protectorate_ended'").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(reason, cause.as_str());
     }
 }

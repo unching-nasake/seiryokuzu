@@ -413,12 +413,15 @@ export function formatTimelapseEventSummary(
     case 'protectorate_ended': {
       const suz = savedOrFname(p.suzerain_faction_id ?? event.faction_a, p.suzerain_name);
       const sub = savedOrFname(p.protectorate_faction_id ?? event.faction_b, p.protectorate_name);
-      const reason =
-        p.reason === 'independence'
-          ? '独立戦争を宣言'
-          : p.reason === 'extinct'
-            ? '滅亡により終了'
-            : '保護解除';
+      let reason = '保護解除';
+      switch (p.reason) {
+        case 'independence': reason = '独立戦争を宣言'; break;
+        case 'extinct': reason = '滅亡により終了'; break;
+        case 'annexed': reason = '併合により終了'; break;
+        case 'dissolved': reason = '自主解散により終了'; break;
+        case 'admin_deleted': reason = '管理者による削除で終了'; break;
+        case 'leader_deleted': reason = '勢力主の削除により終了'; break;
+      }
       return { badge: '保護国終了', tone: 'alliance', text: `${suz}・${sub} の保護国関係が${reason}` };
     }
     case 'cession': {
