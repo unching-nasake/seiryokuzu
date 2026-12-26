@@ -430,6 +430,110 @@ describe('MultiSelectBar', () => {
     await flushEffects();
     expect(aside.className).not.toContain('toolbar-collapsed');
   });
+
+  it('折りたたみ状態の実行ボタンでEnterを長押ししても、実行開始後のrepeat Enterで誤中断せず再押下で中断できる', async () => {
+    const executablePlan = {
+      executable: [
+        {
+          x: 1,
+          y: 1,
+          key: 11,
+          kind: 'claim' as const,
+          costAp: 1,
+          targetFactionId: 0,
+          needsWarConfirm: false,
+          colorId: null,
+          isEnclave: false,
+          coreDistance: 1,
+          coreDistanceAddedAp: 0,
+          order: 1,
+        },
+      ],
+      alreadySatisfied: [],
+      skipped: [],
+      totalCostAp: 1,
+      totalActionCount: 1,
+      targetLayers: null,
+      insufficientAp: false,
+      counts: { claim: 1, reinforce: 0, capture: 0, recolor: 0 },
+      warTargets: [],
+      enclaveCount: 0,
+      coreDistancePenaltyCount: 0,
+      reorderedForAdjacency: false,
+    };
+
+    const props = renderBar({
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      plan: executablePlan,
+      running: false,
+    });
+    await flushEffects();
+
+    // 1. 折りたたみ状態にする
+    const collapseBtn = container.findButtons().find((b) => b.textContent.includes('▼ 畳む'))!;
+    collapseBtn.click();
+    await flushEffects();
+    const aside = container.findAll((el) => el.tagName === 'ASIDE')[0];
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    // 2. 折りたたみ状態の実行ボタンで初回 Enter を押下（ネイティブ既定クリック再現）
+    const execBtn = container.findButtons().find((b) => b.textContent.includes('一括実行') && !b.disabled)!;
+    const initialEnter = execBtn.triggerKeyDown({ key: 'Enter', repeat: false });
+    expect(initialEnter.defaultPrevented).toBe(false);
+    if (!initialEnter.defaultPrevented) {
+      execBtn.click();
+    }
+    expect(props.onExecute).toHaveBeenCalledTimes(1);
+
+    // 3. 実行開始（running: true）へ切り替え
+    renderBar({
+      ...props,
+      actionMode: 0,
+      paletteOpen: false,
+      selectedCount: 1,
+      plan: executablePlan,
+      running: true,
+      progress: {
+        total: 1,
+        completed: 0,
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        currentCell: { x: 1, y: 1 },
+        canceling: false,
+      },
+    });
+    await flushEffects();
+    expect(aside.className).toContain('toolbar-collapsed');
+
+    // key を分離しているため、実行ボタンと中断ボタンは別 DOM 要素になる
+    const cancelBtn = container.findButtons().find((b) => b.textContent.includes('中断'))!;
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn).not.toBe(execBtn);
+
+    // 4. 押しっぱなしの repeat Enter（中断ボタンに届いても既定動作を止める）
+    const repeatOnCancel = cancelBtn.triggerKeyDown({ key: 'Enter', repeat: true });
+    expect(repeatOnCancel.defaultPrevented).toBe(true);
+    if (!repeatOnCancel.defaultPrevented) {
+      cancelBtn.click();
+    }
+    expect(props.onCancelRun).toHaveBeenCalledTimes(0);
+
+    // 実行ボタン側に残った場合でも repeat Enter は抑止される
+    const repeatOnExec = execBtn.triggerKeyDown({ key: 'Enter', repeat: true });
+    expect(repeatOnExec.defaultPrevented).toBe(true);
+    expect(props.onCancelRun).toHaveBeenCalledTimes(0);
+
+    // 5. 一度離して新しく Enter を押下（repeat: false）するとネイティブ既定クリックで中断される
+    const freshEnter = cancelBtn.triggerKeyDown({ key: 'Enter', repeat: false });
+    expect(freshEnter.defaultPrevented).toBe(false);
+    if (!freshEnter.defaultPrevented) {
+      cancelBtn.click();
+    }
+    expect(props.onCancelRun).toHaveBeenCalledTimes(1);
+  });
 });
 
 it('一括開戦は確認を開いた時の相手集合だけを承認する', () => {

@@ -271,9 +271,15 @@ export function MultiSelectBar({
 
   const cancelButton = (
     <button
+      key="cancel"
       type="button"
       class="btn btn-sm btn-danger"
       disabled={progress?.canceling}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.repeat) {
+          e.preventDefault();
+        }
+      }}
       onClick={onCancelRun}
     >
       {progress?.canceling ? '中断中...' : isTouchUi ? '中断' : '中断 (Esc)'}
@@ -454,6 +460,7 @@ export function MultiSelectBar({
               cancelButton
             ) : (
               <button
+                key="execute"
                 type="button"
                 class={`btn btn-sm ${
                   plan && plan.warTargets.length > 0 && canRun ? 'btn-gold' : 'btn-primary'
@@ -1015,6 +1022,7 @@ export function MultiSelectBar({
             cancelButton
           ) : (
             <button
+              key="execute"
               type="button"
               class={`btn btn-sm ${
                 plan && plan.warTargets.length > 0 && canRun ? 'btn-gold' : 'btn-primary'
