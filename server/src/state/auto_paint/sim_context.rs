@@ -112,6 +112,7 @@ impl SimConfig {
 /// シミュレーション中のキャッシュ・リビジョン管理（海越え探索でフィールド分割借用するため独立）
 #[derive(Default)]
 pub(super) struct SimCaches {
+    pub(super) borders: super::borders::Borders,
     pub(super) faction_ownership_rev: HashMap<u16, u64>,
     // 全域侵攻の無補給候補だけを保持し、同じ港集合では再抽選しない。
     pub(super) blocked_invasion: HashMap<u16, (Arc<HashSet<(u16, u32)>>, std::collections::BTreeSet<(usize, usize)>)>,
@@ -375,8 +376,11 @@ impl SimWorld {
         let (next_cell, propagate_sources, newly_cored, extinct_ev) =
             self.apply_acquisition_inner(cfg, user, tx, ty, paint_color, eval, turn.core_added.entry(i64::from(owner)).or_default());
 
-        if extinct_ev.is_some() {
+        if let Some((lost, cleared)) = &extinct_ev {
+            caches.borders.invalidate_extinction(&self.board, *lost, (tx, ty), cleared);
             caches.extinct_rev += 1;
+        } else {
+            caches.borders.transfer(&self.board, tx, ty, prev_fid, owner);
         }
         caches.board_mut_rev += 1;
         let prev_fid_rev = caches

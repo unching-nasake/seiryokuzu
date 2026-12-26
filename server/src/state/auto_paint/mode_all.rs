@@ -9,34 +9,6 @@ use super::sim_context::{
     UserTurnState,
 };
 
-/// 拡張候補には未交戦の他勢力が含まれないため、現在の自領の8近傍で判定する。
-fn borders_only_neutral_land(cfg: &SimConfig, world: &SimWorld, fid: u16) -> Option<bool> {
-    let board = &world.board;
-    let mut has_neutral = false;
-    let owned = world.owned_cells_by_faction.get(&fid).map_or(&[][..], Vec::as_slice);
-    for (i, &(x, y)) in owned.iter().enumerate() {
-        if i % 64 == 0 && cfg.is_tick_budget_exceeded() {
-            return None;
-        }
-        if board.cells[board.idx(x, y)].faction_id != fid {
-            continue;
-        }
-        for ny in y.saturating_sub(1)..=(y + 1).min(board.height - 1) {
-            for nx in x.saturating_sub(1)..=(x + 1).min(board.width - 1) {
-                let cell = board.cells[board.idx(nx, ny)];
-                if !cell.is_land() || cell.faction_id == fid {
-                    continue;
-                }
-                if cell.faction_id != 0 {
-                    return Some(false);
-                }
-                has_neutral = true;
-            }
-        }
-    }
-    Some(has_neutral)
-}
-
 /// 全体モード（`AutoPaintMode::All`）の1ユーザー分シミュレーションを実行する
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_all_mode_for_user(
@@ -603,7 +575,8 @@ pub(super) fn run_all_mode_for_user(
             if pass != 0 && expanded_in_phase == 0 {
                 break;
             }
-            match borders_only_neutral_land(cfg, world, user.fid) {
+            let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
+            match caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()) {
                 None => return,
                 Some(true) => continue,
                 Some(false) => defense_pending = false,

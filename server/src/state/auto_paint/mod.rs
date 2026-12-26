@@ -160,6 +160,7 @@ pub(super) const AUTO_PAINT_ADJ_WEIGHTS: [u64; 9] = [1, 1, 4, 9, 16, 25, 36, 49,
 pub(super) const AUTO_PAINT_LAYER_BUCKETS: usize = crate::board::MAX_LAYERS_LIMIT as usize + 1;
 
 
+mod borders;
 mod candidates;
 mod commit;
 mod defense;
