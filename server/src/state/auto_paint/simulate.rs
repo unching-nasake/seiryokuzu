@@ -1320,6 +1320,35 @@ pub(super) mod connectivity_scheduling_tests {
     }
 
     #[test]
+    fn auto_paint_default_splits_remaining_ap_at_first_contact() {
+        // 海に囲まれた一本道。開始位置(10,10)から7歩目で初めて(18,11)に斜めに接する。
+        let mut terrain = vec![0; 50 * 50];
+        terrain[510..=524].fill(1);
+        terrain[568] = 1;
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        for (idx, fid) in [(510, 1), (568, 2)] {
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(true);
+        }
+        let (mut cfg, mut world, mut candidates) = make_world_and_cfg(
+            board, HashSet::from([1]), HashSet::from([1]), HashSet::new(), HashMap::new(),
+        );
+        cfg.cost_cfg.claim_cost = 1;
+        cfg.cost_cfg.reinforce_cost = 1;
+        cfg.cost_cfg.core_distance_rate = 0.0;
+        let user = make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, None, 10);
+        let mut turn = UserTurnState::new(10, 10);
+        run_all_mode_for_user(
+            &cfg, &mut world, &mut SimCaches::default(), &user, 2, AutoPaintStrategy::Default,
+            None, candidates.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+        );
+        assert_eq!(turn.acquired_cells[&1].len(), 9);
+        assert_eq!(turn.reinforced, 1);
+        assert_eq!(turn.remaining_ap, 0);
+    }
+
+    #[test]
     fn support_acquisitions_do_not_schedule_full_connectivity_recompute() {
         let terrain = vec![1u8; 50 * 50];
         let mut board = Board::from_terrain(50, 50, &terrain);

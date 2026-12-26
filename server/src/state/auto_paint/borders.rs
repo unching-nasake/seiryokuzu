@@ -26,6 +26,10 @@ fn neighbors(board: &Board, x: usize, y: usize, mut visit: impl FnMut(u16)) {
 }
 
 impl Borders {
+    pub(super) fn has_contact(&self, fid: u16) -> bool {
+        self.by_faction.get(&fid).is_some_and(|edges| edges.foreign > 0)
+    }
+
     pub(super) fn only_neutral(
         &mut self,
         board: &Board,

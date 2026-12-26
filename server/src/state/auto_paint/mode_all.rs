@@ -87,7 +87,8 @@ pub(super) fn run_all_mode_for_user(
     let mut seed_tried = false;
     // 基本枠で拡張後、周囲が空き地だけなら防衛を残りの拡張後まで保留する。
     let mut defense_pending = balanced_default;
-    let total_passes = if balanced_default { 2 } else { 1 };
+    // 追加拡張中に初接触した場合だけ、防衛の余りを使う3回目の拡張が必要になる。
+    let total_passes = if balanced_default { 3 } else { 1 };
     for pass in 0..total_passes {
         let (phase_budget_limit, allow_first_over_cap) = if balanced_default && pass == 0 {
             (expand_budget_cap, true)
@@ -95,6 +96,8 @@ pub(super) fn run_all_mode_for_user(
             (turn.budget, false)
         };
         let mut phase_budget_rem = phase_budget_limit;
+        let mut watching_contact = pass == 1 && defense_pending
+            && turn.budget >= cfg.cost_cfg.reinforce_cost as i64;
         let mut expanded_in_phase = 0usize;
         let mut adj_attempts = AdjacentAttempts::default();
         // 予算不足でスキップした候補は後続フェーズ・同一勢力の後続メンバーのためループ終了後に戻す
@@ -557,6 +560,14 @@ pub(super) fn run_all_mode_for_user(
                 );
                 deferred_set.clear();
             }
+
+            // 取得時に更新した境界を参照し、初接触した時点の残予算に通常の配分を適用する。
+            if watching_contact && turn.budget >= cfg.cost_cfg.reinforce_cost as i64
+                && caches.borders.has_contact(user.fid)
+            {
+                watching_contact = false;
+                phase_budget_rem = turn.budget - turn.budget / 2;
+            }
         }
 
         if !deferred_candidates.is_empty() {
@@ -571,14 +582,18 @@ pub(super) fn run_all_mode_for_user(
             );
         }
 
-        if defense_pending && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+        if !defense_pending {
+            break;
+        }
+        if turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
             if pass != 0 && expanded_in_phase == 0 {
                 break;
             }
             let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
             match caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()) {
                 None => return,
-                Some(true) => continue,
+                Some(true) if pass == 0 => continue,
+                Some(true) => break,
                 Some(false) => defense_pending = false,
             }
             let border_target = if cfg.has_live_war(user.fid, &world.extinct_set) {
@@ -595,6 +610,8 @@ pub(super) fn run_all_mode_for_user(
                 turn,
                 rng,
             );
+        } else if pass > 0 {
+            break;
         }
     }
 }
