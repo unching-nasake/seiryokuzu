@@ -1,3 +1,4 @@
+import { registerSupplyShape } from '../../siegeEffects';
 import type { SeaSupplySupport } from '../../../shared/diplomacy';
 import type { EncirclementActiveMap, EncirclementTicksMap } from '../../../shared/encirclement';
 import {
@@ -456,21 +457,18 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         }
       }
       let supplyCutEqual = (prevSupplyCutMap?.size ?? 0) === nextSupplyCutMap.size;
-      if (supplyCutEqual && prevSupplyCutMap) {
+      let sameShape = supplyCutEqual && !!prevSupplyCutMap;
+      if (sameShape && prevSupplyCutMap) {
         for (const [idx, nextEntry] of nextSupplyCutMap) {
           const prev = prevSupplyCutMap.get(idx);
-          if (
-            !prev ||
-            prev.ownerFactionId !== nextEntry.ownerFactionId ||
-            prev.ticks !== nextEntry.ticks
-          ) {
-            supplyCutEqual = false;
+          if (!prev || prev.ownerFactionId !== nextEntry.ownerFactionId) {
+            sameShape = supplyCutEqual = false;
             break;
           }
+          if (prev.ticks !== nextEntry.ticks) supplyCutEqual = false;
         }
-      } else if (supplyCutEqual && nextSupplyCutMap.size > 0) {
-        supplyCutEqual = false;
       }
+      if (!supplyCutEqual) registerSupplyShape(nextSupplyCutMap, sameShape ? prevSupplyCutMap : undefined);
       let activeEqual = (prevActiveMap?.size ?? 0) === nextActiveMap.size;
       if (activeEqual && prevActiveMap) {
         for (const [idx, owner] of nextActiveMap) {

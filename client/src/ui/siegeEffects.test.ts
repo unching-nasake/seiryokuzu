@@ -14,7 +14,7 @@ import {
   extractActiveSiegeClusters,
   extractSiegeClusters,
   getCachedSiegeClusters,
-  getCachedSupplyCutClusters,
+  getCachedSupplyCutClusters, registerSupplyShape,
   resolveVisibleOngoingSiege,
   isPointVisibleInCamera,
 } from './siegeEffects';
@@ -405,4 +405,27 @@ describe('siegeEffects', () => {
     // 右端の縦線 (20, 10) が見えるビューポート
     expect(areSpansVisibleInCamera(concaveSpans, { cx: 20, cy: 10, zoom: 20 }, 100, 100)).toBe(true);
   });
+});
+
+it('補給切れ1万セルは通常包囲20更新と残Tickだけの変更で形状を再構築しない', () => {
+  const map = new Map<number, {ownerFactionId: number; ticks: number}>();
+  for (let i = 0; i < 10000; i++) map.set(i, {ownerFactionId: 1, ticks: 2});
+  const stats = { geometryBuilds: 0, spanBuilds: 0, edgeBuilds: 0, tickUpdates: 0,
+    cacheHits: 0, transitionSpanBuilds: 0, transitionSpanReuses: 0 };
+  registerSupplyShape(map);
+  const read = (m: typeof map, v: number) => getCachedSupplyCutClusters(m, v, 1000, 500, 10, stats);
+  const first = read(map, 1);
+  for (let i = 2; i <= 21; i++) expect(read(map, i)).toBe(first);
+  const next = new Map(map);
+  next.set(0, {ownerFactionId: 1, ticks: 9});
+  registerSupplyShape(next, map);
+  expect(read(next, 22)[0].isCritical).toBe(true);
+  expect(stats).toMatchObject({spanBuilds: 1, edgeBuilds: 1, tickUpdates: 1, cacheHits: 20});
+  next.delete(0);
+  expect(read(next, 23)[0].isCritical).toBe(false);
+  const changed = new Map(next);
+  changed.set(1, {ownerFactionId: 2, ticks: 1});
+  registerSupplyShape(changed);
+  expect(read(changed, 24)).toHaveLength(2);
+  expect(stats.spanBuilds).toBe(4);
 });
