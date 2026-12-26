@@ -119,7 +119,7 @@ export function createAdminRuleActions({
         const res = await api.adminUpdateAllConfig(
           {
             ap_config: apConfig,
-            cost_config: costConfig,
+            cost_config: costBaseRef?.current ?? costConfig,
             game_rules: apChargePayload,
             ...(apPatch ? { ap_config_patch: apPatch } : {}),
             cost_config_patch: { changes: {}, base: {} },

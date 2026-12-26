@@ -1,3 +1,7 @@
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { FakeDocument } from '../testFakeDom';
+import { AdminRulesTab } from './AdminRulesTab';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
 import type { AdminStatus, GameRulesConfig } from '../../shared/protocol';
@@ -153,7 +157,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     expect(rulesBaseRef.current.timelapse_retention).toBe(3);
   });
 
-  it('AP設定保存時にAPチャージ設定が変更されていればadminUpdateAllConfigで原子的に保存し、他セクションの下書きを維持する', async () => {
+  it('AP設定保存時にAPチャージ設定が変更されていればadminUpdateAllConfigで原子的に保存し、他セクションの下書きを維持する', async ({ onTestFinished }) => {
     const apBaseRef = { current: { ...DEFAULT_AP_CONFIG, max_ap: 100 } };
     const costBaseRef = { current: DEFAULT_COST_CONFIG };
     const rulesBaseRef = {
@@ -187,9 +191,26 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       game_rules: savedRules,
     });
     const setNotice = vi.fn();
+    const doc = new FakeDocument();
+    const root = doc.body as unknown as Element;
+    vi.stubGlobal('document', doc);
+    onTestFinished(() => { render(null, root); vi.unstubAllGlobals(); });
+    let draftCost = { ...DEFAULT_COST_CONFIG };
+    draftRules.point_ap_distribution_cost = 300_000;
+    act(() => render(h(AdminRulesTab, {
+      busy: false, status: makeStatus(rulesBaseRef.current), apConfig, setApConfig: vi.fn(),
+      gameRules: draftRules, costConfig: draftCost,
+      setCostConfig: update => { draftCost = typeof update === 'function' ? update(draftCost) : update; },
+      setGameRules: update => { draftRules = typeof update === 'function' ? update(draftRules) : update; },
+      onSaveApConfig: vi.fn(), onSaveCostConfig: vi.fn(), onSaveRulesConfig: vi.fn(), onSaveAllRules: vi.fn(),
+    }), root));
+    const input = (id: string) => doc.body.findAll(el => el.getAttribute('id') === id)[0];
+    input('rule-claim_cost').triggerInput('1.5');
+    input('rule-point_ap_distribution_cost').triggerInput('500000');
+    expect(draftCost.claim_cost).toBe(1.5);
     const actions = createAdminRuleActions({
       apConfig,
-      costConfig: DEFAULT_COST_CONFIG,
+      costConfig: draftCost,
       gameRules: draftRules,
       apBaseRef,
       costBaseRef,
@@ -214,11 +235,14 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
 
     await actions.handleSaveApConfig(new Event('submit'));
 
+    expect(input('rule-claim_cost').value).toBe('1.5');
+    expect(costBaseRef.current).toEqual(DEFAULT_COST_CONFIG);
     expect(updateApSpy).not.toHaveBeenCalled();
     expect(updateAllSpy).toHaveBeenCalledTimes(1);
     expect(updateAllSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         ap_config_patch: { base: { initial_ap: 100 }, changes: { initial_ap: 50 } },
+        cost_config: DEFAULT_COST_CONFIG,
         cost_config_patch: { changes: {}, base: {} },
         game_rules_patch: {
           base: { point_ap_distribution_cost: 300_000 },
@@ -233,6 +257,10 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     expect(draftRules.max_layers).toBe(20);
     expect(rulesBaseRef.current.point_ap_distribution_cost).toBe(500_000);
     expect(setNotice).toHaveBeenCalledWith(expect.objectContaining({ target: 'ap', kind: 'ok' }));
+    const saveCost = vi.spyOn(api, 'adminUpdateCostConfig');
+    await actions.handleSaveCostConfig(new Event('submit'));
+    expect(saveCost).not.toHaveBeenCalled();
+    expect(setNotice).toHaveBeenCalledWith(expect.objectContaining({ target: 'cost', kind: 'err' }));
   });
 
   it('個別保存も編集元からの差分を送り、ゼロや他画面の変更を含む確定値を次の編集元にする', async () => {
