@@ -12,6 +12,7 @@ import {
   AutoPaintTargetsSummary,
   buildAutoPaintDraftFromUser,
   resumeAutoPaintDraft,
+  autoPaintPatchVersions,
   calcAutoPaintRectsArea,
   cloneAutoPaintTargets,
   eraseAutoPaintTargetAt,
@@ -786,10 +787,7 @@ export function useAutoPaintEditor({
       if (!areAutoPaintTargetsEqual(curDraft.targets, baseDraft.targets)) {
         patchPayload.targets = curDraft.targets;
       }
-      const baseVer = curDraft.baseVersion ?? owner.auto_paint_version;
-      if (typeof baseVer === 'number' && Number.isFinite(baseVer)) {
-        patchPayload.base_version = baseVer;
-      }
+      Object.assign(patchPayload, autoPaintPatchVersions(patchPayload, curDraft));
       const res = await api.updateAutoPaint(patchPayload, {
         actor: owner,
         clientId: clientInstanceIdRef.current,
@@ -815,7 +813,15 @@ export function useAutoPaintEditor({
         );
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (stillEditing() && err instanceof ApiError && err.status === 409) {
+        // 地図上の案を保持したまま、設定画面で最新値と比較できるようにする。
+        const conflict = { ...curDraft, conflictVersion: curDraft.baseVersion ?? 0 };
+        autoPaintDraftRef.current = conflict;
+        setAutoPaintDraft(conflict);
+        autoPaintDraftRevRef.current += 1;
+        exitAutoPaintEditMode(false);
+        openAutoPaintModal();
+        addToast(err.message, 'error');
         void forceRefreshMetadataRef.current().catch(() => {});
       }
       if (stillEditing()) addToast((err as Error).message, 'error');
@@ -825,7 +831,7 @@ export function useAutoPaintEditor({
         setAutoPaintSaving(false);
       }
     }
-  }, [addToast, clientInstanceIdRef, forceRefreshMetadataRef, resetAutoPaintEditSession, stateRef, syncUserAutoPaint]);
+  }, [addToast, clientInstanceIdRef, exitAutoPaintEditMode, openAutoPaintModal, forceRefreshMetadataRef, resetAutoPaintEditSession, stateRef, syncUserAutoPaint]);
 
   const summarizeAutoPaintTargetsSafely = useCallback(
     (
@@ -900,8 +906,9 @@ export function useAutoPaintEditor({
   useEffect(() => {
     const draft = autoPaintDraftRef.current;
     if (!autoPaintEditActive || !draft || !user || autoPaintSavingRef.current) return;
-    const next = resumeAutoPaintDraft(draft, buildAutoPaintDraftFromUser(user));
-    if (!areAutoPaintDraftsEqual(next, draft)) {
+    const next = resumeAutoPaintDraft(draft, buildAutoPaintDraftFromUser(user), user?.auto_paint_version);
+    if (!areAutoPaintDraftsEqual(next, draft) ||
+        JSON.stringify(next.fieldVersions) !== JSON.stringify(draft.fieldVersions)) {
       autoPaintDraftRef.current = next;
       setAutoPaintDraft(next);
     }

@@ -18,6 +18,7 @@ import {
   AutoPaintTargetsSummary,
   buildAutoPaintDraftFromUser,
   resumeAutoPaintDraft,
+  autoPaintPatchVersions,
   cloneAutoPaintTargets,
   formatAutoPaintApSummary,
   normalizeAutoPaintPct,
@@ -61,6 +62,18 @@ function isAutoPaintFieldEqual(a: AutoPaintDraft, b: AutoPaintDraft, key: AutoPa
     return areAutoPaintTargetsEqual(a.targets, b.targets);
   }
   return a[key] === b[key];
+}
+
+function describeSettings(draft: AutoPaintDraft) {
+  const strategy = { default: 'デフォルト', invade: '侵攻', defend: '防衛' }[draft.strategy];
+  const mode = draft.mode === 'all' ? `通常 / ${strategy} ${draft.strategy_faction_id ? '#' + draft.strategy_faction_id : ''}` : '範囲';
+  const ap = formatAutoPaintApSummary(draft.ap_mode, draft.pct, draft.reserve_ap);
+  const color = (id?: number | null) => id == null ? '' : ` 色#${id}`;
+  const coords = [
+    ...draft.targets.rects.map(r => `(${r.x1},${r.y1})〜(${r.x2},${r.y2})${color(r.color_id)}`),
+    ...draft.targets.cells.map(c => `(${c.x},${c.y})${color(c.color_id)}`),
+  ].join('、');
+  return `${draft.enabled ? 'ON' : 'OFF'} / ${mode} / ${ap} / ${draft.target_layers || '上限'}層 / 支援${draft.targets.alliance_support === false ? 'OFF' : 'ON'} / ${coords || '対象なし'}`;
 }
 
 export interface AutoPaintModalProps {
@@ -148,7 +161,7 @@ export function AutoPaintModal({
   onToast,
 }: AutoPaintModalProps) {
   const resumed = useMemo(
-    () => draftAutoPaint && resumeAutoPaintDraft(draftAutoPaint, buildAutoPaintDraftFromUser(user)),
+    () => draftAutoPaint && resumeAutoPaintDraft(draftAutoPaint, buildAutoPaintDraftFromUser(user), user?.auto_paint_version),
     [draftAutoPaint, user]
   );
   const [autoPaintEnabled, setAutoPaintEnabled] = useState<boolean>(
@@ -181,6 +194,7 @@ export function AutoPaintModal({
   );
   // Escape 閉じ優先順位（layerPickerOpen → colorPickerTarget → 下書き保護付きモーダルクローズ）のため親で保持
   const [colorPickerTarget, setColorPickerTarget] = useState<ColorPickerTarget | null>(null);
+  const [conflictVersion, setConflictVersion] = useState(resumed?.conflictVersion);
   const [busy, setBusy] = useState(false);
   // Preact state の非同期反映による連打・重複送信を防ぐための同期排他フラグ
   const busyRef = useRef(false);
@@ -188,6 +202,7 @@ export function AutoPaintModal({
   const latestUserVersionRef = useRef<number | undefined>(user?.auto_paint_version);
   latestUserVersionRef.current = user?.auto_paint_version;
   const editBaseVersionRef = useRef<number | undefined>(resumed?.baseVersion ?? user?.auto_paint_version);
+  const fieldVersionsRef = useRef({ ...resumed?.fieldVersions });
   const dirtyFieldsRef = useRef<Set<AutoPaintFieldKey>>(new Set());
   const cardRef = useRef<HTMLDivElement>(null);
   const latestUserRef = useRef<UserProfile | null>(user);
@@ -266,6 +281,7 @@ export function AutoPaintModal({
   const savedBaseline = useMemo(
     () => buildAutoPaintDraftFromUser(user),
     [
+      user?.auto_paint_version,
       user?.auto_paint_enabled,
       user?.auto_paint_pct,
       user?.auto_paint_ap_mode,
@@ -324,6 +340,7 @@ export function AutoPaintModal({
   useEffect(() => {
     if (resumed && prevDraftAutoPaintRef.current !== draftAutoPaint) {
       editBaseRef.current = resumed.editBase ?? savedBaseline;
+      fieldVersionsRef.current = { ...resumed.fieldVersions };
       editBaseVersionRef.current = resumed.baseVersion ?? user?.auto_paint_version;
       setAutoPaintEnabled(resumed.enabled);
       setAutoPaintPct(normalizeAutoPaintPct(resumed.pct));
@@ -392,7 +409,9 @@ export function AutoPaintModal({
       ) {
         setAutoPaintReserveAp(savedBaseline.reserve_ap);
       }
-      if (!pendingRef.current && curForm.mode === prevBase.mode && !dirtyFieldsRef.current.has('mode')) {
+      // 全域の方針を編集中なら、競合後の再取得でもその解釈に必要なモードを保持する。
+      const editingStrategy = dirtyFieldsRef.current.has('strategy') || dirtyFieldsRef.current.has('strategy_faction_id');
+      if (!pendingRef.current && !editingStrategy && curForm.mode === prevBase.mode && !dirtyFieldsRef.current.has('mode')) {
         setAutoPaintMode(savedBaseline.mode);
       }
       if (
@@ -407,12 +426,12 @@ export function AutoPaintModal({
       ) {
         setAutoPaintTargets(cloneAutoPaintTargets(savedBaseline.targets));
       }
-      if (curForm.strategy === prevBase.strategy && !dirtyFieldsRef.current.has('strategy')) {
+      if (curForm.strategy === prevBase.strategy && !editingStrategy) {
         setAutoPaintStrategy(savedBaseline.strategy);
       }
       if (
         curForm.strategy_faction_id === prevBase.strategy_faction_id &&
-        !dirtyFieldsRef.current.has('strategy_faction_id')
+        !editingStrategy
       ) {
         setAutoPaintStrategyFactionId(savedBaseline.strategy_faction_id);
       }
@@ -442,6 +461,11 @@ export function AutoPaintModal({
     for (const k of allKeys) {
       if (isAutoPaintFieldEqual(currentDraft, savedBaseline, k)) {
         dirtyFieldsRef.current.delete(k);
+        const strategyGroup = k === 'strategy' || k === 'strategy_faction_id';
+        if (!strategyGroup || (currentDraft.strategy === savedBaseline.strategy &&
+            currentDraft.strategy_faction_id === savedBaseline.strategy_faction_id)) {
+          fieldVersionsRef.current[k] = latestUserVersionRef.current;
+        }
         Object.assign(editBase, { [k]: savedBaseline[k] });
       } else {
         dirtyFieldsRef.current.add(k);
@@ -473,8 +497,8 @@ export function AutoPaintModal({
   );
 
   const existingFactionIds = useMemo(
-    () => new Set(factions.map((f) => f.id)),
-    [factions]
+    () => new Set([...factions.map((f) => f.id), savedBaseline.strategy_faction_id]),
+    [factions, savedBaseline.strategy_faction_id]
   );
 
   const otherFactions = useMemo(
@@ -514,18 +538,8 @@ export function AutoPaintModal({
       }
       return;
     }
-    if (autoPaintStrategy === 'defend') {
-      if (factions.length === 0) {
-        return;
-      }
-      if (
-        autoPaintStrategyFactionId > 0 &&
-        !otherFactions.some((f) => f.id === autoPaintStrategyFactionId)
-      ) {
-        setAutoPaintStrategyFactionId(0);
-      }
-      return;
-    }
+    // 勢力一覧と /me は別々に届く。消滅時の解除はサーバーの正規化結果に従う。
+    if (autoPaintStrategy === 'defend') return;
     if (autoPaintStrategyFactionId !== 0) {
       setAutoPaintStrategyFactionId(0);
     }
@@ -560,6 +574,8 @@ export function AutoPaintModal({
     ...currentDraft,
     editBase: editBaseRef.current,
     baseVersion: editBaseVersionRef.current,
+    fieldVersions: { ...fieldVersionsRef.current },
+    conflictVersion,
     targets: cloneAutoPaintTargets(targets),
   });
 
@@ -625,8 +641,16 @@ export function AutoPaintModal({
     };
   }, [closeHandlerRef]);
 
-  const handleDiscardChanges = () => {
+  const acceptBaseline = () => {
+    editBaseRef.current = savedBaseline;
+    editBaseVersionRef.current = user?.auto_paint_version;
+    fieldVersionsRef.current = {};
+    setConflictVersion(undefined);
     setResult(null);
+  };
+
+  const handleDiscardChanges = () => {
+    acceptBaseline();
     manual.clear();
     manual.setCellColor(null);
     manual.setRectColor(null);
@@ -658,7 +682,7 @@ export function AutoPaintModal({
     strategyFactionId: number = autoPaintStrategyFactionId,
     saveOptions?: { offOnly?: boolean }
   ) => {
-    if (busyRef.current || isPhaseLocked) return;
+    if (busyRef.current || isPhaseLocked || (conflictVersion !== undefined && !saveOptions?.offOnly)) return;
     const offOnly = Boolean(saveOptions?.offOnly);
     if (
       !offOnly &&
@@ -722,10 +746,9 @@ export function AutoPaintModal({
         patchPayload.strategy_faction_id = resolvedStrategyFactionId;
       }
     }
-    const baseVer = editBaseVersionRef.current;
-    if (typeof baseVer === 'number' && Number.isFinite(baseVer)) {
-      patchPayload.base_version = baseVer;
-    }
+    Object.assign(patchPayload, autoPaintPatchVersions(patchPayload, {
+      ...currentDraft, baseVersion: editBaseVersionRef.current, fieldVersions: fieldVersionsRef.current,
+    }));
     if (!user) return;
     const draftAtSaveStart = draftAutoPaint ?? null;
     const draftRevAtSaveStart = autoPaintDraftRevRef?.current;
@@ -736,9 +759,11 @@ export function AutoPaintModal({
       factionId: myFactionId,
       ...(authGenRef ? { authGen: authGenRef.current } : {}),
     };
-    const isSameSaveSession = (): boolean => {
+    const isSameSaveSession = (maxSettingsVersion?: number): boolean => {
       if (isAutoPaintSessionCurrent) {
-        return isAutoPaintSessionCurrent(saveExpectation);
+        return isAutoPaintSessionCurrent(maxSettingsVersion === undefined
+          ? saveExpectation
+          : { ...saveExpectation, maxSettingsVersion });
       }
       if (authGenRef && authGenRef.current !== saveExpectation.authGen) {
         return false;
@@ -789,6 +814,7 @@ export function AutoPaintModal({
         setAutoPaintStrategyFactionId(res.auto_paint_strategy_faction_id ?? 0);
         dirtyFieldsRef.current.clear();
         if (resVer !== undefined) {
+          fieldVersionsRef.current = {};
           editBaseVersionRef.current = resVer;
         }
       }
@@ -803,6 +829,10 @@ export function AutoPaintModal({
       } catch {
         // 設定自体は保存済みのため、メタデータ再取得失敗時は保存成功フローを妨げない
       }
+      // 再取得中の本人切替・後続保存・他端末の新しい確定を通知直前にも照合する。
+      if (!isSameSaveSession(resVer) ||
+          (saveId !== undefined && autoPaintModalSaveIdRef?.current !== saveId) ||
+          (resVer !== undefined && (latestUserVersionRef.current ?? 0) > resVer)) return;
       const modeLabel = res.auto_paint_mode === 'targeted' ? '範囲' : '通常';
       const strategyLabel =
         res.auto_paint_strategy === 'invade'
@@ -841,6 +871,7 @@ export function AutoPaintModal({
       }
       if (mountedRef.current) setResult('failure');
       if (err instanceof ApiError && err.status === 409) {
+        if (mountedRef.current) setConflictVersion(patchPayload.base_version ?? 0);
         void onRefresh().catch(() => {});
       }
       onToast((err as Error).message, 'error');
@@ -1162,7 +1193,7 @@ export function AutoPaintModal({
                       subscribeSummary={subscribeSummary}
                       summarizeTargets={summarizeTargets}
                       onRecordRecentColor={onRecordRecentColor}
-                      onStartMapSelectAutoPaint={onStartMapSelectAutoPaint && ((draft, tool) =>
+                      onStartMapSelectAutoPaint={conflictVersion !== undefined ? undefined : onStartMapSelectAutoPaint && ((draft, tool) =>
                         onStartMapSelectAutoPaint({ ...snapshotDraft(), ...draft }, tool)
                       )}
                       timelapseMode={timelapseMode}
@@ -1209,7 +1240,33 @@ export function AutoPaintModal({
           </>
         )}
         </div>
-        {prompt && pending ? (
+        {conflictVersion !== undefined ? (
+          <div class="auto-paint-footer" role="alert">
+            <span>保存失敗。他の端末で設定が変更されました。下書きは保持しています。</span>
+            {user?.auto_paint_version !== undefined && user.auto_paint_version > conflictVersion ? (
+              <>
+                <details style={{ maxHeight: '25vh', overflow: 'auto', width: '100%' }}>
+                  <summary>最新設定（版 {user.auto_paint_version}）と下書きを比較</summary>
+                  <div style={{ overflowWrap: 'anywhere' }}>
+                    <strong>最新設定</strong> {describeSettings(savedBaseline)}
+                    <br /><strong>下書き</strong> {describeSettings(currentDraft)}
+                  </div>
+                </details>
+                <button type="button" class="btn btn-sm" disabled={busy} onClick={handleDiscardChanges}>
+                  最新設定を採用
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" disabled={!editable} onClick={acceptBaseline}>
+                  下書きを最新の版に適用
+                </button>
+                <span>適用後に「設定保存」で確定します。範囲は一覧全体が置き換わります。</span>
+              </>
+            ) : (
+              <button type="button" class="btn btn-sm" onClick={() => void onRefresh().catch(() => {})}>
+                最新設定を再取得
+              </button>
+            )}
+          </div>
+        ) : prompt && pending ? (
           <div class="auto-paint-footer" role="group" aria-label="未追加の座標">
             <span role="alert">未追加の座標があります（{prompt}）</span>
             <button type="button" class="btn btn-primary btn-sm" disabled={!editable}

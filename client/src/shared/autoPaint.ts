@@ -19,6 +19,7 @@ export {
   applyAutoPaintSyncToUser,
   areAutoPaintTargetsEqual,
   resumeAutoPaintDraft,
+  autoPaintPatchVersions,
   areAutoPaintDraftsEqual,
 } from './autoPaint/draft';
 export type {

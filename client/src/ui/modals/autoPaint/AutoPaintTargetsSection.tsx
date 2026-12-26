@@ -22,7 +22,7 @@ import { ColorPaletteGrid } from '../../ColorPaletteGrid';
 const DEFAULT_VISIBLE_CELLS_LIMIT = 60;
 
 export type ColorPickerTarget =
-  | { kind: 'rect'; index: number }
+  | { kind: 'rect'; index: number; rect: AutoPaintRect }
   | { kind: 'newRect' }
   | { kind: 'cell'; x: number; y: number }
   | { kind: 'newCell' };
@@ -150,6 +150,12 @@ export function AutoPaintTargetsSection({
   const allCellsRef = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
+    // 自タブの並べ替えでは矩形オブジェクトが維持される。外部置換時は閉じる。
+    if (colorPickerTarget?.kind === 'rect' &&
+        autoPaintTargets.rects[colorPickerTarget.index] !== colorPickerTarget.rect) {
+      setColorPickerTarget(null);
+      return;
+    }
     if (colorPickerTarget) {
       pickerRef.current?.focus({ preventScroll: true });
       pickerRef.current?.scrollIntoView({ block: 'start' });
@@ -161,7 +167,7 @@ export function AutoPaintTargetsSection({
       destination?.focus({ preventScroll: true });
       destination?.scrollIntoView({ block: 'nearest' });
     }
-  }, [colorPickerTarget]);
+  }, [colorPickerTarget, autoPaintTargets.rects]);
 
   const activePickerColor: number | null = (() => {
     if (!colorPickerTarget) return null;
@@ -201,7 +207,7 @@ export function AutoPaintTargetsSection({
       setAutoPaintTargets((prev) => ({
         ...prev,
         rects: prev.rects.map((item, i) => {
-          if (i !== targetIdx) return item;
+          if (i !== targetIdx || item !== colorPickerTarget.rect) return item;
           if (cid === null) {
             const { color_id: _omit, ...rest } = item;
             return rest;
@@ -356,14 +362,14 @@ export function AutoPaintTargetsSection({
           {targetSummary.actionableExpand > 0 && (
             <span
               class="multi-select-chip chip-capture"
-              title="空き地および交戦中の敵地を含む候補数です。敵地の到達可否（隣接・海路・同盟支援）は未判定です"
+              title="空き地および交戦中の敵地を含む候補数です。補給・隣接・海路・支援による到達可否は未判定です"
             >
               拡張・奪取候補（到達可否は未判定） {targetSummary.actionableExpand.toLocaleString()}
             </span>
           )}
           {targetSummary.actionableReinforce > 0 && (
             <span class="multi-select-chip chip-reinforce">
-              重ね塗り {targetSummary.actionableReinforce.toLocaleString()}
+              重ね塗り候補（補給条件未確認） {targetSummary.actionableReinforce.toLocaleString()}
             </span>
           )}
           {targetSummary.actionableRecolor > 0 && (
@@ -393,7 +399,7 @@ export function AutoPaintTargetsSection({
 
       <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
         <div>
-          指定内では自勢力と隣接するマス（中核の隣 → 中核と繋がる領土の隣 → 飛び地の隣）から優先して塗り、隣接先がない場合は空き地の飛び地塗りや同一海域の沿岸からの海越え奪取を行います。
+          指定内では自勢力と隣接するマス（中核の隣 → 中核と繋がる領土の隣 → 飛び地の隣）から優先して塗ります。領土がないときの最初の空き地は補給不要です。領土がある場合、空き地には補給済みの自領が隣接しているか、自国の中核とつながる港と同じ海域の沿岸である必要があります。無補給の内陸空き地は取得できず、無補給の自領には重ね塗りできません。自領の色合わせ（0 AP）は別に行えます。
         </div>
         <div style={{ marginTop: '4px' }}>
           指定内が完了すると指定外は塗らず余ったAPを温存します。範囲・マスに色を指定すると、その色で塗り・色合わせ（消費0 AP）を行います（個別マスの指定・前面の矩形が優先）。
@@ -497,7 +503,7 @@ export function AutoPaintTargetsSection({
                         setColorPickerTarget((prev) =>
                           prev?.kind === 'rect' && prev.index === idx
                             ? null
-                            : { kind: 'rect', index: idx }
+                            : { kind: 'rect', index: idx, rect: r }
                         ),
                       'この矩形の色を変更'
                     )}
@@ -520,8 +526,8 @@ export function AutoPaintTargetsSection({
                         }));
                         setColorPickerTarget((prev) => {
                           if (prev?.kind !== 'rect') return prev;
-                          if (prev.index === idx) return { kind: 'rect', index: toIdx };
-                          if (prev.index === toIdx) return { kind: 'rect', index: idx };
+                          if (prev.index === idx) return { ...prev, index: toIdx };
+                          if (prev.index === toIdx) return { ...prev, index: idx };
                           return prev;
                         });
                       }}
@@ -543,8 +549,8 @@ export function AutoPaintTargetsSection({
                         }));
                         setColorPickerTarget((prev) => {
                           if (prev?.kind !== 'rect') return prev;
-                          if (prev.index === idx) return { kind: 'rect', index: toIdx };
-                          if (prev.index === toIdx) return { kind: 'rect', index: idx };
+                          if (prev.index === idx) return { ...prev, index: toIdx };
+                          if (prev.index === toIdx) return { ...prev, index: idx };
                           return prev;
                         });
                       }}
@@ -579,7 +585,7 @@ export function AutoPaintTargetsSection({
                           if (prev?.kind !== 'rect') return prev;
                           if (prev.index === idx) return null;
                           if (prev.index > idx) {
-                            return { kind: 'rect', index: prev.index - 1 };
+                            return { ...prev, index: prev.index - 1 };
                           }
                           return prev;
                         });

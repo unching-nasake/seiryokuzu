@@ -242,9 +242,33 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('未追加');
   });
 
-  it('範囲とマスを追加して409になっても再取得後に同じ対象を再送できる', async () => {
-    const { refresh } = await mountTargets();
+  it('モード変更のWS未着で全域方針が競合しても再取得後に防衛案を保持する', async () => {
     const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new ApiError(409, '競合'));
+    const { refresh } = await mountTargets({ auto_paint_mode: 'all', auto_paint_version: 3 });
+    await click('防衛');
+    await click('設定保存');
+    expect(update.mock.calls[0][0]).toMatchObject({ strategy: 'defend', base_version: 3 });
+    expect(update.mock.calls[0][0]).not.toHaveProperty('mode');
+    expect(refresh).toHaveBeenCalledOnce();
+    const { escape, sync } = await mountTargets({ auto_paint_version: 4 });
+    expect(update).toHaveBeenCalledOnce();
+    escape.current!();
+    await flushEffects();
+    expect(sync.mock.calls[0][0]).toMatchObject({ mode: 'all', strategy: 'defend', baseVersion: 3 });
+  });
+
+  it('範囲とマスを追加して409になっても再取得後に同じ対象を再送できる', async () => {
+    const { refresh } = await mountTargets({ auto_paint_version: 3 });
+    let version = 4;
+    const update = vi.spyOn(api, 'updateAutoPaint').mockImplementation(async payload => {
+      if (payload.base_version !== version) throw new ApiError(409, '競合');
+      return {
+        ok: true, auto_paint_enabled: true, auto_paint_target_layers: 2,
+        auto_paint_pct: 50, auto_paint_ap_mode: 'ratio', auto_paint_reserve_ap: 0,
+        auto_paint_mode: 'targeted', auto_paint_strategy: 'default', auto_paint_strategy_faction_id: 0,
+        auto_paint_targets: payload.targets!, auto_paint_version: ++version,
+      };
+    });
     for (const key of ['x1', 'y1', 'x2', 'y2', 'x', 'y']) await input(key, '3');
     await click('設定保存');
     expect(update).not.toHaveBeenCalled();
@@ -254,15 +278,70 @@ describe('AutoPaintModal', () => {
     expect(update.mock.calls[0][0].targets).toEqual({
       rects: [{ x1: 3, y1: 3, x2: 3, y2: 3 }], cells: [{ x: 3, y: 3 }],
     });
-    update.mockResolvedValueOnce({
-      ok: true, auto_paint_enabled: true, auto_paint_target_layers: 2,
-      auto_paint_pct: 50, auto_paint_ap_mode: 'ratio', auto_paint_reserve_ap: 0,
-      auto_paint_mode: 'targeted', auto_paint_strategy: 'default', auto_paint_strategy_faction_id: 0,
-      auto_paint_targets: update.mock.calls[0][0].targets!, auto_paint_version: 4,
-    });
+    const other = { rects: [], cells: [{ x: 7, y: 8 }] };
+    await mountTargets({ auto_paint_version: 4, auto_paint_targets: other });
+    expect(update).toHaveBeenCalledOnce();
+    await click('下書きを最新の版に適用');
+    expect(update).toHaveBeenCalledOnce();
+    version = 5;
     await click('設定保存');
-    expect(update.mock.calls[1][0]).toEqual(update.mock.calls[0][0]);
+    expect(update.mock.calls[1][0]).toEqual({ ...update.mock.calls[0][0], base_version: 4 });
+    await mountTargets({ auto_paint_version: 5, auto_paint_targets: other });
+    await click('下書きを最新の版に適用');
+    await click('設定保存');
+    expect(update.mock.calls[2][0]).toEqual({ ...update.mock.calls[0][0], base_version: 5 });
     expect(container.textContent).toContain('保存しました');
+  });
+
+  it('競合後に最新設定を採用すると別端末の座標を維持して送信しない', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new ApiError(409, '競合'));
+    await mountTargets({ auto_paint_version: 3 });
+    await input('x', '1');
+    await input('y', '2');
+    await click('マス追加');
+    await click('設定保存');
+    const other = { rects: [], cells: [{ x: 7, y: 8 }] };
+    await mountTargets({ auto_paint_version: 4, auto_paint_targets: other });
+    expect(container.textContent).toContain('(7,8)');
+    expect(container.textContent).toContain('(1,2)');
+    await click('最新設定を採用');
+    expect(update).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('保存済み');
+    expect(container.textContent).not.toContain('下書きを最新の版に適用');
+  });
+
+  it('矩形パレットは外部並べ替え・削除で閉じ、自タブの移動では同じ矩形を編集する', async () => {
+    const create = fakeDoc.createElement.bind(fakeDoc);
+    vi.spyOn(fakeDoc, 'createElementNS').mockImplementation((_ns, tag) =>
+      Object.assign(create(tag), { focus() {}, scrollIntoView() {} }));
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error());
+    const a = { x1: 1, y1: 1, x2: 2, y2: 2, color_id: 3 };
+    const b = { x1: 4, y1: 4, x2: 5, y2: 5, color_id: 4 };
+    const show = (rects: typeof a[]) => mountTargets({ auto_paint_targets: { rects, cells: [] } });
+    const openB = async () => {
+      const buttons: FakeHTMLElement[] = [];
+      const walk = (n: FakeNode) => {
+        if (n instanceof FakeHTMLElement && n.getAttribute('title') === 'この矩形の色を変更') buttons.push(n);
+        n.childNodes.forEach(walk);
+      };
+      walk(container);
+      buttons[1].click();
+      await flushEffects();
+      expect(container.textContent).toContain('矩形 #2 の色を選択');
+    };
+    for (const next of [[b, a], [a]]) {
+      await show([a, b]);
+      await openB();
+      await show(next);
+      expect(container.textContent).not.toContain('の色を選択');
+    }
+    await show([a, b]);
+    await openB();
+    findButtonsByText(container, '▲')[1].click();
+    await flushEffects();
+    await click('勢力色（未指定）');
+    await click('設定保存');
+    expect(update.mock.calls[0][0].targets?.rects).toEqual([{ x1: 4, y1: 4, x2: 5, y2: 5 }, a]);
   });
 
   it('色の更新後は未追加扱いせず、一括削除だけを順序ごと戻す', async () => {
@@ -313,10 +392,42 @@ describe('AutoPaintModal', () => {
     expect(container.textContent).not.toContain('元に戻す');
   });
 
+  it('重ね塗りは未判定の候補として表示し、初回取得と色合わせを区別する', async () => {
+    render(<AutoPaintModal user={makeUser({ auto_paint_mode: 'targeted',
+      auto_paint_targets: { rects: [], cells: [{ x: 1, y: 1 }] } })}
+      myFaction={FACTIONS[0]} factions={FACTIONS} diplomacy={EMPTY_DIPLOMACY} phase="active"
+      boardWidth={50} boardHeight={50} maxLayers={10} showAutoPaintTargets={false}
+      summarizeTargets={() => ({ rectAreaTotal: 0, uniqueCells: 1, landCells: 1, seaCells: 0,
+        actionableExpand: 0, actionableReinforce: 1, actionableRecolor: 0, alreadyDoneCells: 0, nonWarEnemyCells: 0 })}
+      onToggleShowAutoPaintTargets={() => {}} onClose={() => {}}
+      onRefresh={async () => {}} onToast={() => {}} />, container as unknown as Element);
+    await flushEffects();
+    expect(container.textContent).toContain('重ね塗り候補（補給条件未確認） 1');
+    expect(container.textContent).toContain('最初の空き地は補給不要');
+    expect(container.textContent).toContain('無補給の内陸空き地');
+    expect(container.textContent).toContain('色合わせ（0 AP）');
+  });
+
   it('上限まで温存しても色合わせが可能なことと停止方法を説明する', async () => {
     await mountTargets({ auto_paint_ap_mode: 'reserve', auto_paint_reserve_ap: 100 });
     expect(container.textContent).toContain('0 APの色合わせ');
     expect(container.textContent).toContain('OFFにして保存');
+  });
+
+  it('未編集の範囲へ外部更新を取り込み、先に編集した割合だけ旧版で比較する', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('確認'));
+    await mountTargets({ auto_paint_version: 3 });
+    await click('75%');
+    const targets = { rects: [], cells: [{ x: 2, y: 3 }] };
+    await mountTargets({ auto_paint_version: 4, auto_paint_targets: targets });
+    await input('x', '5');
+    await input('y', '6');
+    await click('設定保存');
+    await click('追加して保存');
+    expect(update.mock.calls[0][0]).toMatchObject({
+      base_version: 3, field_versions: { pct: 3, targets: 4 },
+      targets: { cells: [...targets.cells, { x: 5, y: 6 }] },
+    });
   });
 
   it('範囲編集を再開しても未編集のAP割合を送らず、編集開始時の版で競合を検知する', async () => {
@@ -395,6 +506,31 @@ describe('AutoPaintModal', () => {
     expect(sentPayload).not.toHaveProperty('strategy');
     expect(sentPayload).not.toHaveProperty('strategy_faction_id');
     expect(sentPayload).not.toHaveProperty('targets');
+  });
+
+  it('古い一覧にない防衛先を保持し、割合だけ保存して一覧復旧後に名前を表示する', async () => {
+    const update = vi.spyOn(api, 'updateAutoPaint').mockRejectedValue(new Error('確認'));
+    const stale = [FACTIONS[0], { ...FACTIONS[1], id: 3, name: 'C' }];
+    const show = async (factions: FactionSummary[], id: number, version: number) => {
+      render(<AutoPaintModal user={makeUser({ auto_paint_strategy: 'defend',
+        auto_paint_strategy_faction_id: id, auto_paint_version: version })}
+        myFaction={FACTIONS[0]} factions={factions} diplomacy={EMPTY_DIPLOMACY} phase="active"
+        boardWidth={50} boardHeight={50} maxLayers={10} showAutoPaintTargets={false}
+        onToggleShowAutoPaintTargets={() => {}} onClose={() => {}}
+        onRefresh={async () => {}} onToast={() => {}} />, container as unknown as Element);
+      await flushEffects();
+    };
+    await show(stale, 0, 3);
+    await show(stale, 2, 4);
+    expect(container.textContent).toContain('勢力 #2（状態未確認）');
+    await click('75%');
+    await click('設定保存');
+    expect(update.mock.calls[0][0]).toEqual({ expected_faction_id: 1, pct: 75, base_version: 4 });
+    await show(FACTIONS, 2, 4);
+    expect(container.textContent).toContain(FACTIONS[1].name);
+    expect(container.textContent).not.toContain('状態未確認');
+    await show(stale, 0, 5);
+    expect(container.textContent).not.toContain('状態未確認');
   });
 
   it('外交取得済みで勢力一覧が空または1件欠損でも侵攻方針・指定相手を保持し、AP割合のみ保存する', async () => {
@@ -596,7 +732,7 @@ describe('AutoPaintModal', () => {
       .mockReturnValueOnce(deferredNet.promise)
       .mockReturnValueOnce(deferredOk.promise);
 
-    render(
+    const show = (user: UserProfile) => render(
       <AutoPaintModal
         user={user}
         draftAutoPaint={draft}
@@ -617,6 +753,7 @@ describe('AutoPaintModal', () => {
       />,
       container as unknown as Element
     );
+    show(user);
     await flushEffects();
 
     // 1回目: 応答保留中に閉じる操作を試す → 閉じずに通知し、409 失敗後も座標・設定を保持する
@@ -632,6 +769,10 @@ describe('AutoPaintModal', () => {
     expect(findButtonsByText(container, '(4,7)')).toHaveLength(1);
     expect(onClearDraft).not.toHaveBeenCalled();
 
+    expect(findButtonsByText(container, '設定保存')).toHaveLength(0);
+    show({ ...user, auto_paint_version: 4, auto_paint_targets: { rects: [], cells: [{ x: 1, y: 1 }] } });
+    await flushEffects();
+    await click('下書きを最新の版に適用');
     // 2回目: 通信失敗後も座標・設定を保持する
     findButtonsByText(container, '設定保存')[0].click();
     await flushEffects();
@@ -658,10 +799,10 @@ describe('AutoPaintModal', () => {
       auto_paint_targets: targets,
       auto_paint_strategy: 'invade',
       auto_paint_strategy_faction_id: 2,
-      auto_paint_version: 4,
+      auto_paint_version: 5,
     });
     await flushEffects();
-    expect(updateSpy).toHaveBeenCalledTimes(3);
+    expect(updateSpy.mock.calls.map(([p]) => p.base_version)).toEqual([3, 4, 4]);
     expect(onClearDraft).toHaveBeenCalledTimes(1);
   });
 
@@ -830,6 +971,37 @@ describe('AutoPaintModal', () => {
       expect.objectContaining({ expectedDraftRev: 10, expectedSaveId: 1 })
     );
     expect(currentDraft).toBe(newerDraft);
+  });
+
+  it.each(['本人変更', '新しいOFF', '後続保存', '有効'])('再取得中の%sを通知直前に確認する', async scenario => {
+    const gate = createDeferred<void>();
+    const refresh = vi.fn(() => gate.promise);
+    const toast = vi.fn();
+    const request = { current: 0 };
+    vi.spyOn(api, 'updateAutoPaint').mockResolvedValue({
+      ok: true, auto_paint_enabled: true, auto_paint_pct: 75, auto_paint_ap_mode: 'ratio',
+      auto_paint_reserve_ap: 0, auto_paint_mode: 'all', auto_paint_target_layers: 2,
+      auto_paint_targets: { rects: [], cells: [] }, auto_paint_strategy: 'defend',
+      auto_paint_strategy_faction_id: 0, auto_paint_version: 4,
+    });
+    const show = (user: UserProfile) => render(
+      <AutoPaintModal user={user} myFaction={FACTIONS[0]} factions={FACTIONS}
+        diplomacy={EMPTY_DIPLOMACY} phase="active" boardWidth={50} boardHeight={50}
+        maxLayers={10} showAutoPaintTargets={false} onToggleShowAutoPaintTargets={() => {}}
+        autoPaintModalSaveIdRef={request} onClose={() => {}} onRefresh={refresh} onToast={toast} />,
+      container as unknown as Element);
+    show(makeUser({ id: 1 }));
+    await flushEffects();
+    await click('75%');
+    await click('設定保存');
+    expect(refresh).toHaveBeenCalledOnce();
+    if (scenario === '本人変更') show(makeUser({ id: 2 }));
+    if (scenario === '新しいOFF') show(makeUser({ auto_paint_enabled: false, auto_paint_version: 5 }));
+    if (scenario === '後続保存') request.current += 1;
+    await flushEffects();
+    gate.resolve();
+    await flushEffects();
+    expect(toast.mock.calls.filter(call => call[1] === 'success')).toHaveLength(scenario === '有効' ? 1 : 0);
   });
 
   it('保存中に別セッション・別ユーザー・別所属へ切り替わったら応答を画面とコールバックへ反映しない', async () => {

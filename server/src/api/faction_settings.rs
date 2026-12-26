@@ -1191,6 +1191,9 @@ pub struct AutoPaintConfigPayload {
     pub expected_faction_id: Option<i64>,
     #[serde(default)]
     pub base_version: Option<u64>,
+    // 未編集項目だけ新しい版へ追従した下書き。従来の単一版も受け付ける。
+    #[serde(default)]
+    pub field_versions: std::collections::HashMap<String, u64>,
 }
 
 pub async fn update_auto_paint(
@@ -1312,20 +1315,21 @@ pub async fn update_auto_paint(
         Err(e) => return api_internal_err("自動塗り設定版の読込失敗", e),
     };
     if let Some(base_ver) = payload.base_version {
-        if base_ver > tracker.version {
+        if base_ver > tracker.version || payload.field_versions.values().any(|&v| v > tracker.version) {
             return api_err(StatusCode::CONFLICT, "自動塗り設定の版が不正です。再同期してください");
         }
-        let conflicted = (payload.enabled.is_some() && tracker.enabled > base_ver)
-            || (payload.pct.is_some() && tracker.pct > base_ver)
-            || (payload.ap_mode.is_some() && tracker.ap_mode > base_ver)
-            || (payload.reserve_ap.is_some() && tracker.reserve_ap > base_ver)
-            || (payload.mode.is_some() && tracker.mode > base_ver)
-            || (payload.target_layers.is_some() && tracker.target_layers > base_ver)
-            || (has_supplied_targets && tracker.targets > base_ver)
-            || (payload.strategy.is_some()
-                && (tracker.strategy > base_ver || tracker.strategy_faction_id > base_ver))
-            || (payload.strategy_faction_id.is_some()
-                && (tracker.strategy_faction_id > base_ver || tracker.strategy > base_ver));
+        let base = |key: &str| payload.field_versions.get(key).copied().unwrap_or(base_ver);
+        let strategy_conflict = |version| tracker.mode > version
+            || tracker.strategy > version || tracker.strategy_faction_id > version;
+        let conflicted = (payload.enabled.is_some() && tracker.enabled > base("enabled"))
+            || (payload.pct.is_some() && tracker.pct > base("pct"))
+            || (payload.ap_mode.is_some() && tracker.ap_mode > base("ap_mode"))
+            || (payload.reserve_ap.is_some() && tracker.reserve_ap > base("reserve_ap"))
+            || (payload.mode.is_some() && tracker.mode > base("mode"))
+            || (payload.target_layers.is_some() && tracker.target_layers > base("target_layers"))
+            || (has_supplied_targets && tracker.targets > base("targets"))
+            || (payload.strategy.is_some() && strategy_conflict(base("strategy")))
+            || (payload.strategy_faction_id.is_some() && strategy_conflict(base("strategy_faction_id")));
         if conflicted {
             return api_err(
                 StatusCode::CONFLICT,

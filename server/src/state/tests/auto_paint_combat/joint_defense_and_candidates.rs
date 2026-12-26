@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn auto_paint_logs_split_own_and_allied_captures_against_one_enemy() {
-    for include_own in [false, true] {
+    for (include_own, protectorate) in [(false,false), (true,false), (false,true)] {
         let mut board = Board::from_terrain(50, 50, &vec![1; 50 * 50]);
         for (x, fid) in [(5, 1), (6, 2), (15, 3), (16, 2), (30, 2)] {
             if !include_own && x == 6 { continue; }
@@ -19,7 +19,17 @@ async fn auto_paint_logs_split_own_and_allied_captures_against_one_enemy() {
             cost.core_distance_rate = 0.0;
         }
         let mut tx = state.pool.begin().await.unwrap();
-        setup_joint_defense(&mut tx).await;
+        if protectorate {
+            sqlx::query("INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+                VALUES (3, 1, 'Ally', 3, 3, '2026')").execute(&mut *tx).await.unwrap();
+            sqlx::query("DELETE FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 AND faction_b=2")
+                .execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at)
+                VALUES(1,1,3,'2026')").execute(&mut *tx).await.unwrap();
+            crate::db::wars::declare(&mut tx, 1, 2, 3, "2026").await.unwrap();
+        } else {
+            setup_joint_defense(&mut tx).await;
+        }
         sqlx::query("UPDATE users SET ap=2 WHERE id=1").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
 
@@ -30,6 +40,11 @@ async fn auto_paint_logs_split_own_and_allied_captures_against_one_enemy() {
             "SELECT faction_id, target_faction_id, highlight_cells FROM player_logs
              WHERE user_id=1 AND category='war' ORDER BY faction_id"
         ).fetch_all(&state.pool).await.unwrap();
+        let summary: String = sqlx::query_scalar(
+            "SELECT summary FROM player_logs WHERE user_id=1 AND category='war' AND faction_id=3"
+        ).fetch_one(&state.pool).await.unwrap();
+        assert!(summary.contains("支援元「勢力#1」"), "{summary}");
+        assert!(!summary.contains("同盟支援"));
         assert_eq!(rows.len(), count);
         assert_eq!(rows.last().unwrap(), &(3, 2, "[[16,5]]".into()));
         if include_own {
@@ -835,5 +850,42 @@ async fn defense_retries_after_joint_port_opens() {
         assert_eq!(b.cells[b.idx(4,1)].faction_id == 3, open);
         assert_eq!(b.cells[b.idx(20,3)].layers, if open && joint { 2 } else { 1 });
         assert_eq!(ap, vec![1, i64::from(!(open && joint))]);
+    }
+}
+
+#[tokio::test]
+async fn invade_retries_inland_enemy_after_remote_port_opens() {
+    for destination in [Some((4,1)), Some((5,0)), None] {
+        let mut terrain = vec![1;2500];
+        terrain[100..150].fill(0);
+        let mut board = Board::from_terrain(50,50,&terrain);
+        for (x,y,fid,core) in [(4,0,1,true),(20,3,1,false),(20,4,2,true),(40,40,2,true)] {
+            let i = board.idx(x,y);
+            board.cells[i].faction_id = fid;
+            board.cells[i].layers = 1;
+            board.cells[i].set_core(core);
+        }
+        let state = overseas_paint_state("all",board).await;
+        {
+            let mut cfg = state.cost_config.write();
+            cfg.claim_cost = 1;
+            cfg.enemy_core_multiplier = 1.0;
+            cfg.core_distance_rate = 0.0;
+        }
+        let (x,y) = destination.unwrap_or((4,1));
+        sqlx::query("INSERT INTO users(id,username,password_hash,ap,faction_id,auto_paint_enabled,auto_paint_pct,
+            auto_paint_mode,auto_paint_strategy,auto_paint_target_layers,auto_paint_targets,created_at) VALUES
+            (3,'port','h',1,1,?,100,'targeted','default',1,?,'2026'),
+            (4,'second','h',1,1,1,100,'all','invade',1,'{}','2026')")
+            .bind(destination.is_some()).bind(serde_json::json!({"cells":[{"x":x,"y":y}],"rects":[]}).to_string())
+            .execute(&state.pool).await.unwrap();
+        *state.auto_paint_deferred_user_ids.lock() = vec![1,3,4];
+        state.run_auto_paint_tick(1).await.unwrap();
+        let ap: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        let b = state.board.read();
+        let open = destination == Some((4,1));
+        assert_eq!(b.cells[b.idx(20,4)].faction_id == 1, open);
+        assert_eq!(ap, vec![1, i64::from(destination.is_none()), i64::from(!open)]);
     }
 }

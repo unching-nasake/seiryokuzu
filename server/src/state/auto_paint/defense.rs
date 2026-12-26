@@ -55,7 +55,8 @@ fn compute_defense_shell_depths(
     border_target: DefenseBorderTarget,
     wars: &HashSet<(i64, i64)>,
     owned_cells: &[(usize, usize)],
-) -> DefenseShellGrid {
+    expired: &mut impl FnMut() -> bool,
+) -> Option<DefenseShellGrid> {
     const SEED_UNVISITED: u16 = u16::MAX;
     const SEED_INTERIOR: u16 = u16::MAX - 1;
     const SEED_COAST: u16 = u16::MAX - 2;
@@ -67,6 +68,7 @@ fn compute_defense_shell_depths(
     let mut min_y = usize::MAX;
     let mut max_y = 0usize;
     for &(x, y) in owned_cells {
+        if expired() { return None; }
         if x >= w || y >= h {
             continue;
         }
@@ -76,10 +78,10 @@ fn compute_defense_shell_depths(
         max_y = max_y.max(y);
     }
     if min_x > max_x || min_y > max_y {
-        return DefenseShellGrid {
+        return Some(DefenseShellGrid {
             shells: Vec::new(),
             has_priority_border: false,
-        };
+        });
     }
 
     let width = max_x - min_x + 1;
@@ -104,6 +106,7 @@ fn compute_defense_shell_depths(
     let mut border_seeds: Vec<(usize, usize)> = Vec::new();
 
     for &(x, y) in owned_cells {
+        if expired() { return None; }
         if x < min_x || x > max_x || y < min_y || y > max_y {
             continue;
         }
@@ -154,6 +157,7 @@ fn compute_defense_shell_depths(
     let mut max_land_depth: u16 = 0;
 
     while let Some((cx, cy)) = all_queue.pop_front() {
+        if expired() { return None; }
         let cur_d = all_depth[slot(cx, cy).unwrap()];
         max_land_depth = max_land_depth.max(cur_d);
         let next_d = cur_d.saturating_add(1);
@@ -185,6 +189,7 @@ fn compute_defense_shell_depths(
         };
         let mut island_queue: VecDeque<(usize, usize)> = VecDeque::new();
         for (x, y) in coast_or_edge_seeds {
+            if expired() { return None; }
             let li = slot(x, y).unwrap();
             if all_depth[li] == SEED_COAST {
                 all_depth[li] = island_base_depth;
@@ -192,6 +197,7 @@ fn compute_defense_shell_depths(
             }
         }
         while let Some((cx, cy)) = island_queue.pop_front() {
+            if expired() { return None; }
             let cur_d = all_depth[slot(cx, cy).unwrap()];
             let next_d = cur_d.saturating_add(1);
             for (dx, dy) in AUTO_PAINT_DIRS_8 {
@@ -220,11 +226,13 @@ fn compute_defense_shell_depths(
         let mut bd = vec![u16::MAX; slots];
         let mut bq: VecDeque<(usize, usize)> = VecDeque::new();
         for (x, y) in border_seeds {
+            if expired() { return None; }
             let li = slot(x, y).unwrap();
             bd[li] = 0;
             bq.push_back((x, y));
         }
         while let Some((cx, cy)) = bq.pop_front() {
+            if expired() { return None; }
             let cur_d = bd[slot(cx, cy).unwrap()];
             let next_d = cur_d.saturating_add(1);
             for (dx, dy) in AUTO_PAINT_DIRS_8 {
@@ -250,6 +258,7 @@ fn compute_defense_shell_depths(
 
     let mut shells_map: BTreeMap<(u8, u16), Vec<(usize, usize)>> = BTreeMap::new();
     for (x, y) in unique_owned {
+        if expired() { return None; }
         let li = slot(x, y).unwrap();
         let key = if let Some(d) = border_depth.as_ref().map(|bd| bd[li]).filter(|&d| d != u16::MAX) {
             (0u8, d)
@@ -259,10 +268,10 @@ fn compute_defense_shell_depths(
         shells_map.entry(key).or_default().push((x, y));
     }
 
-    DefenseShellGrid {
+    Some(DefenseShellGrid {
         shells: shells_map.into_values().collect(),
         has_priority_border: border_depth.is_some(),
-    }
+    })
 }
 
 /// 自勢力による新規マス獲得時に、最新だった防衛シェルキャッシュへ O(1) で追記してフル BFS の連続再計算を防ぐ
@@ -364,7 +373,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
     reinforced: &mut usize,
     painted_collector: &mut BoundedCellCollector,
     changed_cells: &mut Vec<(u16, u16, crate::board::Cell)>,
-    sim_started: std::time::Instant,
+    mut deadline_reached: impl FnMut() -> bool,
     rng: &mut R,
 ) {
     let reinforce_cost_i64 = cost_cfg.reinforce_cost as i64;
@@ -376,6 +385,11 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
         return;
     }
 
+    let mut work = 0usize;
+    let mut expired = || {
+        work += 1;
+        (work - 1) % 64 == 0 && deadline_reached()
+    };
     let cache_key = (fid, border_target);
     let needs_recompute = defense_depth_cache
         .get(&cache_key)
@@ -398,13 +412,14 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 defense_depth_cache.remove(&evict_key);
             }
         }
-        let grid = compute_defense_shell_depths(
+        let Some(grid) = compute_defense_shell_depths(
             tmp_board,
             fid,
             border_target,
             wars,
             faction_owned_cells,
-        );
+            &mut expired,
+        ) else { return };
         defense_depth_cache.insert(
             cache_key,
             DefenseDepthCacheEntry {
@@ -426,6 +441,9 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
         entry.first_incomplete_shell[max_layer_idx]
     };
 
+    // 重ね塗り中は領有・港・支援関係が不変。次の手番には持ち越さない。
+    let mut supply = HashMap::new();
+    let mut visited = HashSet::new();
     let mut blocked = None;
     let mut next_incomplete = start_shell;
     let mut stopped_early = false;
@@ -433,7 +451,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
         let grid = &defense_depth_cache.get(&cache_key).unwrap().grid;
         let mut layer_buckets: [Vec<(usize, usize)>; AUTO_PAINT_LAYER_BUCKETS] =
             std::array::from_fn(|_| Vec::new());
-        for (shell_idx, shell_coords) in grid.shells.iter().enumerate().skip(start_shell) {
+        'shells: for (shell_idx, shell_coords) in grid.shells.iter().enumerate().skip(start_shell) {
             if *budget < reinforce_cost_i64 || *remaining_ap < reinforce_cost_i64 {
                 break;
             }
@@ -442,6 +460,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
             }
             let mut any_in_shell = false;
             for &(x, y) in shell_coords {
+                if expired() { break 'shells; }
                 let c = tmp_board.cells[tmp_board.idx(x, y)];
                 if !c.is_land() || c.faction_id != fid || c.layers >= user_reinforce_limit {
                     continue;
@@ -459,38 +478,34 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 continue;
             }
             while *budget >= reinforce_cost_i64 && *remaining_ap >= reinforce_cost_i64 {
-                if *painted > 0
-                    && *painted % 64 == 0
-                    && sim_started.elapsed()
-                        >= std::time::Duration::from_millis(MAX_AUTO_PAINT_TICK_DURATION_MS)
-                {
-                    stopped_early = true;
-                    break;
-                }
+                if expired() { break 'shells; }
                 let Some(layer_idx) = (0..max_layer_idx).find(|&i| !layer_buckets[i].is_empty())
                 else {
                     break;
                 };
                 let pick = rng.gen_range(0..layer_buckets[layer_idx].len());
                 let (tx, ty) = layer_buckets[layer_idx].swap_remove(pick);
-                let result = tmp_board.evaluate_action_with_all(
-                    tx,
-                    ty,
-                    fid,
-                    ActionMode::Paint,
-                    user_color_id,
-                    cost_cfg,
-                    rules_cfg,
-                );
-                let Ok(eval) = result else {
-                    if matches!(result, Err(crate::board::ActionError::RequiresSupply)) {
-                        blocked.get_or_insert(shell_idx);
+                let idx = tmp_board.idx(tx, ty);
+                let supplied = if let Some(&known) = supply.get(&idx) {
+                    known
+                } else {
+                    let Ok(result) = tmp_board.search_supply(
+                        idx, fid, None, None, &mut visited,
+                        |i| if expired() { Err(()) } else { Ok(supply.get(&i).copied()) },
+                    ) else { break 'shells };
+                    for i in visited.drain() {
+                        if expired() { break 'shells; }
+                        supply.insert(i, result);
                     }
-                    continue;
+                    result
                 };
-                if eval.kind != crate::board::ActionKind::Reinforce {
+                if !supplied {
+                    blocked.get_or_insert(shell_idx);
                     continue;
                 }
+                let Ok(eval) = Board::evaluate_supplied_reinforce(
+                    tmp_board.cells[idx], fid, None, cost_cfg, rules_cfg,
+                ) else { continue };
                 let cost_i64 = eval.cost as i64;
                 if cost_i64 <= 0 || cost_i64 > *budget || cost_i64 > *remaining_ap {
                     stopped_early = true;
@@ -553,7 +568,8 @@ mod tests {
         board.cells[enemy].faction_id = 2;
         let grid = compute_defense_shell_depths(
             &board, 1, DefenseBorderTarget::SingleFaction(2), &HashSet::new(), &cells,
-        );
+            &mut || false,
+        ).unwrap();
         assert_eq!(grid.shells, vec![vec![(1, 1)], vec![(2, 1)], vec![(298, 298)]]);
     }
 
@@ -581,7 +597,8 @@ mod tests {
             DefenseBorderTarget::AllWarOpponents,
             &wars,
             &owned,
-        );
+            &mut || false,
+        ).unwrap();
         assert!(grid.has_priority_border);
         let initial_shell0_len = grid.shells[0].len();
         let last_shell_idx = grid.shells.len() - 1;
@@ -675,7 +692,8 @@ mod tests {
             DefenseBorderTarget::AllWarOpponents,
             &wars,
             &owned,
-        );
+            &mut || false,
+        ).unwrap();
         assert!(!grid.has_priority_border);
 
         let mut cache: HashMap<(u16, DefenseBorderTarget), DefenseDepthCacheEntry> = HashMap::new();
@@ -751,12 +769,64 @@ mod tests {
             &mut reinforced,
             &mut collector,
             &mut changed,
-            expired_start,
+            || expired_start.elapsed().as_millis() >= MAX_AUTO_PAINT_TICK_DURATION_MS as u128,
             &mut rng,
         );
 
-        assert_eq!(painted, 64, "時間予算超過時は64回目のチェックで打ち切られるべき");
-        assert_eq!(reinforced, 64);
-        assert_eq!(budget, 500 - 64);
+        assert_eq!((painted, reinforced, budget), (0, 0, 500));
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn isolated_defense_shares_search_and_resumes_after_timeout() {
+        for first in [false, true] {
+            let mut board = Board::from_terrain(150, 100, &vec![1; 15000]);
+            let mut owned = vec![];
+            for y in 0..100 {
+                for x in 0..100 {
+                    let i = board.idx(x,y);
+                    board.cells[i].faction_id = 1;
+                    board.cells[i].layers = 2;
+                    owned.push((x,y));
+                }
+            }
+            let core = board.idx(102, 0);
+            board.cells[core].faction_id = 1;
+            board.cells[core].layers = if first { 2 } else { 3 };
+            board.cells[core].set_core(true);
+            board.mark_chunk_dirty(102, 0);
+            owned.push((102,0));
+            let enemy = board.idx(102, 1);
+            board.cells[enemy].faction_id = 2;
+            let mut cache = HashMap::new();
+            let mut cfg = CostConfig::default();
+            cfg.reinforce_cost = 1;
+            // 旧経路と同じ単発探索で、候補ごとに必要だった訪問数と集合容量を確認。
+            let mut baseline = HashSet::new();
+            assert_eq!(board.search_supply(0, 1, None, None, &mut baseline, |_| Ok(None)), Ok(false));
+            assert_eq!(baseline.len(), 10000);
+            assert!(baseline.capacity() >= 10000);
+            let mut run = |board: &mut Board, limit, rev| {
+                let mut checks = 0;
+                let mut budget = 20000;
+                let mut painted = 0;
+                crate::board::SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+                run_defense_reinforce(board, 1, 2, 3, DefenseBorderTarget::SingleFaction(2),
+                    &HashSet::new(), &owned, (rev,0,0), &mut cache, &cfg,
+                    &GameRulesConfig::default(), &mut budget, &mut 20000, &mut painted,
+                    &mut 0, &mut BoundedCellCollector::default(), &mut vec![],
+                    || { checks += 1; checks >= limit }, &mut rand::thread_rng());
+                assert_eq!(budget, 20000 - painted as i64);
+                (painted, checks, crate::board::SUPPLY_SEARCHES.with(|v| v.borrow().len()))
+            };
+            let (painted, checks, _) = run(&mut board, 980, 1);
+            assert_eq!(checks, 980);
+            assert_eq!(painted, usize::from(first));
+            let (_, _, searches) = run(&mut board, usize::MAX, 1);
+            assert_eq!(searches, 1);
+            board.cells[0].set_core(true);
+            board.mark_chunk_dirty(0, 0);
+            assert_eq!(run(&mut board, usize::MAX, 2).0, 10000);
+        }
     }
 }

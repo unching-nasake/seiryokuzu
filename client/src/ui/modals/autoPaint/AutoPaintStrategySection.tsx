@@ -179,6 +179,9 @@ export function AutoPaintStrategySection({
               }
             >
               <option value={0}>指定なし（全外周）</option>
+              {autoPaintStrategyFactionId > 0 && !otherFactions.some(f => f.id === autoPaintStrategyFactionId) && (
+                <option value={autoPaintStrategyFactionId}>勢力 #{autoPaintStrategyFactionId}（状態未確認）</option>
+              )}
               {otherFactions.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}

@@ -285,6 +285,7 @@ export function summarizeAutoPaintTargets(params: {
     const factionId = rawCells[off + 4] | (rawCells[off + 5] << 8);
 
     if (myFactionId > 0 && factionId === myFactionId) {
+      // 対象内の層数だけで候補を数え、補給の連結探索はTick側に任せる。
       const needsReinforce = layers < effectiveLimit;
       const needsRecolor = canRecolor && desiredColor !== null && colorId !== desiredColor;
       if (needsReinforce) actionableReinforce += 1;

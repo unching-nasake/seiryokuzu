@@ -803,3 +803,32 @@ async fn check_isolated_coast(second_sea: bool) {
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(ap, 10 - cost);
 }
+
+#[tokio::test]
+async fn targeted_reinforcement_requires_supply_but_recolor_is_free() {
+    for open in [false, true] {
+        let mut terrain = vec![1; 2500];
+        terrain[100..150].fill(0);
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        for (x,y,core) in [(4,usize::from(open),true),(20,3,false)] {
+            let i = board.idx(x,y);
+            board.cells[i].faction_id = 1;
+            board.cells[i].color_id = 1;
+            board.cells[i].layers = 1;
+            board.cells[i].set_core(core);
+        }
+        let state = overseas_paint_state("targeted",board).await;
+        state.cost_config.write().reinforce_cost = 1;
+        sqlx::query("UPDATE users SET auto_paint_target_layers=2, auto_paint_targets=? WHERE id=1")
+            .bind(serde_json::json!({"rects":[],"cells":[{"x":20,"y":3,"color_id":5},{"x":35,"y":35}]}).to_string())
+            .execute(&state.pool).await.unwrap();
+        state.run_auto_paint_tick(1).await.unwrap();
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+        let b = state.board.read();
+        let cell = b.cells[b.idx(20,3)];
+        assert_eq!(cell.layers, if open { 2 } else { 1 });
+        assert_eq!(cell.color_id, 5);
+        assert_eq!(ap, i64::from(!open));
+        assert_eq!(b.cells[b.idx(35,35)].faction_id, 0);
+    }
+}

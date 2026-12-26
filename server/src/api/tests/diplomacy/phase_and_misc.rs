@@ -220,6 +220,7 @@ async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
                 strategy: None,
                 strategy_faction_id: None,
                 expected_faction_id: Some(1),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -564,6 +565,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
                 strategy: Some(crate::board::AutoPaintStrategy::Invade),
                 strategy_faction_id: Some(0),
                 expected_faction_id: Some(fid_a),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -587,6 +589,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
                 strategy: Some(crate::board::AutoPaintStrategy::Defend),
                 strategy_faction_id: Some(fid_a),
                 expected_faction_id: Some(fid_a),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -610,6 +613,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
                 strategy: Some(crate::board::AutoPaintStrategy::Defend),
                 strategy_faction_id: Some(9999),
                 expected_faction_id: Some(fid_a),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -633,6 +637,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
                 strategy: Some(crate::board::AutoPaintStrategy::Defend),
                 strategy_faction_id: Some(fid_b),
                 expected_faction_id: Some(fid_a),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -663,6 +668,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
                 strategy: Some(crate::board::AutoPaintStrategy::Invade),
                 strategy_faction_id: Some(fid_c),
                 expected_faction_id: Some(fid_a),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -686,6 +692,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             strategy: Some(crate::board::AutoPaintStrategy::Invade),
             strategy_faction_id: Some(fid_b),
             expected_faction_id: Some(fid_a),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -718,6 +725,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             strategy: Some(crate::board::AutoPaintStrategy::Invade),
             strategy_faction_id: Some(fid_b),
             expected_faction_id: Some(fid_a),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -999,6 +1007,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
                 strategy: Some(crate::board::AutoPaintStrategy::Defend),
                 strategy_faction_id: Some(fid_a),
                 expected_faction_id: Some(0),
+                field_versions: Default::default(),
                 base_version: None,
             }),
         )
@@ -1036,6 +1045,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             strategy: None,
             strategy_faction_id: None,
             expected_faction_id: Some(fid_a),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )
@@ -1064,6 +1074,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             strategy: Some(crate::board::AutoPaintStrategy::Default),
             strategy_faction_id: Some(0),
             expected_faction_id: Some(fid_a),
+            field_versions: Default::default(),
             base_version: None,
         }),
     )

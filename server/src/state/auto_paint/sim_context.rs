@@ -113,6 +113,8 @@ impl SimConfig {
 #[derive(Default)]
 pub(super) struct SimCaches {
     pub(super) faction_ownership_rev: HashMap<u16, u64>,
+    // 全域侵攻の無補給候補だけを保持し、同じ港集合では再抽選しない。
+    pub(super) blocked_invasion: HashMap<u16, (Arc<HashSet<(u16, u32)>>, std::collections::BTreeSet<(usize, usize)>)>,
     pub(super) faction_port_rev: HashMap<u16, u64>,
     pub(super) extinct_rev: u64,
     pub(super) board_mut_rev: u64,
@@ -328,7 +330,7 @@ impl SimWorld {
             &mut turn.reinforced,
             &mut turn.painted_collector,
             &mut self.changed_cells,
-            cfg.sim_started,
+            || cfg.is_tick_budget_exceeded(),
             rng,
         );
     }
