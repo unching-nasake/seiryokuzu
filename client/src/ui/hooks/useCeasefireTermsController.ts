@@ -145,6 +145,8 @@ export function useCeasefireTermsController({
     if (!unmountedRef.current) setCeasefireTermsBusy(false);
   }, [unmountedRef]);
 
+  // 自動再取得では維持し、別の閲覧操作（同じ提案の再表示を含む）ごとに入れ替える。
+  const previewSession = useRef({ current: false });
   const fetchGenRef = useRef<number>(0);
   const draftGenRef = useRef<number>(0);
   const draftOwnerRef = useRef<Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'> | null>(null);
@@ -183,6 +185,7 @@ export function useCeasefireTermsController({
   }, [modal, diplomacy, user, cancelPendingDetail]);
 
   const closeCeasefirePreview = useCallback(() => {
+    previewSession.current = { current: false };
     fetchGenRef.current += 1;
     previewRefreshKeyRef.current = null;
     if (ceasefirePreviewRef.current !== null) {
@@ -191,6 +194,21 @@ export function useCeasefireTermsController({
       requestOverlayRedraw();
     }
   }, [requestOverlayRedraw]);
+
+  const capturePreviewAction = (id: number) => {
+    const viewer = stateRef.current.user;
+    const owner = viewer && { id: viewer.id, faction_id: viewer.faction_id, logout_id: viewer.logout_id };
+    const session = previewSession.current;
+    const current = () => !unmountedRef.current && previewSession.current === session &&
+      sameViewer(owner, stateRef.current.user) && ceasefirePreviewRef.current?.id === id &&
+      !ceasefirePreviewRef.current.is_scheduled;
+    return {
+      busyRef: session,
+      current,
+      close: () => { if (current()) closeCeasefirePreview(); },
+      refresh: (detail: CeasefireProposalDetail) => { if (current()) refreshPendingPreview(detail); },
+    };
+  };
 
   const refreshPendingPreview = useCallback((detail: CeasefireProposalDetail) => {
     const current = ceasefirePreviewRef.current;
@@ -219,6 +237,7 @@ export function useCeasefireTermsController({
 
   const resetCeasefireTermsState = useCallback(() => {
     pendingDetail.current = null;
+    previewSession.current = { current: false };
     finishOperation(++operationRef.current);
     fetchGenRef.current += 1;
     draftGenRef.current += 1;
@@ -656,6 +675,7 @@ export function useCeasefireTermsController({
         }
         exitMultiSelectModeRef.current();
         resetCessionState();
+        previewSession.current = { current: false };
         ceasefirePreviewRef.current = detail;
         setCeasefirePreview(detail);
         setModal(null);
@@ -849,7 +869,8 @@ export function useCeasefireTermsController({
   }, [focusFactionRef, focusLogAreaSpansRef, stateRef]);
 
   return {
-    refreshPendingPreview,
+    capturePreviewAction,
+    previewSession,
     ceasefireModalDraft,
     ceasefireModalDraftRef,
     pickingCessionForDraft,

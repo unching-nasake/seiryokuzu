@@ -199,6 +199,31 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(apiMock.proposeCeasefire.mock.calls[0][2].expected_war).toEqual([22, '2026']);
   });
 
+  it.each([10, 11, null])('遅着した完了・競合は閲覧操作を跨がない（再表示 %s）', async id => {
+    const d = makeDiplomacy();
+    d.ceasefire_proposals.push({ ...d.ceasefire_proposals[0], id: 11 });
+    const h = renderHook(makeUser(), d, 1);
+    apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail());
+    await h.inspectCeasefireProposal(10, 2);
+    const action = h.capturePreviewAction(10);
+    action.busyRef.current = true;
+    const gate = deferred<void>();
+    const done = gate.promise.then(() => {
+      action.refresh(makeDetail({ effective_in: 88 }));
+      action.close();
+    });
+    if (id) {
+      h.closeCeasefirePreview();
+      apiMock.getCeasefireProposal.mockResolvedValueOnce(makeDetail({ id }));
+      await h.inspectCeasefireProposal(id, 2);
+      expect(h.capturePreviewAction(id).busyRef.current).toBe(false);
+    }
+    gate.resolve();
+    await done;
+    if (id) expect(h.ceasefirePreviewRef.current).toMatchObject({ id, effective_in: 10 });
+    else expect(h.ceasefirePreviewRef.current).toBeNull();
+  });
+
   it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
     const user = makeUser();
     const d = deferred<CeasefireProposalDetail>();
