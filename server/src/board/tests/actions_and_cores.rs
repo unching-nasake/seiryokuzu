@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn neutral_claim_checks_island_once() {
+    for sea in [false, true] {
+        let mut terrain = vec![1; 500000];
+        if sea {
+            for x in 101..400 { terrain[50000+x] = 0; }
+        }
+        let mut b = Board::from_terrain(1000,500,&terrain);
+        for y in 0..100 {
+            for x in 0..100 {
+                b.cells[y*1000+x].faction_id = 1;
+                b.mark_chunk_dirty(x,y);
+            }
+        }
+        b.cells[50400].faction_id = 1;
+        b.cells[50400].set_core(true);
+        b.mark_chunk_dirty(400,50);
+        SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+        for _ in 0..2 { assert!(!b.has_supplied_adjacent_faction(100,50,1,None)); }
+        SUPPLY_SEARCHES.with(|v| assert_eq!(v.take().len(),2));
+        let result = b.evaluate_action(100,50,1,ActionMode::Paint,1);
+        SUPPLY_SEARCHES.with(|v| assert_eq!(v.take().len(),1));
+        if sea {
+            let eval = result.unwrap();
+            assert!(eval.is_enclave);
+            assert_eq!(eval.kind,ActionKind::ClaimNeutral);
+        } else {
+            assert!(matches!(result, Err(ActionError::NeutralRequiresAdjacencyOrSupply)));
+        }
+    }
+}
+
+
+#[test]
 fn own_supply_precedes_large_isolated_ally() {
     let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
     for y in 0..100 {

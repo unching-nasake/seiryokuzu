@@ -1059,19 +1059,11 @@ impl Board {
         false
     }
 
-    /// 空き地塗り可否（補給済み自領への8近傍隣接、最初の1マス目例外、または自勢力の中核連結港からの海上補給）を判定する
-    pub(crate) fn has_neutral_claim_supply(
-        &self,
-        x: usize,
-        y: usize,
-        faction_id: u16,
+    /// 隣接補給と初手例外を除外済みのため、残る自国海路のみを判定する。
+    fn has_neutral_sea_supply(
+        &self, x: usize, y: usize, faction_id: u16,
         own_port_seas: Option<&std::collections::HashSet<(u16, u32)>>,
     ) -> bool {
-        if self.has_supplied_adjacent_faction(x, y, faction_id, own_port_seas)
-            || !self.has_any_territory_cell(faction_id)
-        {
-            return true;
-        }
         if !super::cession::is_cell_coastal_4(&self.cells, self.width, self.height, x, y) {
             return false;
         }
@@ -1297,7 +1289,7 @@ impl Board {
                     } else {
                         self.has_any_territory_cell(faction_id)
                     };
-                    if !is_adjacent && has_territory && !self.has_neutral_claim_supply(x, y, faction_id, own_port_seas) {
+                    if !is_adjacent && has_territory && !self.has_neutral_sea_supply(x, y, faction_id, own_port_seas) {
                         return Err(ActionError::NeutralRequiresAdjacencyOrSupply);
                     }
                     let is_enclave = !is_adjacent && has_territory;
