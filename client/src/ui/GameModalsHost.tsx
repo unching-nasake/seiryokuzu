@@ -481,6 +481,7 @@ export function GameModalsHost({
     <>
       {modal === 'auth' && (
         <LazyAuthModal
+          authGenRef={authGenRef}
           inviteRequired={registrationPolicyStatus === 'ready' ? Boolean(season.invite_required) : false}
           turnstileSiteKey={registrationPolicyStatus === 'ready' ? (season.turnstile_site_key ?? null) : null}
           registrationPolicyStatus={registrationPolicyStatus}

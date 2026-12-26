@@ -1041,8 +1041,12 @@ pub async fn login(
 
         drop(_lifecycle_guard);
         drop(_meta_flush_guard);
+        let receipt = format!("{}:{}:{}:{}", user.season_id, user.map_generation, uid, logout_id(&token));
         let mut resp =
             Json(serde_json::json!({ "ok": true, "user": user.with_session(&token) })).into_response();
+        if let Ok(value) = HeaderValue::from_str(&receipt) {
+            resp.headers_mut().insert("x-login-result", value);
+        }
         if let Ok(hv) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().insert(header::SET_COOKIE, hv);
         }

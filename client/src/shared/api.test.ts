@@ -567,3 +567,28 @@ it.each(['same', '401', 'other', 'generation', 'session'])('登録201本文切�
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/register', '/api/auth/me']);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it.each(['cut', 'empty', '204', 'invalid', 'ok', '401', 'other', 'generation', 'session'])(
+  'ログイン成功ヘッダー後の照合 %s', async mode => {
+    const user = { username: 'alice', id: 3, season_id: 1, map_generation: 2, logout_id: 'session',
+      faction_id: 0, ap: 100, max_ap: 100, auto_paint_enabled: false,
+      permissions: { is_leader: false, is_vice_leader: false },
+      incoming_join_requests: [], outgoing_join_request_faction_ids: [] };
+    const response = new Response(mode === '204' ? null : mode === 'ok' ? JSON.stringify({ ok: true, user })
+      : mode === 'invalid' ? '{' : '{}', { status: mode === '204' ? 204 : 200,
+        headers: { 'Content-Type': 'application/json', 'x-login-result': '1:2:3:session' } });
+    if (mode === 'cut') vi.spyOn(response, 'text').mockRejectedValue(new TypeError('cut'));
+    const fetchMock = vi.fn().mockResolvedValueOnce(response).mockResolvedValueOnce(Response.json({
+      ...user, id: mode === 'other' ? 4 : 3, map_generation: mode === 'generation' ? 3 : 2,
+      logout_id: mode === 'session' ? 'other' : 'session',
+    }, { status: mode === '401' ? 401 : 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const result = api.login('alice', 'password123');
+      if (['401', 'other', 'generation', 'session'].includes(mode)) await expect(result).rejects.toThrow('ログイン');
+      else await expect(result).resolves.toEqual({ ok: true, user });
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(mode === 'ok'
+        ? ['/api/auth/login'] : ['/api/auth/login', '/api/auth/me']);
+    } finally { vi.unstubAllGlobals(); }
+  }
+);

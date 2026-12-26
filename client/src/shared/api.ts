@@ -331,11 +331,35 @@ export const api = {
       throw new ApiError(0, '登録結果を確認できません。登録済みの場合はログイン画面からログインしてください');
     }
   },
-  login: (username: string, password: string) =>
-    request<{ ok: boolean; user: UserProfile }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
+  login: async (username: string, password: string) => {
+    let accepted = false;
+    let receipt: string | null = null;
+    const matches = (user?: UserProfile | null): user is UserProfile => !!user &&
+      Number.isSafeInteger(user.id) && user.id > 0 && user.username === username.trim() &&
+      typeof user.logout_id === 'string' && !!user.logout_id &&
+      Number.isSafeInteger(user.season_id) && Number.isSafeInteger(user.map_generation) &&
+      Number.isSafeInteger(user.faction_id) && Number.isFinite(user.ap) && Number.isFinite(user.max_ap) &&
+      typeof user.auto_paint_enabled === 'boolean' && !!user.permissions &&
+      typeof user.permissions.is_leader === 'boolean' && typeof user.permissions.is_vice_leader === 'boolean' &&
+      Array.isArray(user.incoming_join_requests) && Array.isArray(user.outgoing_join_request_faction_ids) &&
+      (receipt === null || receipt === `${user.season_id}:${user.map_generation}:${user.id}:${user.logout_id}`);
+    try {
+      const result = await request<{ ok: boolean; user: UserProfile }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }, undefined, response => {
+        accepted = response.ok;
+        receipt = response.headers.get('x-login-result');
+      });
+      if (result?.ok === true && matches(result.user)) return result;
+    } catch (err) {
+      if (!accepted) throw err;
+    }
+    // Cookie だけ更新された場合も、今回発行したセッションとの一致を必須にする。
+    const user = await api.getMe().catch(() => null);
+    if (receipt && matches(user)) return { ok: true, user };
+    throw new ApiError(0, 'ログイン結果を確認できません。画面を再読み込みしてください');
+  },
   logout: (logoutId: string, pushEndpoints: string[]) => request<{ ok: boolean; session_changed?: boolean }>('/api/auth/logout', {
     method: 'POST',
     headers: { 'X-Logout-Id': logoutId },

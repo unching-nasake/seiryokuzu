@@ -34,6 +34,7 @@ export interface AuthModalProps {
   onRetryRegistrationPolicy?: () => void;
   onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
+  authGenRef?: { current: number };
   onAuthSuccess: (user: UserProfile) => void;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
@@ -45,7 +46,7 @@ export function AuthModal({
   onRetryRegistrationPolicy,
   onBusyChange,
   onClose,
-  onAuthSuccess,
+  authGenRef, onAuthSuccess,
   onToast,
 }: AuthModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -164,6 +165,7 @@ export function AuthModal({
       setErrorMsg('人間確認（Turnstile）を完了してから登録してください');
       return;
     }
+    const generation = authGenRef?.current;
     submittingRef.current = true;
     onBusyChangeRef.current?.(true);
     setBusy(true);
@@ -178,6 +180,7 @@ export function AuthModal({
           )
         : await api.login(username, password);
       // 認証成功後はアンマウント済みでもセッション状態と WebSocket 再接続を必ず反映する
+      if (generation !== authGenRef?.current) return;
       onAuthSuccess(res.user);
       onToast(
         isRegister ? `アカウントを作成しました（初期 ${formatAp(res.user.ap)} AP）` : 'ログインしました',
@@ -187,6 +190,7 @@ export function AuthModal({
         onClose();
       }
     } catch (err) {
+      if (generation !== authGenRef?.current) return;
       const msg = (err as Error).message;
       if (mountedRef.current) {
         setErrorMsg(msg);
