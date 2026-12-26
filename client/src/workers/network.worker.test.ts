@@ -19,7 +19,7 @@ import type { WsSessionIdentityState } from '../ui/hooks/gameWorkers/types';
 
 function buildCellDiffFrame(
   boardVersion: bigint,
-  cells: Array<{ x: number; y: number; colorId: number; factionId: number; flags?: number }>
+  cells: Array<{ x: number; y: number; colorId: number; factionId: number; flags?: number; layers?: number }>
 ): ArrayBuffer {
   const buf = new ArrayBuffer(CELL_DIFF_HEADER_BYTES + cells.length * 12);
   const view = new DataView(buf);
@@ -33,7 +33,7 @@ function buildCellDiffFrame(
     view.setUint16(offset + 2, c.y, true);
     bytes[offset + 4] = 1; // land
     bytes[offset + 5] = c.colorId;
-    bytes[offset + 6] = 1;
+    bytes[offset + 6] = c.layers ?? 1;
     bytes[offset + 7] = c.flags ?? 0;
     bytes[offset + 8] = c.factionId & 0xff;
     bytes[offset + 9] = (c.factionId >> 8) & 0xff;
@@ -704,6 +704,20 @@ describe('network.worker snapshot & cell diff sync', () => {
     expect(new Uint8Array(nine.patchBytes)[7]).toBe(9 << 4);
     expect(ttlDiff(6n, 1, true).gpuDirtyRects).toEqual([{ minX: 7, minY: 5, maxX: 7, maxY: 5 }]);
     expect(ttlDiff(7n, 0).gpuDirtyRects).toHaveLength(1);
+    const layersDiff = (v: bigint, layers: number) => {
+      getSocket()!.onmessage!({ data: buildCellDiffFrame(v, [{ x: 5, y: 5, colorId: 2, factionId: 1, layers }]) } as MessageEvent);
+      return posted.at(-1) as { gpuDirtyRects: unknown[]; patchBytes: ArrayBuffer };
+    };
+    const setLimit = (maxLayers: number) => mockSelf.onmessage!({
+      data: { type: 'setAssimilationReq', assimilationRequiredTicks: 10, maxLayers },
+    } as MessageEvent);
+    setLimit(15);
+    expect(new Uint8Array(layersDiff(8n, 3).patchBytes)[13] & 15).toBe(3);
+    setLimit(32);
+    const changed = layersDiff(9n, 4);
+    expect(changed.gpuDirtyRects).toHaveLength(1);
+    expect(new Uint8Array(changed.patchBytes)[13] & 15).toBe(3);
+    expect(layersDiff(10n, 5).gpuDirtyRects).toEqual([]);
   });
 });
 

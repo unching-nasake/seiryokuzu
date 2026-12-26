@@ -1900,11 +1900,11 @@ if (typeof self !== 'undefined') {
       const expectedGpuBytes = boardWidth * boardHeight * 4;
       if (
         bufferReady &&
-        sabEnabled &&
         rawCells.byteLength >= expectedRawBytes &&
         gpuTex.byteLength >= expectedGpuBytes
       ) {
-        sabBeginWrite(ctrl);
+        // 非SABでも次の差分の比較元は画面側と同じ条件で再パックする。
+        if (sabEnabled) sabBeginWrite(ctrl);
         try {
           packAllCellsToRgba8ui(
             rawCells,
@@ -1915,8 +1915,9 @@ if (typeof self !== 'undefined') {
             boardHeight
           );
         } finally {
-          sabEndWrite(ctrl);
+          if (sabEnabled) sabEndWrite(ctrl);
         }
+        if (!sabEnabled) break;
         self.postMessage({
           type: 'dirtyRect',
           boardWidth,
