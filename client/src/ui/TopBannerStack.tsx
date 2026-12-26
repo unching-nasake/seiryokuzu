@@ -275,7 +275,7 @@ export function TopBannerStack({
             <>
               <span class="legend-title">開発度:</span>
               <span>
-                {getDevHeatmapLegendItems().map((item, idx) => (
+                {getDevHeatmapLegendItems(timelapseMode ? undefined : season.game_rules?.max_development).map((item, idx) => (
                   <span key={item.label}>
                     {idx > 0 ? ' ' : ''}
                     <span class="color-dot" style={{ background: item.color }} /> {item.label}

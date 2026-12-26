@@ -1,3 +1,4 @@
+import { developmentSequence } from '../shared/developmentSequence';
 import { DEV_DIFF_HEADER_BYTES, FALLBACK_DEV_PATCH_STRIDE } from '../shared/protocol';
 
 const MAX_DEV_SNAPSHOT_RETRIES = 4;
@@ -122,6 +123,8 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
     const patchU8 = patchBuf ? new Uint8Array(patchBuf) : null;
     const patchView = patchBuf ? new DataView(patchBuf) : null;
     const changes: import('../shared/visualChange').VisualChange[] = [];
+    const sequence = developmentSequence(devCells);
+    if (sequence) Atomics.add(sequence, 0, 1);
     let offset = DEV_DIFF_HEADER_BYTES;
     for (let i = 0; i < count; i++) {
       const x = view.getUint16(offset, true);
@@ -158,6 +161,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       }
       applied++;
     }
+    const devSequence = sequence ? (Atomics.add(sequence, 0, 1) + 1) | 0 : undefined;
     if (applied === 0) return;
     const splitDirtyRects =
       dirtyTileRects.size > 1
@@ -165,7 +169,7 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
         : undefined;
     if (sabEnabled) {
       deps.postMessage({
-        type: 'devDiff', changes,
+        type: 'devDiff', changes, devSequence,
         boardWidth,
         boardHeight,
         bufferGen,
@@ -447,7 +451,10 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
           return;
         }
         if (devCells.byteLength >= devArr.byteLength) {
+          const sequence = developmentSequence(devCells);
+          if (sequence) Atomics.add(sequence, 0, 1);
           devCells.set(devArr);
+          if (sequence) Atomics.add(sequence, 0, 1);
         }
         devSnapshotVersion = snapVer;
         lastDevDiffVersion =

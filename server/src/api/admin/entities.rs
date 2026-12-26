@@ -412,9 +412,7 @@ pub(in crate::api) fn broadcast_dev_changes(
             state.broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
         }
     } else {
-        for chunk in diffs.chunks(4000) {
-            state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dev_ver, chunk));
-        }
+        state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dev_ver, diffs));
     }
 }
 

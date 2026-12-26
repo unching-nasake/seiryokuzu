@@ -101,8 +101,8 @@ export function getLayerHeatmapLegendItems(maxLayers: number): HeatmapLegendItem
 }
 
 /** 開発度ヒートマップの凡例項目を返す */
-export function getDevHeatmapLegendItems(): HeatmapLegendItem[] {
-  return [1, 2, 3, 4, 5].map((dev) => ({
+export function getDevHeatmapLegendItems(cap = 5): HeatmapLegendItem[] {
+  return [1, 2, 3, 4, 5].slice(0, Math.max(1, Math.min(5, cap))).map((dev) => ({
     label: String(dev),
     color: heatmapRgbToHex(evaluateDevHeatmapRgb(dev)),
   }));

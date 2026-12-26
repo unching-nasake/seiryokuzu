@@ -264,6 +264,7 @@ export function handleMultiSelectPointerDown(
         pointerType: e.pointerType,
         mode: strokeMode,
         visited: new Set([k]),
+        cameraVersion: renderer.cameraVersion,
         lastX: rawPos.x,
         lastY: rawPos.y,
         snapshotBefore: new Map(deps.multiSelectCellsRef.current),
@@ -395,9 +396,12 @@ function extendCellStroke(deps: MultiSelectPointerDeps, e: PointerEvent, rendere
     const bw = deps.stateRef.current.boardWidth;
     const bh = deps.stateRef.current.boardHeight;
     const pos = renderer.screenToBoard(e.clientX, e.clientY);
+    const sameCamera = multiStroke.cameraVersion === renderer.cameraVersion;
+    multiStroke.cameraVersion = renderer.cameraVersion;
     if (pos.x !== multiStroke.lastX || pos.y !== multiStroke.lastY) {
       multiStroke.movedCell = true;
-      const pts = strokeSegment(multiStroke.lastX, multiStroke.lastY, pos.x, pos.y, bw, bh);
+      const pts = sameCamera
+        ? strokeSegment(multiStroke.lastX, multiStroke.lastY, pos.x, pos.y, bw, bh) : [pos];
       multiStroke.lastX = pos.x;
       multiStroke.lastY = pos.y;
       const curSt = deps.stateRef.current;

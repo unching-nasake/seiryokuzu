@@ -171,7 +171,12 @@ describe('layerHeatmap', () => {
 
     // 開発度0フォールバックは1と同じ灰色、1〜5はすべて異なる離散色
     expect(evaluateDevHeatmapRgb(0)).toEqual(HEATMAP_GRAY_RGB);
+    // 設定を持たない録画は全色、ライブの上限変更は表示段階だけを変える。
     const devItems = getDevHeatmapLegendItems();
+    for (const cap of [1, 3, 5, 1]) {
+      expect(getDevHeatmapLegendItems(cap)).toEqual(devItems.slice(0, cap));
+    }
+    expect(getDevHeatmapLegendItems(undefined)).toEqual(devItems);
     expect(devItems.map((i) => i.label)).toEqual(['1', '2', '3', '4', '5']);
     expect(new Set(devItems.map((i) => i.color)).size).toBe(5);
   });

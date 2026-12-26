@@ -1,3 +1,5 @@
+import { handleMultiSelectPointerMove } from '../ui/hooks/canvasInteraction/multiSelectPointer';
+import { handleAutoPaintPointerMove } from '../ui/hooks/canvasInteraction/autoPaintPointer';
 import { beginMapDevelopment, noteMapDevelopment } from './mapDevelopment';
 import { createDevelopmentSync } from '../workers/developmentSync';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -171,6 +173,93 @@ function createMockCanvas(gl: WebGL2RenderingContext | null) {
 }
 
 describe('BoardGLRenderer', () => {
+  it('代表色の反映を配列の参照によらずIDと色で照合する', () => {
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 4);
+    const colors = new Map([[1, { color_id: 3 }]]);
+    expect(renderer.hasAppliedFactionColors(colors)).toBe(false);
+    renderer.updateFactionMetadata([{ id: 1, color_id: 3 }], 0, new Set());
+    expect(renderer.hasAppliedFactionColors(colors)).toBe(true);
+    colors.set(1, { color_id: 4 });
+    expect(renderer.hasAppliedFactionColors(colors)).toBe(false);
+    renderer.dispose();
+  });
+
+  it.each(['add', 'remove', 'paint', 'erase'])('ブラシ %s の補間は全体表示で区切り、同じ視点では連続する', mode => {
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 1000, 500);
+    Object.assign(renderer.camera, { cx: 10, cy: 10, zoom: 10 });
+    const stroke = { active: true, pointerId: 1, mode, lastX: 10, lastY: 10,
+      cameraVersion: renderer.cameraVersion, visited: new Set(), lastSoundAt: 0 };
+    const touched: number[] = [];
+    const batch = (points: {x: number}[]) => { touched.push(...points.map(p => p.x)); return 0; };
+    const deps = {
+      stateRef: { current: { boardWidth: 1000, boardHeight: 500 } },
+      multiSelectToolRef: { current: 'cell' }, multiSelectSpacePanRef: { current: false },
+      multiSelectRectDragRef: {}, multiSelectCellStrokeRef: { current: stroke },
+      multiSelectCellsRef: { current: new Map() }, addMultiSelectCells: batch, removeMultiSelectCells: batch,
+      autoPaintRectTransformRef: {}, autoPaintRectDragRef: {}, autoPaintCellStrokeRef: { current: stroke },
+      applyAutoPaintCellStrokeBatch: batch, applyAutoPaintEraseAt: (x: number) => { touched.push(x); return {}; },
+    };
+    const move = mode === 'add' || mode === 'remove' ? handleMultiSelectPointerMove : handleAutoPaintPointerMove;
+    renderer.fitBoard();
+    move(deps as never, { pointerId: 1, clientX: 201, clientY: 150 } as PointerEvent, renderer);
+    const start = renderer.screenToBoard(201, 150).x;
+    expect(touched).toEqual([start]);
+    move(deps as never, { pointerId: 1, clientX: 205, clientY: 150 } as PointerEvent, renderer);
+    expect(touched).toEqual(Array.from({ length: renderer.screenToBoard(205, 150).x - start + 1 }, (_, i) => start + i));
+    renderer.dispose();
+  });
+
+  it.each([[844, 390], [390, 844]])('単体版 %d×%d の全体表示は再生バーの実寸に追従する', (width, height) => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    let resize!: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb; }
+      observe() {}
+      disconnect() {}
+    });
+    let barTop = height - 160;
+    Object.assign(canvas, {
+      getBoundingClientRect: () => ({ width, height, top: 0, left: 0 }),
+      closest: () => ({ hasAttribute: () => true, querySelector: (s: string) => s === '.timelapse-bar'
+        ? { getBoundingClientRect: () => ({ top: barTop, height: height - barTop - 8 }) } : null }),
+    });
+    const renderer = new BoardGLRenderer(canvas, 1000, 500);
+    for (barTop of [height - 160, height - 52]) {
+      resize();
+      const { cx, cy, zoom } = renderer.camera;
+      expect(zoom).toBeCloseTo(Math.min(width * 0.96 / 1000, (barTop - 8) * 0.97 / 500));
+      for (const x of [0, 500, 1000]) {
+        expect(width / 2 + (x - cx) * zoom).toBeGreaterThanOrEqual(0);
+        expect(width / 2 + (x - cx) * zoom).toBeLessThanOrEqual(width);
+      }
+      expect(height / 2 - cy * zoom).toBeGreaterThan(0);
+      expect(height / 2 + (500 - cy) * zoom).toBeLessThan(barTop);
+    }
+    renderer.panBy(10, 0);
+    const manual = { ...renderer.camera };
+    resize();
+    expect(renderer.camera).toEqual(manual);
+    renderer.dispose();
+  });
+
+  it('CSS幅の変更だけホバー再投影を通知しDPR単独変更は無視する', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    let width = 800;
+    Object.assign(canvas, { getBoundingClientRect: () => ({ width, height: 400, left: 0, top: 0 }) });
+    const renderer = new BoardGLRenderer(canvas, 100);
+    renderer.camera.zoom = 10;
+    const refresh = vi.fn(() => { renderer.hoverX = renderer.screenToBoard(400, 200).x; });
+    renderer.onCssResize = refresh;
+    expect(renderer.screenToBoard(400, 200).x).toBe(50);
+    width = 1000;
+    renderer.resize();
+    expect(renderer.hoverX).toBe(40);
+    window.devicePixelRatio = 2;
+    renderer.resize();
+    expect(refresh).toHaveBeenCalledOnce();
+    renderer.dispose();
+  });
+
   it('全体表示では固定ヘッダーと操作欄の間に盤面が収まる', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     Object.assign(canvas, { closest: () => ({ querySelector: (selector: string) => ({
@@ -216,6 +305,63 @@ describe('BoardGLRenderer', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each([true, false])('4001セルの最終要素が届くまで旧版のみを保存できる SAB=%s', sabEnabled => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 100, 50);
+    const cells = sabEnabled ? new Uint8Array(new SharedArrayBuffer(5004), 0, 5000) : new Uint8Array(5000);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    const ctx = { ...source, cells, conn: 1 };
+    beginMapDevelopment(cells, source);
+    noteMapDevelopment(cells, source, true);
+    renderer.overlayMode = 7;
+    renderer.uploadDevFull(cells, 100, 50, 1);
+    const sync = createDevelopmentSync({
+      getContext: () => ({ ...source, boardWidth: 100, boardHeight: 50, sabEnabled, devCells: cells }),
+      postMessage: () => renderer.uploadDevFull(cells, 100, 50, 1),
+    });
+    const bytes = new Uint8Array(13 + 4001 * 5);
+    const view = new DataView(bytes.buffer);
+    view.setBigUint64(1, 1n, true);
+    view.setUint32(9, 4001, true);
+    for (let i = 0; i <= 4000; i++) {
+      view.setUint16(13 + i * 5, i % 100, true);
+      view.setUint16(15 + i * 5, Math.floor(i / 100), true);
+      bytes[17 + i * 5] = 3;
+    }
+    sync.handleDiff(bytes.subarray(0, -5));
+    renderer.captureNeutralMap(ctx);
+    expect(renderer.getCommittedDevCells()?.every(v => !v)).toBe(true);
+    sync.handleDiff(bytes);
+    renderer.captureNeutralMap(ctx);
+    expect(renderer.getCommittedDevCells()?.every((v, i) => v === (i <= 4000 ? 3 : 0))).toBe(true);
+    renderer.dispose();
+  });
+
+  it('SABの2セル書込途中にモード7へ移っても中間値を公開しない', () => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const renderer = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 2, 1);
+    const cells = new Uint8Array(new SharedArrayBuffer(8), 0, 2);
+    const gate = new Int32Array(cells.buffer, 4);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    const ctx = { ...source, cells, conn: 1 };
+    beginMapDevelopment(cells, source);
+    noteMapDevelopment(cells, source, true);
+    renderer.uploadDevFull(cells, 2, 1, 1);
+    Atomics.add(gate, 0, 1);
+    cells[0] = 3;
+    renderer.overlayMode = 7;
+    flushFrames();
+    expect(renderer.getCommittedDevCells()).toBeNull();
+    expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+    cells[1] = 3;
+    Atomics.add(gate, 0, 1);
+    renderer.uploadDevSubRect(cells, 2, 1, 0, 0, 1, 0, 1);
+    flushFrames();
+    expect(renderer.getCommittedDevCells()).toEqual(new Uint8Array([3, 3]));
+    renderer.captureNeutralMap(ctx);
+    renderer.dispose();
   });
 
   it('開発度HTTPだけを保留し同寸法再接続でも正本とGPU反映を待つ', async () => {
@@ -295,6 +441,26 @@ describe('BoardGLRenderer', () => {
     expect(gl.uniform1i).toHaveBeenCalledWith('u_overlayMode', 5);
     expect(gl.uniform2i).toHaveBeenCalledWith('u_hoverCell', 3, 4);
     expect(gl.uniform1ui).toHaveBeenCalledWith('u_highlightFaction', 9);
+    renderer.dispose();
+  });
+
+  it.each([1, 2])('PNG確保のOOMが%d回続いても次の保存にエラーを残さない', failures => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const { gl, getError } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 4);
+    for (let i = 0; i < failures; i++) {
+      vi.mocked(gl.renderbufferStorage).mockImplementationOnce(() => {
+        getError.mockReturnValueOnce(gl.OUT_OF_MEMORY);
+      });
+      vi.mocked(gl.checkFramebufferStatus).mockReturnValueOnce(0);
+      expect(() => renderer.captureNeutralMap()).toThrow('0x505');
+      expect(gl.getError()).toBe(gl.NO_ERROR);
+      expect(gl.readPixels).not.toHaveBeenCalled();
+      expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(i + 1);
+      expect(gl.deleteRenderbuffer).toHaveBeenCalledTimes(i + 1);
+    }
+    renderer.captureNeutralMap();
+    expect(gl.readPixels).toHaveBeenCalledOnce();
     renderer.dispose();
   });
 
@@ -1841,6 +2007,40 @@ describe('BoardGLRenderer', () => {
     expect(uploadedData[1 * 16 + 1]).toBe(3);
     expect(renderer.getDevCommittedBufferGen()).toBe(1);
 
+    renderer.dispose();
+  });
+
+  it('通常表示の復旧後に初めて開発度を割り当てる際のOOMを検出し再試行する', () => {
+    vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const renderer = new BoardGLRenderer(canvas, 4);
+    const cells = new Uint8Array(16).fill(4);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    const ctx = { ...source, cells, conn: 1 };
+    beginMapDevelopment(cells, source);
+    noteMapDevelopment(cells, source, true);
+    renderer.uploadDevFull(cells, 4, 4, 1);
+    renderer.onContextRestored = () => renderer.uploadFullBoard(new Uint8Array(64), 4, undefined, 4);
+    emit('webglcontextlost');
+    emit('webglcontextrestored');
+    flushFrames();
+    renderer.captureNeutralMap();
+    const original = mock.texImage2D.getMockImplementation() as (...args: unknown[]) => unknown;
+    mock.texImage2D.mockImplementationOnce((...args: unknown[]) => {
+      expect(args[2]).toBe(mock.gl.R8UI);
+      mock.nextTexImageError = 0x0505;
+      return original?.(...args);
+    });
+    renderer.overlayMode = 7;
+    flushFrames(32);
+    expect(renderer.getCommittedDevCells()).toBeNull();
+    expect(renderer.getDevCommittedBufferGen()).toBeNull();
+    expect(renderer.isDevTextureReady(4, 4)).toBe(false);
+    expect(() => renderer.captureNeutralMap(ctx)).toThrow();
+    flushFrames(48);
+    expect(renderer.getCommittedDevCells()).toEqual(cells);
+    renderer.captureNeutralMap(ctx);
     renderer.dispose();
   });
 

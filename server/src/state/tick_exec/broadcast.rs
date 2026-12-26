@@ -182,9 +182,7 @@ impl AppState {
                     self.broadcast_event_frame(encode_event_json(r#"{"type":"resync_required"}"#));
                 }
             } else {
-                for chunk in dev_diffs.chunks(4000) {
-                    self.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, chunk));
-                }
+                self.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dv, dev_diffs));
             }
         }
 

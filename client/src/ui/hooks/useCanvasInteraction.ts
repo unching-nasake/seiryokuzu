@@ -425,6 +425,27 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
   useEffect(() => stopPanInertia, [stopPanInertia]);
 
   useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.onCssResize = () => {
+      const pt = lastMouseClientRef.current;
+      if (!pt || activePointersRef.current.size || timelapseModeRef.current) return;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (rect && (pt.x < rect.left || pt.y < rect.top ||
+          pt.x >= rect.left + rect.width || pt.y >= rect.top + rect.height)) {
+        clearHoverState();
+        return;
+      }
+      const pos = renderer.screenToBoard(pt.x, pt.y);
+      if (pos.x === renderer.hoverX && pos.y === renderer.hoverY) return;
+      // 古い HUD と応答を失効してから新しい位置を問い合わせる。
+      clearHoverState();
+      syncMouseHoverAt(pt.x, pt.y);
+    };
+    return () => { renderer.onCssResize = undefined; };
+  }, [rendererRef, canvasRef, clearHoverState, syncMouseHoverAt, timelapseModeRef, lastMouseClientRef, stateRef.current.boardLoaded]);
+
+  useEffect(() => {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return;
     }

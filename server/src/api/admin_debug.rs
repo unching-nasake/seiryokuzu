@@ -999,9 +999,7 @@ pub async fn admin_debug_seed_factions(
         }
     }
     if let Some(dev_ver) = dev_ver {
-        for chunk in dev_diffs.chunks(4000) {
-            state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dev_ver, chunk));
-        }
+        state.broadcast_diff_frame(crate::protocol::encode_dev_diff_batch(dev_ver, &dev_diffs));
     }
 
     tracing::warn!(

@@ -1,3 +1,4 @@
+import { developmentSequence, canReadDevelopmentRects } from '../shared/developmentSequence';
 import { mapDevelopmentReady, type MapDevelopment } from './mapDevelopment';
 import { planUploads, type UploadRect } from '../shared/uploadRects';
 import {
@@ -57,6 +58,7 @@ export class BoardGLRenderer {
   private devTex!: WebGLTexture;
   private devTexWidth = 1;
   private devTexHeight = 1;
+  private devRetryRequested = false;
   private pendingDevFull = false;
   private pendingDevRects: UploadRect[] = [];
   private lastDevCells: Uint8Array | null = null;
@@ -137,6 +139,7 @@ export class BoardGLRenderer {
   private _selectedY = -1;
   private _highlightFactionId = 0;
   private _hoverAccent: [number, number, number] = [0.98, 0.96, 0.75];
+  public onCssResize?: () => void;
   public onAfterRender?: () => void;
   public onContextLost?: () => void;
   public onContextRestored?: () => void;
@@ -166,6 +169,7 @@ export class BoardGLRenderer {
   private dprMediaQuery: MediaQueryList | null = null;
   private resizeObserver?: ResizeObserver;
   private needsInitialFit = false;
+  private standaloneFitVersion: number | null = null;
   private pendingUpload: {
     gpuTex: Uint8Array;
     boardWidth: number;
@@ -491,7 +495,10 @@ export class BoardGLRenderer {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
         if (!this.disposed) {
+          const keepFit = this.standaloneFitVersion === this.cameraVersion;
           this.resize();
+          // 再生バーの開閉・回転時も、手動で視点を変えるまでは全体表示を維持する。
+          if (keepFit) this.fitBoard();
           // 初回マウント時に 0 サイズだった場合は有効サイズになった瞬間に 1 回だけフィットさせる
           if (this.needsInitialFit && this.cachedCssWidth > 1 && this.cachedCssHeight > 1) {
             this.fitBoard();
@@ -500,6 +507,8 @@ export class BoardGLRenderer {
         }
       });
       this.resizeObserver.observe(this.canvas);
+      const bar = this.canvas.closest?.('.viewport[data-standalone]')?.querySelector('.timelapse-bar');
+      if (bar) this.resizeObserver.observe(bar);
     }
 
     const initialRect = this.canvas.getBoundingClientRect();
@@ -900,6 +909,9 @@ export class BoardGLRenderer {
   public resize(): void {
     if (this.disposed) return;
     const rect = this.canvas.getBoundingClientRect();
+    const cssChanged = this.cachedCssWidth !== Math.max(1, rect.width) ||
+      this.cachedCssHeight !== Math.max(1, rect.height);
+    if (cssChanged) this.cameraVersion++;
     this.cachedCssWidth = Math.max(1, rect.width);
     this.cachedCssHeight = Math.max(1, rect.height);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -915,6 +927,7 @@ export class BoardGLRenderer {
       const dbW = Math.max(1, this.gl.drawingBufferWidth);
       const dbH = Math.max(1, this.gl.drawingBufferHeight);
       this.gl.viewport(0, 0, dbW, dbH);
+      if (cssChanged) this.onCssResize?.();
       this.requestRender();
     }
   }
@@ -943,7 +956,11 @@ export class BoardGLRenderer {
     const tools = host?.querySelector('.tool-panel')?.getBoundingClientRect();
     const top = Math.min(effH * 0.35, header?.height ? header.bottom + 8 : 0);
     const width = Math.min(effW * 0.96, (effH - top) * this.boardWidth / this.boardHeight);
-    const bottom = tools?.height && tools.left < (effW + width) / 2
+    const bar = host?.hasAttribute?.('data-standalone')
+      ? host.querySelector('.timelapse-bar')?.getBoundingClientRect() : undefined;
+    const bottom = bar?.height
+      ? Math.max(0, Math.min(effH - top - 1, effH - bar.top + 8))
+      : tools?.height && tools.left < (effW + width) / 2
       ? Math.min(effH * 0.35, effH - tools.top + 8) : 0;
     const fitZoomX = (effW * (host ? 0.96 : 0.9)) / Math.max(1, this.boardWidth);
     const fitZoomY = ((effH - top - bottom) * (host ? 0.97 : 0.9)) / Math.max(1, this.boardHeight);
@@ -952,6 +969,8 @@ export class BoardGLRenderer {
       48,
       Math.max(this.getMinZoom(), Math.min(fitZoomX, fitZoomY))
     );
+    this.cameraVersion++;
+    this.standaloneFitVersion = bar ? this.cameraVersion : null;
     this.camera.cy -= (top - bottom) / (2 * this.camera.zoom);
     this.requestRender();
   }
@@ -1375,7 +1394,16 @@ export class BoardGLRenderer {
     return outside;
   }
 
-  private appliedDiplomacy?: { factions: object; alliances: object; protectorates: object };
+  private appliedDiplomacy?: { factions: Pick<FactionSummary, 'id' | 'color_id'>[]; alliances: object; protectorates: object };
+
+  public hasAppliedFactionColors(rows: ReadonlyMap<number, { color_id: number }>) {
+    if (!this.appliedDiplomacy || this.contextLost || this.disposed ||
+        this.appliedDiplomacy.factions.length !== rows.size) return false;
+    for (const [id, row] of rows) {
+      if (!this.metadataIds.has(id) || this.factionMetaBuf[id * 4 + 1] !== row.color_id) return false;
+    }
+    return true;
+  }
 
   public hasAppliedDiplomacy(mode: number, factions: object, relations: object): boolean {
     const applied = this.appliedDiplomacy;
@@ -1794,7 +1822,7 @@ export class BoardGLRenderer {
       const gen = this.lastDevBufferGen ?? undefined;
       if (this.pendingDevFull || this.pendingDevRects.length) uploadOnly = false;
       if (this.pendingDevFull) {
-        if (!this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, gen)) return;
+        if (!this.uploadDevFull(this.lastDevCells, this.lastDevWidth, this.lastDevHeight, gen) || this.pendingDevFull) return;
       } else if (this.pendingDevRects.length) {
         const rects = planUploads(this.pendingDevRects, this.lastDevWidth, this.lastDevHeight, 1);
         this.pendingDevRects = [];
@@ -1851,15 +1879,21 @@ export class BoardGLRenderer {
     const height = boardHeight * zoom;
     const cam = { cx: boardWidth / 2, cy: boardHeight / 2, zoom };
     const overlayMode = this.overlayMode === 5 ? 1 : this.overlayMode;
+    this.drainGlErrors();
     const frame = gl.createFramebuffer();
     const color = gl.createRenderbuffer();
     try {
-      if (!frame || !color) throw new Error('画像用バッファを確保できません');
+      if (!frame || !color) {
+        this.assertNoGlError('画像用バッファを確保できません');
+        throw new Error('画像用バッファを確保できません');
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
       gl.bindRenderbuffer(gl.RENDERBUFFER, color);
       gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      this.assertNoGlError('画像用バッファを初期化できません');
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
         throw new Error('画像用バッファを初期化できません');
       }
       gl.viewport(0, 0, width, height);
@@ -1960,6 +1994,7 @@ export class BoardGLRenderer {
     this.pendingDirtyRects = [];
     this.boardRenderedWaiters = [];
     this.stagingBuf = new Uint8Array(0);
+    this.onCssResize = undefined;
     this.onAfterRender = undefined;
     this.onContextLost = undefined;
     this.onContextRestoreFailed = undefined;
@@ -2008,14 +2043,20 @@ export class BoardGLRenderer {
       devCells.byteLength === width * height ? devCells : devCells.subarray(0, width * height);
     // 共有配列(SAB)の全量転送でも GPU と committedDevCells が必ず同じ不変データになるよう先に退避する
     const snapshot = new Uint8Array(width * height);
-    snapshot.set(view);
-    const checkRestoreDev = this.restorePhase !== 'idle';
+    const sequence = developmentSequence(devCells);
+    const before = sequence ? Atomics.load(sequence, 0) : 0;
+    if (!(before & 1)) snapshot.set(view);
+    if (sequence && (before & 1 || Atomics.load(sequence, 0) !== before)) {
+      // 書込完了通知で再描画する。復旧処理自体は継続できる。
+      this.pendingDevFull = true;
+      return true;
+    }
+    // texImage2D は同寸でもストレージを再定義する。差分転送の通常経路では検査しない。
+    const restoring = this.restorePhase !== 'idle';
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this.devTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    if (checkRestoreDev) {
-      this.drainGlErrors();
-    }
+    this.drainGlErrors();
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
@@ -2027,17 +2068,27 @@ export class BoardGLRenderer {
       gl.UNSIGNED_BYTE,
       snapshot
     );
-    if (checkRestoreDev) {
-      try {
-        this.assertNoGlError('開発度テクスチャの復旧転送に失敗しました');
-      } catch (err) {
-        this.devTexWidth = 0;
-        this.devTexHeight = 0;
-        this.committedDevBufferGen = null;
+    try {
+      this.assertNoGlError('開発度テクスチャの転送に失敗しました');
+    } catch (err) {
+      this.devTexWidth = 0;
+      this.devTexHeight = 0;
+      this.committedDevBufferGen = null;
+      this.committedDevCells = null;
+      this.pendingDevFull = true;
+      if (restoring) {
         this.failContextRecovery('[BoardGLRenderer] 開発度テクスチャの復旧転送に失敗しました:', err);
-        return false;
+      } else {
+        console.error(err);
+        // 一度だけ自動再試行し、連続失敗時は次の描画要求を待つ。
+        if (!this.devRetryRequested) {
+          this.devRetryRequested = true;
+          this.requestRender();
+        }
       }
+      return false;
     }
+    this.devRetryRequested = false;
     this.devTexWidth = width;
     this.devTexHeight = height;
     // GPU 転送に成功した同一の不変スナップショットをそのまま確定写しとして保持する
@@ -2110,8 +2161,14 @@ export class BoardGLRenderer {
     if (checkRestoreDev) {
       this.drainGlErrors();
     }
-    let scratch: Uint8Array | null = null;
-    let updatedAny = false;
+    const sequence = developmentSequence(devCells);
+    const before = sequence ? Atomics.load(sequence, 0) : 0;
+    if (sequence && ((before & 1) || !canReadDevelopmentRects(devCells, before))) {
+      this.pendingDevRects = rects;
+      return false;
+    }
+    // 全矩形を同じ確定版から退避してから GL へ渡す。
+    const patches = [];
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i];
       const x0 = Math.max(0, r.minX);
@@ -2122,14 +2179,18 @@ export class BoardGLRenderer {
       const rw = x1 - x0 + 1;
       const rh = y1 - y0 + 1;
       const need = rw * rh;
-      if (!scratch || scratch.length < need) {
-        scratch = new Uint8Array(need);
-      }
-      const sub = scratch.length === need ? scratch : scratch.subarray(0, need);
+      const sub = new Uint8Array(need);
       for (let row = 0; row < rh; row++) {
         const srcStart = (y0 + row) * width + x0;
         sub.set(devCells.subarray(srcStart, srcStart + rw), row * rw);
       }
+      patches.push({ x0, y0, rw, rh, sub });
+    }
+    if (sequence && Atomics.load(sequence, 0) !== before) {
+      this.pendingDevRects = rects;
+      return false;
+    }
+    for (const { x0, y0, rw, rh, sub } of patches) {
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
@@ -2147,9 +2208,8 @@ export class BoardGLRenderer {
           this.committedDevCells.set(sub.subarray(row * rw, (row + 1) * rw), dstStart);
         }
       }
-      updatedAny = true;
     }
-    if (!updatedAny) return true;
+    if (!patches.length) return true;
     if (checkRestoreDev) {
       try {
         this.assertNoGlError('開発度テクスチャの復旧部分転送に失敗しました');

@@ -260,6 +260,33 @@ describe('useCanvasInteraction', () => {
     vi.unstubAllGlobals();
   });
 
+  it('静止マウスの再投影で旧inspectを無効化し同一セルと押下中は問い合わせない', () => {
+    const panOffsetX = { current: 10 };
+    const { params, renderer } = makeInteractionParams({ panOffsetX });
+    const postMessage = vi.fn();
+    const hover = { current: 0 };
+    Object.assign(params, { logicWorkerRef: { current: { postMessage } },
+      nextInspectReqIdRef: { current: 0 }, hoverInspectReqIdRef: hover });
+    let api!: ReturnType<typeof useCanvasInteraction>;
+    function Harness() { api = useCanvasInteraction(params); return null; }
+    const host = createHost();
+    render(<Harness />, host);
+    api.handlePointerMove(makePointerEvent('pointermove', { buttons: 0 }));
+    const old = hover.current;
+    panOffsetX.current = 0;
+    renderer.onCssResize!();
+    expect(renderer.hoverX).toBe(2);
+    expect(hover.current).toBeGreaterThan(old);
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'inspect', x: 2, requestId: hover.current }));
+    postMessage.mockClear();
+    renderer.onCssResize!();
+    api.handlePointerDown(makePointerEvent('pointerdown'));
+    panOffsetX.current = 1;
+    renderer.onCssResize!();
+    expect(postMessage).not.toHaveBeenCalled();
+    render(null, host);
+  });
+
   it('確認クリックOFFで pointerdown(A) → カメラパン(ArrowRight相当) → pointerup なら送信0件、カメラ不変なら1件', () => {
     const panOffsetX = { current: 0 };
     const { params, sendMessage } = makeInteractionParams({

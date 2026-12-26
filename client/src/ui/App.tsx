@@ -41,7 +41,7 @@ import {
   resolveNextOverlayMode,
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
-import { mapAnchorsReady, mapDiplomacyReady, saveLiveMapImage } from './liveMapImage';
+import { mapAnchorsReady, mapDisplayReady, mapDiplomacyReady, saveLiveMapImage } from './liveMapImage';
 import { TopNavBar } from './TopNavBar';
 import { useCompactViewport } from './useCompactViewport';
 import { useMultiSelectController } from './useMultiSelectController';
@@ -1999,17 +1999,18 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     const version = boardLabelVersionRef.current;
     const wsGen = wsGenRef.current;
     const conn = boardSyncConnSeqRef.current;
-    const diplomacyReady = () => {
+    const metadataReady = () => {
+      if (!mapDisplayReady(effectiveOverlayMode, showFactionNames,
+          displayReady(boardGenerationRef.current, displayMap), displayMap, renderer)) return false;
       if (effectiveOverlayMode !== 4 && effectiveOverlayMode !== 6) return true;
       const current = stateRef.current.diplomacy;
       return current.alliances === diplomacy.alliances && current.protectorates === diplomacy.protectorates &&
         boardGenerationRef.current === `${season.season_id}:${season.map_generation}` &&
-        displayReady(boardGenerationRef.current, displayFactions) &&
         mapDiplomacyReady(effectiveOverlayMode, diplomacy, boardGenerationRef.current,
           acceptedDiplomacyGenRef.current, diplomacyGenRef.current, displayFactions ?? factions, renderer);
     };
-    if (!diplomacyReady()) {
-      setMapSaveError('公開外交と配色を同期中です。描画の更新後にもう一度保存してください。');
+    if (!metadataReady()) {
+      setMapSaveError('勢力名・配色・外交情報を同期中です。描画の更新後にもう一度保存してください。');
       ensureMapMetadata(effectiveOverlayMode);
       return;
     }
@@ -2029,7 +2030,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         () => !unmountedRef.current && !timelapseModeRef.current && boardSyncedRef.current &&
           rendererRef.current === renderer && bufferGenRef.current === bufferGen &&
           wsGenRef.current === wsGen && boardSyncConnSeqRef.current === conn &&
-          boardLabelVersionRef.current === version && diplomacyReady(),
+          boardLabelVersionRef.current === version && metadataReady(),
         cells ? { cells, bufferGen, wsGen, conn } : undefined);
       setMapSettingsOpen(false);
     } catch (error) {
