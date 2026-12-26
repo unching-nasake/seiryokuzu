@@ -97,6 +97,7 @@ export interface FactionPointsPanelProps {
   setBusy: (busy: boolean) => void;
   onReloadDetail: (fid: number, silent?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
+  isPointsOwnerCurrent?: () => boolean;
   onRefreshHistory?: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
@@ -125,8 +126,8 @@ export function FactionPointsPanel({
   mountedRef,
   setBusy,
   onReloadDetail,
-  onRefresh, onRefreshHistory,
-  onToast,
+  onRefresh, onRefreshHistory, isPointsOwnerCurrent = () => true,
+  onToast: showToast,
 }: FactionPointsPanelProps) {
   const [confirmDistOpen, setConfirmDistOpen] = useState(false);
   const [targetFactionId, setTargetFactionId] = useState<string>('');
@@ -280,6 +281,9 @@ export function FactionPointsPanel({
   const incomingProposals = proposals.filter((p) => p.from_faction_id === myFactionId);
   const outgoingProposals = proposals.filter((p) => p.to_faction_id === myFactionId);
 
+  const onToast: typeof showToast = (...args) => {
+    if (isPointsOwnerCurrent()) showToast(...args);
+  };
   const runAction = async <T,>(
     fn: () => Promise<T>,
     successMsg: string | ((result: T) => string),
@@ -297,11 +301,12 @@ export function FactionPointsPanel({
     try {
       const result = await fn();
       opts?.onSuccess?.();
+      if (!isPointsOwnerCurrent()) return;
       onToast(typeof successMsg === 'function' ? successMsg(result) : successMsg, 'success');
       if (mountedRef.current) {
         await onReloadDetail(myFactionId, true).catch(() => {});
       }
-      await onRefresh().catch(() => {});
+      if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
     } catch (err) {
       if (err instanceof PendingStorageError) {
         notifyTransfers();
@@ -310,6 +315,7 @@ export function FactionPointsPanel({
       }
       if (opts?.proposalResponse && (isUnknownMutationError(err) || (err instanceof ApiError && err.status === 404))) {
         onToast('支払要求の処理結果は未確認です。履歴・要対応一覧・残高を確認してください。', 'error');
+        if (!isPointsOwnerCurrent()) return;
         await Promise.allSettled([
           onRefresh(), onRefreshHistory?.(),
           mountedRef.current ? onReloadDetail(myFactionId, true) : undefined,
@@ -326,11 +332,11 @@ export function FactionPointsPanel({
         opts?.onKnownError?.(err);
         onToast((err as Error).message, 'error');
       }
-      if (err instanceof ApiError && [401, 404, 409].includes(err.status)) {
+      if (isPointsOwnerCurrent() && err instanceof ApiError && [401, 404, 409].includes(err.status)) {
         if (mountedRef.current) {
           await onReloadDetail(myFactionId, true).catch(() => {});
         }
-        await onRefresh().catch(() => {});
+        if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
       }
     } finally {
       busyRef.current = false;

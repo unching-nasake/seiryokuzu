@@ -1123,8 +1123,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           return Response.json(request ? { ok: true, id: 42 } : { ok: true, amount: 100, remaining_points: 400 });
         });
         vi.stubGlobal('fetch', writes);
+        let sameOwner = true;
+        onToast.mockClear();
         const open = () => {
-          act(() => render(h(FactionPointsPanel, { ...baseProps, busyRef: { current: false } }), root));
+          act(() => render(h(FactionPointsPanel, { ...baseProps, isPointsOwnerCurrent: () => sameOwner, busyRef: { current: false } }), root));
           const nodes = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag);
           act(() => {
             emit(nodes('SELECT')[0], 'change', '2');
@@ -1140,8 +1142,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
         expect(reopened.disabled).toBe(true);
         act(() => emit(reopened, 'click'));
         expect(writes).toHaveBeenCalledOnce();
+        sameOwner = request;
         await act(async () => { release(); await gate; });
         await vi.waitFor(() => expect(reopened.disabled).toBe(false));
+        expect(onToast).toHaveBeenCalledTimes(request ? 1 : 0);
         act(() => render(null, root));
       }
       sendSpy.mockClear();
