@@ -35,6 +35,8 @@ pub struct CellUpkeepDetail {
 pub enum UpkeepDetails {
     None,
     Cell(usize),
+    /// HTTP マス詳細用。距離加算がなければ distance は未算出 (0)。
+    CellAmount(usize),
     All,
 }
 
@@ -48,7 +50,7 @@ impl UpkeepDetails {
     fn includes(self, idx: usize) -> bool {
         match self {
             Self::None => false,
-            Self::Cell(target) => target == idx,
+            Self::Cell(target) | Self::CellAmount(target) => target == idx,
             Self::All => true,
         }
     }
@@ -339,12 +341,20 @@ pub fn compute_board_economy(
             .unwrap_or(&[]);
 
         // 距離を表示せず加算もない場合は、成分と正規港の海域だけで金額が確定する。
-        let flat = cost_cfg.core_distance_rate == 0.0 && matches!(details, UpkeepDetails::None);
+        let flat = cost_cfg.core_distance_rate == 0.0 && matches!(details, UpkeepDetails::None | UpkeepDetails::CellAmount(_));
         let mut upkeep_u64 = 0u64;
-        let flat_cost = |idx: usize, no_port| {
+        let mut flat_cost = |idx: usize, no_own_port| {
             let c = cells[idx];
-            occupied_cell_upkeep(0, rules.occupied_base_upkeep, cost_cfg, no_port,
-                c.has_old_core_history() && wars.contains(&war_pair_u16(fid, c.old_core_faction)))
+            let enemy_old_core = c.has_old_core_history()
+                && wars.contains(&war_pair_u16(fid, c.old_core_faction));
+            let upkeep = occupied_cell_upkeep(0, rules.occupied_base_upkeep, cost_cfg,
+                no_own_port, enemy_old_core);
+            if details.includes(idx) {
+                result.cell_upkeeps.insert(idx, CellUpkeepDetail {
+                    upkeep, distance: 0, no_own_port, enemy_old_core,
+                });
+            }
+            upkeep
         };
         // 中核連結成分の沿岸セルを (sea_region_id -> 港座標一覧) として集める
         let mut own_ports_by_sea: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
@@ -800,6 +810,12 @@ mod tests {
             SEA_ALLOCATIONS.set(0);
             HEAP_POPS.set(0);
             assert_eq!(calc(UpkeepDetails::None).by_faction,reference.by_faction);
+            let amount = calc(UpkeepDetails::CellAmount(5000));
+            assert_eq!(amount.by_faction, reference.by_faction);
+            assert_eq!(amount.cell_upkeeps.len(), 1);
+            assert_eq!(amount.cell_upkeeps[&5000], CellUpkeepDetail {
+                distance: 0, ..reference.cell_upkeeps[&5000]
+            });
             assert_eq!((SEA_ALLOCATIONS.get(),HEAP_POPS.get()),(0,0));
         }
     }
@@ -938,6 +954,11 @@ mod tests {
             &board, 1, &wars, &[], &cost, &rules, None, UpkeepDetails::All,
         );
         assert_eq!(SEA_ALLOCATIONS.get(), 1);
+        let amount = compute_faction_economy_with_upkeep_details(
+            &board, 1, &wars, &[], &cost, &rules, None, UpkeepDetails::CellAmount(old_idx),
+        );
+        assert_eq!(amount.cell_upkeeps[&old_idx], detail.cell_upkeeps[&old_idx]);
+        assert_eq!(SEA_ALLOCATIONS.get(), 2);
         // 出発港 (10,6): d_core = 8, 上陸地点 (20,6): cheb = 10 -> entry_dist = 18
         assert_eq!(detail.cell_upkeeps[&board.idx(20, 6)].distance, 18);
         assert_eq!(detail.cell_upkeeps[&board.idx(20, 6)].upkeep, 2);
