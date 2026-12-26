@@ -1140,33 +1140,23 @@ async fn admin_reset_max_ticks_auto_switches_same_fixed_value_to_calendar_follow
     // 2) 単独保存で reset ヘッダーあり: 今期の標準値と同じ固定値でも暦追従(true)へ切り替わり永続化される
     let mut reset_headers = adm_headers.clone();
     reset_headers.insert("x-reset-max-ticks-auto", HeaderValue::from_static("1"));
+    let reset_base = serde_json::json!({"max_ticks": cur_cal_max, "max_ticks_auto": false})
+        .as_object().unwrap().clone();
+    state.game_rules.write().max_ticks = cur_cal_max + 1;
     let resp_single = admin_update_rules_config_route(
         ConnectInfo(addr),
         State(state.clone()),
         reset_headers.clone(),
         Json(AdminRulesConfigRequest::Patch(RulesPatchPayload {
             changes: serde_json::Map::new(),
-            base: serde_json::Map::new(),
+            base: reset_base.clone(),
         })),
     )
     .await;
-    assert_eq!(resp_single.status(), StatusCode::OK);
-    assert_eq!(state.current_game_rules().max_ticks, cur_cal_max);
-    assert_eq!(state.current_game_rules().max_ticks_auto, Some(true));
-    let reloaded_single = crate::db::load_game_rules(&state.pool).await.unwrap();
-    assert_eq!(reloaded_single.max_ticks_auto, Some(true));
-    assert_eq!(reloaded_single.for_cycle(cur_cycle, next_cycle).max_ticks, next_cal_max);
-
-    // 3) 再び同じ値で固定(false)に戻してから、一括保存で reset ヘッダーあり -> 暦追従(true)へ切り替わり次期へ追従
-    {
-        let mut g = state.game_rules.write();
-        g.max_ticks = cur_cal_max;
-        g.max_ticks_auto = Some(false);
-    }
     let resp_all = admin_update_all_config(
         ConnectInfo(addr),
         State(state.clone()),
-        reset_headers,
+        reset_headers.clone(),
         Json(AdminUpdateAllConfigPayload {
             ap_config: state.current_ap_config(),
             cost_config: state.current_cost_config(),
@@ -1181,7 +1171,71 @@ async fn admin_reset_max_ticks_auto_switches_same_fixed_value_to_calendar_follow
             }),
             game_rules_patch: Some(RulesPatchPayload {
                 changes: serde_json::Map::new(),
+                base: reset_base.clone(),
+            }),
+            point_unit: None,
+            expected_point_unit: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp_single.status(), StatusCode::CONFLICT);
+    assert_eq!(resp_all.status(), StatusCode::CONFLICT);
+    assert_eq!(state.current_game_rules().max_ticks, cur_cal_max + 1);
+    state.game_rules.write().max_ticks = cur_cal_max;
+    let resp_single = admin_update_rules_config_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        reset_headers.clone(),
+        Json(AdminRulesConfigRequest::Patch(RulesPatchPayload {
+            changes: serde_json::Map::new(),
+            base: reset_base.clone(),
+        })),
+    )
+    .await;
+    assert_eq!(resp_single.status(), StatusCode::OK);
+    assert_eq!(state.current_game_rules().max_ticks, cur_cal_max);
+    assert_eq!(state.current_game_rules().max_ticks_auto, Some(true));
+    let reloaded_single = crate::db::load_game_rules(&state.pool).await.unwrap();
+    assert_eq!(reloaded_single.max_ticks_auto, Some(true));
+    assert_eq!(reloaded_single.for_cycle(cur_cycle, next_cycle).max_ticks, next_cal_max);
+
+    let resp_single = admin_update_rules_config_route(
+        ConnectInfo(addr),
+        State(state.clone()),
+        reset_headers.clone(),
+        Json(AdminRulesConfigRequest::Patch(RulesPatchPayload {
+            changes: serde_json::Map::new(),
+            base: reset_base.clone(),
+        })),
+    )
+    .await;
+    assert_eq!(resp_single.status(), StatusCode::OK);
+
+    // 3) 再び同じ値で固定(false)に戻してから、一括保存で reset ヘッダーあり -> 暦追従(true)へ切り替わり次期へ追従
+    {
+        let mut g = state.game_rules.write();
+        g.max_ticks = cur_cal_max;
+        g.max_ticks_auto = Some(false);
+    }
+    let resp_all = admin_update_all_config(
+        ConnectInfo(addr),
+        State(state.clone()),
+        reset_headers.clone(),
+        Json(AdminUpdateAllConfigPayload {
+            ap_config: state.current_ap_config(),
+            cost_config: state.current_cost_config(),
+            game_rules: state.current_game_rules(),
+            ap_config_patch: Some(RulesPatchPayload {
+                changes: serde_json::Map::new(),
                 base: serde_json::Map::new(),
+            }),
+            cost_config_patch: Some(RulesPatchPayload {
+                changes: serde_json::Map::new(),
+                base: serde_json::Map::new(),
+            }),
+            game_rules_patch: Some(RulesPatchPayload {
+                changes: serde_json::Map::new(),
+                base: reset_base.clone(),
             }),
             point_unit: None,
             expected_point_unit: None,

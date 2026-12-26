@@ -353,7 +353,7 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
     let cur_rules = state.current_game_rules();
     let mut payload = match request {
         AdminRulesConfigRequest::Patch(patch) => {
-            merge_rules_patch_with_conflict_check(&cur_rules, &patch)?
+            merge_rules_patch_with_conflict_check(&cur_rules, &patch, reset_max_ticks_auto, state.current_cycle_id())?
         }
         AdminRulesConfigRequest::Full(mut full) => {
             preserve_dist.apply(&mut full, &cur_rules);

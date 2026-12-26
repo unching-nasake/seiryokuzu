@@ -364,7 +364,13 @@ export function buildRulesConfigPatch(
   for (const section of sections) {
     for (const key of GAME_RULES_SECTION_KEYS[section]) {
       // max_ticks_auto の暦追従リセットは専用ヘッダーで明示する（旧データで未設定となりパッチ照合対象外のため）
-      if (key === 'max_ticks_auto') continue;
+      if (key === 'max_ticks_auto') {
+        if (draft.max_ticks_auto === true && base.max_ticks_auto !== true) {
+          baseValues.max_ticks = base.max_ticks;
+          baseValues.max_ticks_auto = base.max_ticks_auto;
+        }
+        continue;
+      }
       if (draft[key] !== base[key]) {
         (changes as Record<string, unknown>)[key] = draft[key];
         (baseValues as Record<string, unknown>)[key] = base[key];

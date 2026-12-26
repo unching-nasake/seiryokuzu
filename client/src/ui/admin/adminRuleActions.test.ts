@@ -608,7 +608,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     const singleReset = mkActions(resetDraft, fixedBase);
     await singleReset.actions.handleSaveRulesConfig({ preventDefault: vi.fn() } as unknown as Event, 'tick');
     expect(updateRulesSpy).toHaveBeenLastCalledWith(
-      { changes: {}, base: {} },
+      { changes: {}, base: { max_ticks: 696, max_ticks_auto: false } },
       [],
       false,
       expect.objectContaining({ resetMaxTicksAuto: true })
@@ -619,7 +619,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
     const allReset = mkActions(resetDraft, fixedBase);
     await allReset.actions.handleSaveAllRules();
     expect(updateAllSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ game_rules_patch: { changes: {}, base: {} } }),
+      expect.objectContaining({ game_rules_patch: { changes: {}, base: { max_ticks: 696, max_ticks_auto: false } } }),
       [],
       false,
       expect.objectContaining({ resetMaxTicksAuto: true })
