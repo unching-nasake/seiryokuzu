@@ -153,24 +153,25 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
   const doc = new FakeDocument();
   vi.stubGlobal('document', doc);
   const root = doc.body as unknown as Element;
-  const runCase = async (mode: 'ws_first' | 'ws_missing_ok' | 'ws_missing_failed') => {
+  const runCase = async (mode: 'ws_first' | 'ws_missing_ok' | 'ws_missing_failed', response?: Response) => {
     const toasts: Array<[string, string | undefined]> = [];
     const onClose = vi.fn();
     const onRefresh = vi.fn(async () => {});
-    vi.spyOn(api, 'getSecessionPreview').mockResolvedValue(basePreview());
+    vi.spyOn(api, 'getSecessionPreview').mockResolvedValue({ ...basePreview(), board_generation: '1:2' });
     let rejectPost!: (err: unknown) => void;
-    const secedeSpy = vi.spyOn(api, 'secedeFromFaction').mockImplementation(
-      () => new Promise((_res, rej) => { rejectPost = rej; })
-    );
+    let deliver!: (r: Response) => void;
+    vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { deliver = resolve; }));
+    const secedeSpy = vi.spyOn(api, 'secedeFromFaction');
+    if (!response) secedeSpy.mockImplementation(() => new Promise((_res, rej) => { rejectPost = rej; }));
     vi.spyOn(api, 'getMe').mockResolvedValue({
       id: 10,
-      faction_id: mode === 'ws_missing_failed' ? 1 : 9,
+      season_id: 1, map_generation: 2, faction_id: mode === 'ws_missing_failed' ? 1 : 9,
     } as never);
     const expectedColorId = pickDistinctColorId(new Set([1]));
     vi.spyOn(api, 'listFactions').mockResolvedValue(
       mode === 'ws_missing_failed'
         ? []
-        : ([{ id: 9, name: '新独立軍', color_id: expectedColorId, leader_user_id: 10 }] as never)
+        : Object.assign([{ id: 9, name: '新独立軍', color_id: expectedColorId, leader_user_id: 10 }], { boardGeneration: '1:2' }) as never
     );
 
     await act(async () => {
@@ -205,7 +206,7 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
     });
     if (mode === 'ws_first') {
       confirmPendingSecessionByEvent({
-        factionId: 9,
+        generation: '1:2', factionId: 9,
         leaderUserId: 10,
         originFactionId: 1,
         name: '新独立軍',
@@ -216,12 +217,14 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
       });
     }
     await act(async () => {
-      rejectPost(new ApiError(0, '通信がタイムアウトしました'));
+      if (response) deliver(response);
+      else rejectPost(new ApiError(0, '通信がタイムアウトしました'));
       for (let i = 0; i < 10; i += 1) {
         await Promise.resolve();
       }
     });
 
+    await vi.waitFor(() => expect(toasts.some(([, k]) => k === 'success' || k === 'error')).toBe(true));
     expect(secedeSpy).toHaveBeenCalledTimes(1);
     const successToasts = toasts.filter(([, k]) => k === 'success');
     const errorToasts = toasts.filter(([, k]) => k === 'error');
@@ -241,6 +244,10 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
   await runCase('ws_first');
   await runCase('ws_missing_ok');
   await runCase('ws_missing_failed');
+  for (const status of [408, 499, 201, 204]) await runCase('ws_missing_ok', new Response(null, { status }));
+  await runCase('ws_missing_ok', Response.json({}, { status: 201 }));
+  await runCase('ws_missing_ok', new Response('{', { status: 201 }));
+  vi.unstubAllGlobals();
 });
 
 it('設立インターバル解除(refreshSeq更新)でプレビューを再取得し、名前と色の入力を維持する', async () => {

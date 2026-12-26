@@ -269,6 +269,7 @@ pub async fn preview_secession(
     );
     Json(serde_json::json!({
         "confirmation_token": confirmation_token,
+        "board_generation": format!("{season_id}:{}", version.map),
         "largest_cluster": preview.largest_cluster,
         "membership_ticks": membership_ticks,
         "ap": ap,
@@ -1117,6 +1118,7 @@ pub async fn secede_from_faction(
 
     let secede_event = serde_json::json!({
         "type": "faction_seceded",
+        "board_generation": format!("{season_id}:{generation}"),
         "faction_id": new_fid,
         "name": name,
         "color_id": payload.color_id,
@@ -1163,6 +1165,7 @@ pub async fn secede_from_faction(
         StatusCode::CREATED,
         Json(serde_json::json!({
             "id": new_fid,
+            "board_generation": format!("{season_id}:{generation}"),
             "name": name,
             "color_id": payload.color_id,
             "origin_faction_id": faction_id,

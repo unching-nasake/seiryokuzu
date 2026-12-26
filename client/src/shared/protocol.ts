@@ -893,6 +893,7 @@ export interface PlayerRankingEntry {
 }
 
 export interface SecessionPreview {
+  board_generation?: string;
   confirmation_token: string;
   is_leader: boolean;
   largest_cluster: number;
@@ -920,6 +921,7 @@ export interface SecessionPreview {
 }
 
 export interface SecessionResult {
+  board_generation?: string;
   id: number;
   name: string;
   color_id: number;

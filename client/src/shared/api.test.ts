@@ -134,7 +134,7 @@ describe('api client', () => {
   it('独立リクエストは確認済みの消費APと確認トークンを送信する', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
-    await api.secedeFromFaction(2, '新勢力', 8, 345, 'confirm-tok');
+    await expect(api.secedeFromFaction(2, '新勢力', 8, 345, 'confirm-tok')).rejects.toMatchObject({ status: 0 });
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       name: '新勢力',
       color_id: 8,
@@ -538,3 +538,16 @@ it.each([2 ** 53 - 1, 2 ** 53, 2 ** 63, undefined, -1, 1.5, '3', null, 2 ** 64])
     }
   }
 );
+
+it('正規の独立応答だけを採用し世代違いと409を区別する', async () => {
+  const ok = { id: 3, origin_faction_id: 2, name: '新', color_id: 8, board_generation: '1:2',
+    seceded_cells: 5, core_count: 2, fixed_core_count: 1, random_core_count: 1, origin_extinct: false, war_declared: true };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(ok, { status: 201 }))
+    .mockResolvedValueOnce(Response.json(ok, { status: 201 })).mockResolvedValueOnce(Response.json({}, { status: 409 })));
+  try {
+    const post = (gen: string) => api.secedeFromFaction(2, '新', 8, 100, 'confirmed', gen);
+    await expect(post('1:2')).resolves.toEqual(ok);
+    await expect(post('1:3')).rejects.toMatchObject({ status: 0 });
+    await expect(post('1:2')).rejects.toMatchObject({ status: 409 });
+  } finally { vi.unstubAllGlobals(); }
+});
