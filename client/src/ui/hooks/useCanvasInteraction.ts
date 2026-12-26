@@ -213,6 +213,8 @@ export function isSamePointerClickCell(
 }
 
 interface PressSnapshot {
+  synced: boolean;
+  connection: number | null;
   userId: number;
   logoutId: string | null;
   factionId: number;
@@ -223,10 +225,14 @@ interface PressSnapshot {
 function readPressSnapshot(
   stateRef: UseCanvasInteractionParams['stateRef'],
   wsGenRef: RefBox<number>,
-  liveViewGenRef?: RefBox<number>
+  liveViewGenRef: RefBox<number> | undefined,
+  boardSyncedRef?: RefBox<boolean>,
+  boardSyncConnSeqRef?: RefBox<number | null>
 ): PressSnapshot {
   const user = stateRef.current.user;
   return {
+    synced: boardSyncedRef?.current ?? true,
+    connection: boardSyncConnSeqRef?.current ?? null,
     userId: user?.id ?? 0,
     logoutId: user?.logout_id ?? null,
     factionId: user?.faction_id ?? 0,
@@ -671,7 +677,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
         suppressMultiSelectClick: shouldSuppressMultiSelectClick(params, isMiddleMouse),
         clickIntent: resolvePointerClickIntent(params, isMiddleMouse),
         pressCell: pressPos ? { x: pressPos.x, y: pressPos.y } : null,
-        pressSnapshot: readPressSnapshot(stateRef, wsGenRef, liveViewGenRef),
+        pressSnapshot: readPressSnapshot(stateRef, wsGenRef, liveViewGenRef, boardSyncedRef, boardSyncConnSeqRef),
       };
     }
   };
@@ -918,7 +924,7 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
 
     if (!wasClick || timelapseModeRef.current) return;
     if (
-      !isSamePressSnapshot(pressSnapshot, readPressSnapshot(stateRef, wsGenRef, liveViewGenRef))
+      !isSamePressSnapshot(pressSnapshot, readPressSnapshot(stateRef, wsGenRef, liveViewGenRef, boardSyncedRef, boardSyncConnSeqRef))
     ) {
       return;
     }
@@ -947,7 +953,11 @@ export function useCanvasInteraction(params: UseCanvasInteractionParams) {
     }
 
     if (handleMultiSelectClusterClick(params, pos)) return;
-    handleNormalBoardClick(params, pos, isTouch, executeActionAt);
+    // 閲覧・選択は維持し、押下時と同じ同期済み接続だけで送信する。
+    handleNormalBoardClick(params, pos, isTouch, (...args) => {
+      if (pressSnapshot?.synced && (boardSyncedRef?.current ?? true) &&
+          pressSnapshot.connection === (boardSyncConnSeqRef?.current ?? null)) executeActionAt(...args);
+    });
   };
 
   const handleWheel = (e: WheelEvent) => {
