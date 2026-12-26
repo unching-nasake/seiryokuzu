@@ -814,6 +814,61 @@ fn run_targeted_expand(
     }
 }
 
+fn reinforce_supply(board: &Board, x: usize, y: usize, fid: u16,
+    known: &mut HashMap<usize, bool>, visited: &mut HashSet<usize>,
+    mut expired: impl FnMut() -> bool,
+) -> Option<bool> {
+    let i = board.idx(x, y);
+    let c = board.cells[i];
+    if fid == 0 || !c.is_land() || c.faction_id != fid { return Some(false); }
+    if let Some(&v) = known.get(&i) { return Some(v); }
+    if board.local_core_supply(x, y, fid) { return Some(true); }
+    visited.clear();
+    let supplied = board.search_supply(i, fid, None, None, visited, |j| {
+        if expired() { Err(()) } else { Ok(known.get(&j).copied()) }
+    }).ok()?;
+    for j in visited.drain() {
+        if expired() { return None; }
+        known.insert(j, supplied);
+    }
+    Some(supplied)
+}
+
+#[test]
+fn targeted_component_supply() {
+    let mut b = Board::from_terrain(1000, 500, &vec![1; 500000]);
+    for y in 0..100 {
+        for x in 0..100 {
+            b.cells[y*1000+x].faction_id = 1;
+            b.mark_chunk_dirty(x,y);
+        }
+    }
+    b.cells[101].faction_id = 1;
+    b.cells[101].set_core(true);
+    b.mark_chunk_dirty(101,0);
+    let (mut known, mut visited) = (HashMap::new(), HashSet::new());
+    let mut checks = 0;
+    assert_eq!(reinforce_supply(&b,0,0,1,&mut known,&mut visited,|| {checks+=1; checks>50}), None);
+    assert!(known.is_empty());
+    for baseline in [true,false] {
+        crate::board::SUPPLY_SEARCHES.with(|v| v.borrow_mut().clear());
+        for x in 0..100 {
+            let ok = if baseline {
+                b.evaluate_action(x,0,1,ActionMode::Paint,1).is_ok()
+            } else {
+                reinforce_supply(&b,x,0,1,&mut known,&mut visited,||false).unwrap()
+            };
+            assert!(!ok);
+        }
+        crate::board::SUPPLY_SEARCHES.with(|v| assert_eq!(v.borrow().len(), if baseline {100} else {1}));
+    }
+    assert_eq!(known.len(), 10000);
+    b.cells[100].faction_id = 1;
+    b.mark_chunk_dirty(100,0);
+    known.clear();
+    assert_eq!(reinforce_supply(&b,0,0,1,&mut known,&mut visited,||false),Some(true));
+}
+
 /// 指定範囲内の目標層数未満の自勢力マスへ重ね塗り＋同時色合わせを行う
 #[allow(clippy::too_many_arguments)]
 fn run_targeted_reinforce(
@@ -828,6 +883,9 @@ fn run_targeted_reinforce(
 ) {
     let reinforce_cost_i64 = cfg.cost_cfg.reinforce_cost as i64;
     let mut failed_attempts = 0usize;
+    // 拡張完了後に開始し、領有・中核・港・外交が変わらない重ね塗り中だけ共有する。
+    let mut known = HashMap::new();
+    let mut visited = HashSet::new();
     while user_reinforce_limit > 1
         && turn.budget >= reinforce_cost_i64
         && turn.remaining_ap >= reinforce_cost_i64
@@ -846,14 +904,14 @@ fn run_targeted_reinforce(
             continue;
         }
 
-        let Ok(eval) = world.board.evaluate_action_with_all(
-            tx,
-            ty,
-            user.fid,
-            ActionMode::Paint,
-            user.color_id,
-            &cfg.cost_cfg,
-            &cfg.rules_cfg,
+        let Some(true) = reinforce_supply(&world.board, tx, ty, user.fid, &mut known,
+            &mut visited, || cfg.is_tick_budget_exceeded()) else {
+            failed_attempts += 1;
+            target_reinforce.swap_remove(pick);
+            continue;
+        };
+        let Ok(eval) = Board::evaluate_supplied_reinforce(
+            world.board.cells[world.board.idx(tx, ty)], user.fid, None, &cfg.cost_cfg, &cfg.rules_cfg,
         ) else {
             failed_attempts += 1;
             target_reinforce.swap_remove(pick);
