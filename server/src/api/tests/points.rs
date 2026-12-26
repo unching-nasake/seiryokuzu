@@ -1607,6 +1607,10 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
                             };
                             board.cell_development[idx2] = 2;
                         }
+                        sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(82,1,'集計用',1)")
+                            .execute(&st.pool).await.unwrap();
+                        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,82,1)")
+                            .execute(&st.pool).await.unwrap();
                         sqlx::query("UPDATE factions SET territory_count = 2, core_count = 2 WHERE id = 1")
                             .execute(&st.pool)
                             .await
@@ -1628,6 +1632,7 @@ async fn faction_detail_and_list_never_mix_pre_and_post_settlement_or_territory_
         .iter()
         .find(|f| f["id"] == 1)
         .unwrap();
+    assert_eq!(f1["ranking_alliance_id"], 82);
     assert_eq!(f1["territory_count"], 2);
     assert_eq!(f1["core_count"], 2);
     assert!(f1["settlement_income"].as_i64().unwrap() > body_det["settlement_income"].as_i64().unwrap());

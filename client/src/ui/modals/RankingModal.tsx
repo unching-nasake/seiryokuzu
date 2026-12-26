@@ -43,6 +43,8 @@ function buildAllianceSnapshot(
   alliancesList: Alliance[]
 ): AllianceSnapshot | null {
   const factionById = new Map(factionsList.map((f) => [f.id, f]));
+  // 領土数と同じ読取時点の所属を正とし、別取得した名簿と双方向で照合する。
+  const unmatched = new Set(factionsList.filter(f => f.ranking_alliance_id !== null).map(f => f.id));
   const aggregated: Omit<RankedAllianceRow, 'rank'>[] = [];
   for (const alliance of alliancesList) {
     let territoryCount = 0;
@@ -50,7 +52,7 @@ function buildAllianceSnapshot(
     const memberNames: string[] = [];
     for (const fid of alliance.members) {
       const f = factionById.get(fid);
-      if (!f) {
+      if (!f || f.ranking_alliance_id !== alliance.id || !unmatched.delete(fid)) {
         // 加盟先勢力が勢力一覧に欠けている場合は部分合計を確定順位にしない
         return null;
       }
@@ -66,6 +68,7 @@ function buildAllianceSnapshot(
       searchText: `${alliance.name}\n${memberNames.join('\n')}`.toLowerCase(),
     });
   }
+  if (unmatched.size) return null;
   aggregated.sort((a, b) => {
     if (b.territoryCount !== a.territoryCount) return b.territoryCount - a.territoryCount;
     if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;

@@ -709,6 +709,7 @@ pub(crate) async fn load_economy_diplomacy_in_tx(
 
 #[derive(Serialize)]
 pub struct FactionSummary {
+    pub ranking_alliance_id: Option<i64>,
     pub id: i64,
     pub name: String,
     pub color_id: i64,
@@ -791,9 +792,11 @@ where
             r#"
             SELECT f.id, f.name, f.color_id, f.leader_user_id, COALESCE(u.username, '(不在)') AS leader_name,
                    f.initial_core_used, f.territory_count, f.core_count, f.join_policy,
+                   am.alliance_id AS ranking_alliance_id,
                    f.protection_remaining_ticks, f.points, f.ap_grant_cooldown_ticks,
                    COALESCE(mc.member_count, 0) AS member_count
             FROM factions f
+            LEFT JOIN live_alliance_members am ON am.season_id=f.season_id AND am.faction_id=f.id
             LEFT JOIN users u ON u.id = f.leader_user_id
             LEFT JOIN (
                 SELECT faction_id, COUNT(*) AS member_count
@@ -884,6 +887,7 @@ where
                     .and_then(|u| economy_by_fid.get(&u).copied())
                     .unwrap_or_default();
                 FactionSummary {
+                    ranking_alliance_id: r.get("ranking_alliance_id"),
                     id: fid,
                     name: r.get("name"),
                     color_id: r.get("color_id"),

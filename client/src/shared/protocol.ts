@@ -793,6 +793,8 @@ export interface AdminSeedFactionsResult {
 }
 
 export interface FactionSummary {
+  /** 領土数と同一SQLで集計した所属。旧応答では未定義。 */
+  ranking_alliance_id?: number | null;
   id: number;
   name: string;
   color_id: number;

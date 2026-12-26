@@ -1019,7 +1019,10 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     if let Some(plan) = sync {
         state.board.write().apply_supply_tick_sync_in_place(&plan);
     }
-    if !private { state.invalidate_diplomacy_cache(); }
+    if !private {
+        state.invalidate_diplomacy_cache();
+        if scope_changed { state.invalidate_factions_cache(); }
+    }
     for (mut users, title, body) in notices {
         users.retain(|&id| id != uid);
         if request_action {
