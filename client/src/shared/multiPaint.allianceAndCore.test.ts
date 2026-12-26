@@ -584,6 +584,15 @@ it('共同敵との最後の接触を失うと共同港だけでは内陸に進�
       baseParams({ warFactionIds: new Set([3]), initialCoreRemaining: 0,
         support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
       (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid));
+    const layered = planMultiSelectExecution(buf, size, [{ x: 5, y: 3 }],
+      baseParams({ targetLayers: 3, warFactionIds: new Set([3]), initialCoreRemaining: 0,
+        support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
+      (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid));
+    const steps = buildMultiSelectExecutionSteps(layered.executable, layered.targetLayers);
+    expect(steps).toHaveLength(contact || ownPort ? 3 : 1);
+    expect(layered.totalActionCount).toBe(steps.length);
+    expect(layered.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
+    expect(steps.at(-1)?.isFinalStepForCell).toBe(true);
     expect(plan.executable.map(e => e.x)).toEqual(contact || ownPort ? [5, 6] : [5]);
   }
 });
