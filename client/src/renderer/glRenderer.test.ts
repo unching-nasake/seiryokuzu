@@ -1697,11 +1697,16 @@ describe('BoardGLRenderer', () => {
     expect(renderer.getCommittedDevCells()?.[0]).toBe(3);
     renderer.overlayMode = 0;
     cells[255] = 5;
+    const before = renderer.developmentRevision;
     renderer.uploadDevSubRect(cells, 16, 16, 15, 15, 15, 15, 1);
+    expect(renderer.hasPendingDevelopmentUpload).toBe(true);
+    expect(renderer.developmentRevision).toBe(before);
     flushFrames(48);
     expect(mock.texSubImage2D).not.toHaveBeenCalled();
     renderer.overlayMode = 7;
     flushFrames(64);
+    expect(renderer.hasPendingDevelopmentUpload).toBe(false);
+    expect(renderer.developmentRevision).toBeGreaterThan(before);
     expect(renderer.getCommittedDevCells()).toEqual(cells);
     renderer.overlayMode = 0;
     flushFrames(80);

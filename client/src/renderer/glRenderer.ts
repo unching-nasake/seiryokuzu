@@ -66,6 +66,9 @@ export class BoardGLRenderer {
   private committedDevBufferGen: number | null = null;
   private committedDevCells: Uint8Array | null = null;
   private devUploadVersion = 0;
+  public get hasPendingDevelopmentUpload() {
+    return this.pendingDevFull || this.pendingDevRects.length > 0;
+  }
   public get developmentRevision() { return this.devUploadVersion; }
   public boardRevision = 0;
   public fullBoardRevision = 0;

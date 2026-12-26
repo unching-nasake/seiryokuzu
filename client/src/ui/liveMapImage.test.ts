@@ -55,7 +55,7 @@ it('同期待ち・キャンバス失敗・変換失敗・変換中の変更は�
   };
   vi.stubGlobal('document', { createElement: () => canvas });
   const renderer = {
-    overlayMode: 1, boardRevision: 1,
+    overlayMode: 1, boardRevision: 1, hasPendingDevelopmentUpload: false,
     captureNeutralMap: vi.fn(() => ({ image: { width: 1, height: 1 }, overlayMode: 1 })),
   };
   let current = true;
@@ -78,8 +78,21 @@ it('同期待ち・キャンバス失敗・変換失敗・変換中の変更は�
     await expect(pending).rejects.toThrow('盤面が変わりました');
   }
   expect(downloadBlob).not.toHaveBeenCalled();
+  renderer.overlayMode = 7;
+  const stale = save();
+  renderer.hasPendingDevelopmentUpload = true;
+  finish(blob);
+  await expect(stale).rejects.toThrow('盤面が変わりました');
+  expect(downloadBlob).not.toHaveBeenCalled();
+  renderer.hasPendingDevelopmentUpload = false;
   const retry = save();
   finish(blob);
   await retry;
-  expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\.png$/), blob);
+  renderer.overlayMode = 1;
+  const regular = save();
+  renderer.hasPendingDevelopmentUpload = true;
+  finish(blob);
+  await regular;
+  expect(downloadBlob).toHaveBeenCalledTimes(2);
+  expect(downloadBlob).toHaveBeenCalledWith(expect.stringMatching(/\.png$/), blob);
 });
