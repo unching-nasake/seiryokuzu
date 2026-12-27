@@ -170,7 +170,8 @@ export class BoardGLRenderer {
   private dprMediaQuery: MediaQueryList | null = null;
   private resizeObserver?: ResizeObserver;
   private needsInitialFit = false;
-  private standaloneFitVersion: number | null = null;
+  private observedBar: Element | null = null;
+  private timelapseFitVersion: number | null = null;
   private pendingUpload: {
     gpuTex: Uint8Array;
     boardWidth: number;
@@ -497,7 +498,7 @@ export class BoardGLRenderer {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
         if (!this.disposed) {
-          const keepFit = this.standaloneFitVersion === this.cameraVersion;
+          const keepFit = this.timelapseFitVersion === this.cameraVersion;
           this.resize();
           // 再生バーの開閉・回転時も、手動で視点を変えるまでは全体表示を維持する。
           if (keepFit) this.fitBoard();
@@ -509,8 +510,6 @@ export class BoardGLRenderer {
         }
       });
       this.resizeObserver.observe(this.canvas);
-      const bar = this.canvas.closest?.('.viewport[data-standalone]')?.querySelector('.timelapse-bar');
-      if (bar) this.resizeObserver.observe(bar);
     }
 
     const initialRect = this.canvas.getBoundingClientRect();
@@ -958,8 +957,14 @@ export class BoardGLRenderer {
     const tools = host?.querySelector('.tool-panel')?.getBoundingClientRect();
     const top = Math.min(effH * 0.35, header?.height ? header.bottom + 8 : 0);
     const width = Math.min(effW * 0.96, (effH - top) * this.boardWidth / this.boardHeight);
-    const bar = host?.hasAttribute?.('data-standalone')
-      ? host.querySelector('.timelapse-bar')?.getBoundingClientRect() : undefined;
+    // 本体では再生開始後にバーがマウントされるため、全体表示時に監視対象を更新する。
+    const element = host?.querySelector('.timelapse-bar') ?? null;
+    if (element !== this.observedBar) {
+      if (this.observedBar) this.resizeObserver?.unobserve?.(this.observedBar);
+      this.observedBar = element;
+      if (element) this.resizeObserver?.observe(element);
+    }
+    const bar = element?.getBoundingClientRect();
     const bottom = bar?.height
       ? Math.max(0, Math.min(effH - top - 1, effH - bar.top + 8))
       : tools?.height && tools.left < (effW + width) / 2
@@ -972,7 +977,7 @@ export class BoardGLRenderer {
       Math.max(this.getMinZoom(), Math.min(fitZoomX, fitZoomY))
     );
     this.cameraVersion++;
-    this.standaloneFitVersion = bar ? this.cameraVersion : null;
+    this.timelapseFitVersion = bar ? this.cameraVersion : null;
     this.camera.cy -= (top - bottom) / (2 * this.camera.zoom);
     this.requestRender();
   }

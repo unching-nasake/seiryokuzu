@@ -242,6 +242,27 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('本体の再生開始後に現れたバーを全体表示時だけ考慮する', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    let barTop = 0;
+    const bar = { getBoundingClientRect: () => ({ top: barTop, height: 400 - barTop }) };
+    Object.assign(canvas, {
+      getBoundingClientRect: () => ({ width: 1000, height: 400, left: 0, top: 0 }),
+      closest: () => ({ querySelector: (s: string) => s === '.timelapse-bar' && barTop ? bar : null }),
+    });
+    const r = new BoardGLRenderer(canvas, 500, 500);
+    const normal = r.camera.zoom;
+    for (barTop of [240, 350]) {
+      r.fitBoard();
+      expect(r.camera.zoom).toBeLessThan(normal);
+      expect(200 + (500 - r.camera.cy) * r.camera.zoom).toBeLessThan(barTop);
+    }
+    barTop = 0;
+    r.fitBoard();
+    expect(r.camera.zoom).toBe(normal);
+    r.dispose();
+  });
+
   it('CSS幅の変更だけホバー再投影を通知しDPR単独変更は無視する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     let width = 800;
