@@ -259,6 +259,60 @@ fn extinction_refreshes_fallback_borders_in_the_same_turn() {
 }
 
 #[test]
+fn restored_land_connection_reopens_neutral_frontier() {
+    let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+    for y in 9..=11 {
+        for x in 9..=14 { own(&mut board, x, y, 2, true); }
+    }
+    own(&mut board, 10, 10, 1, true);
+    own(&mut board, 12, 10, 1, false);
+    for x in [11, 13] { own(&mut board, x, 10, 0, false); }
+    let (cfg, mut world, mut candidates) = setup(board);
+    assert!(!candidates.contains(&(13, 10)));
+    let mut caches = SimCaches::default();
+    let turn = play(&cfg, &mut world, &mut candidates, &mut caches, 2, AutoPaintStrategy::Default);
+    assert_eq!(turn.acquired_cells[&1], [(11, 10), (13, 10)]);
+}
+
+#[test]
+fn isolated_neutral_frontier_does_not_starve_mainland_defense() {
+    for (opening, cost) in [(false, 1), (true, 1), (true, 2)] {
+        let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        for y in 9..=11 {
+            for x in 9..=11 {
+                if !opening || (x, y) != (11, 10) {
+                    own(&mut board, x, y, 2, true);
+                }
+            }
+        }
+        own(&mut board, 10, 10, 1, true);
+        // 600個の無補給飛び地の8近傍は重ならず、合計4,800候補。
+        for i in 0..600 {
+            own(&mut board, 20 + i % 100 * 4, 20 + i / 100 * 4, 1, false);
+        }
+        board.get_or_build_terrain_topology();
+        let start = std::time::Instant::now();
+        let (mut cfg, mut world, mut candidates) = setup(board);
+        cfg.rules_cfg.supply_cut_abandon_ticks = 0;
+        cfg.cost_cfg.claim_cost = cost;
+        let mut caches = SimCaches::default();
+        let turn = play(&cfg, &mut world, &mut candidates, &mut caches, 1, AutoPaintStrategy::Default);
+        eprintln!("frontier opening={opening} cost={cost} evaluations={} elapsed={:?}",
+            caches.adjacent_evaluations, start.elapsed());
+        assert_eq!(turn.reinforced, if opening { 0 } else { 1 });
+        assert_eq!(world.board.cells[10010].layers, if opening { 1 } else { 2 });
+        assert_eq!(turn.remaining_ap, i64::from(opening && cost == 2));
+        assert_eq!(world.board.cells[10011].faction_id, if !opening { 2 } else { u16::from(cost == 1) });
+        assert!(caches.adjacent_evaluations <= 2);
+        if opening && cost == 2 {
+            assert!(candidates.contains(&(11, 10)));
+            let next = play(&cfg, &mut world, &mut candidates, &mut caches, 2, AutoPaintStrategy::Default);
+            assert_eq!(next.acquired_cells[&1], [(11, 10)]);
+        }
+    }
+}
+
+#[test]
 fn unaffordable_frontier_preserves_candidates_for_the_next_member() {
     // 長さ600の本土2本の両側に、合計2,399マスの合法な空き地を置く。
     let mut board = Board::from_terrain(600, 50, &vec![1; 600 * 50]);

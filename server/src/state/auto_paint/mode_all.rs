@@ -205,6 +205,10 @@ pub(super) fn run_all_mode_for_user(
             };
             let ((tx, ty), popped_tier, popped_adj) = if let Some(item) = popped {
                 item
+            } else if !world.has_sea {
+                // 隣接候補を取り切った場合だけ。試行上限や時間切れではここに到達しない。
+                exhausted = need_evidence;
+                break;
             } else if has_territory || world.board.support.contains_key(&(user.fid, 0)) {
                 // 隣接候補がない場合、同一海域の対岸沿岸（空き地・交戦敵地）への海越え飛び地塗りを試みる
                 let owned_list = world
