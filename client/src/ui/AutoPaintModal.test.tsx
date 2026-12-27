@@ -206,6 +206,10 @@ describe('AutoPaintModal', () => {
       render(null, container as unknown as Element);
       await mountTargets({ auto_paint_targets: { rects: [], cells: [], alliance_support: false } }, rel);
       expect(find(container)?.getAttribute('checked')).toBeNull();
+      render(null, container as unknown as Element);
+      await mountTargets({ auto_paint_mode: 'all', auto_paint_strategy: 'default' }, rel);
+      expect(container.textContent).toContain('「同盟・保護国支援」がオフ');
+      expect(container.textContent).toContain('同盟未加入の宗主国・保護国も対象');
     }
   });
 

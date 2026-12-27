@@ -10,8 +10,8 @@ pub(in crate::state) enum DefenseBorderTarget {
     AllOuter,
     /// 特定勢力との国境を最優先（防衛方針の勢力指定）
     SingleFaction(u16),
-    /// 交戦中の全敵勢力との国境を最優先（デフォルト方針の戦時用）
-    AllWarOpponents,
+    /// 同盟国・宗主国・保護国を除く国境のみ。交戦相手を優先（デフォルト方針）
+    DefaultBorders,
 }
 
 #[inline]
@@ -24,7 +24,7 @@ fn is_priority_neighbor(
     match border_target {
         DefenseBorderTarget::AllOuter => false,
         DefenseBorderTarget::SingleFaction(tfid) => neighbor_fid == tfid,
-        DefenseBorderTarget::AllWarOpponents => {
+        DefenseBorderTarget::DefaultBorders => {
             neighbor_fid != 0 && wars.contains(&war_pair(fid, neighbor_fid))
         }
     }
@@ -466,6 +466,12 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 if !c.is_land() || c.faction_id != fid || c.layers >= user_reinforce_limit {
                     continue;
                 }
+                // 拡張・奪取で以前の国境が内陸になるため、増分キャッシュ利用時も現在の盤面で判定する。
+                if border_target == DefenseBorderTarget::DefaultBorders
+                    && !super::borders::touches_default_border(tmp_board, x, y, fid)
+                {
+                    continue;
+                }
                 let li = (c.layers as usize).min(AUTO_PAINT_LAYER_BUCKETS - 1);
                 if li < max_layer_idx {
                     layer_buckets[li].push((x, y));
@@ -595,7 +601,7 @@ mod tests {
         let grid = compute_defense_shell_depths(
             &board,
             1,
-            DefenseBorderTarget::AllWarOpponents,
+            DefenseBorderTarget::DefaultBorders,
             &wars,
             &owned,
             &mut || false,
@@ -606,7 +612,7 @@ mod tests {
 
         let mut cache: HashMap<(u16, DefenseBorderTarget), DefenseDepthCacheEntry> = HashMap::new();
         cache.insert(
-            (1, DefenseBorderTarget::AllWarOpponents),
+            (1, DefenseBorderTarget::DefaultBorders),
             DefenseDepthCacheEntry {
                 rev: (1, 0, 0),
                 grid,
@@ -624,7 +630,7 @@ mod tests {
         board.cells[acq1].layers = 1;
         update_defense_cache_on_own_acquisition(&board, 1, 4, 5, 1, 2, 0, &wars, &mut cache);
         let entry = cache
-            .get(&(1, DefenseBorderTarget::AllWarOpponents))
+            .get(&(1, DefenseBorderTarget::DefaultBorders))
             .expect("増分追記中はキャッシュが維持されるべき");
         assert_eq!(entry.rev, (2, 0, 0));
         assert_eq!(entry.incremental_adds, 1);
@@ -638,7 +644,7 @@ mod tests {
         board.cells[acq2].layers = 1;
         update_defense_cache_on_own_acquisition(&board, 1, 9, 5, 2, 3, 0, &wars, &mut cache);
         let entry = cache
-            .get(&(1, DefenseBorderTarget::AllWarOpponents))
+            .get(&(1, DefenseBorderTarget::DefaultBorders))
             .expect("上限未満はキャッシュ維持されるべき");
         assert_eq!(entry.rev, (3, 0, 0));
         assert_eq!(entry.incremental_adds, 2);
@@ -664,7 +670,7 @@ mod tests {
             );
         }
         assert!(
-            !cache.contains_key(&(1, DefenseBorderTarget::AllWarOpponents)),
+            !cache.contains_key(&(1, DefenseBorderTarget::DefaultBorders)),
             "増分追記が閾値に達したら次回フル再計算のためキャッシュ破棄されるべき"
         );
     }
@@ -690,7 +696,7 @@ mod tests {
         let grid = compute_defense_shell_depths(
             &board,
             1,
-            DefenseBorderTarget::AllWarOpponents,
+            DefenseBorderTarget::DefaultBorders,
             &wars,
             &owned,
             &mut || false,
@@ -699,7 +705,7 @@ mod tests {
 
         let mut cache: HashMap<(u16, DefenseBorderTarget), DefenseDepthCacheEntry> = HashMap::new();
         cache.insert(
-            (1, DefenseBorderTarget::AllWarOpponents),
+            (1, DefenseBorderTarget::DefaultBorders),
             DefenseDepthCacheEntry {
                 rev: (1, 0, 0),
                 grid,
@@ -717,7 +723,7 @@ mod tests {
         board.cells[acq].layers = 1;
         update_defense_cache_on_own_acquisition(&board, 1, 9, 6, 1, 2, 0, &wars, &mut cache);
         assert!(
-            !cache.contains_key(&(1, DefenseBorderTarget::AllWarOpponents)),
+            !cache.contains_key(&(1, DefenseBorderTarget::DefaultBorders)),
             "優先国境への初接触時はフル再計算のためキャッシュ破棄されるべき"
         );
     }

@@ -96,7 +96,7 @@ async fn auto_paint_capture_normal_and_core_highlights_all_captured_cells() {
 async fn auto_paint_reinforces_own_cells_up_to_max_layers_when_no_expansion() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
-    // 周囲を海(0)にし、(20, 20) のみ陸地(1)にして拡大先が存在しない盤面を作る
+    // (20, 20) は他勢力と接しており、拡張先の空き地はない
     let mut board = Board::from_terrain(100, 100, &vec![0u8; 100 * 100]);
     let idx = board.idx(20, 20);
     board.cells[idx].terrain = 1;
@@ -104,6 +104,12 @@ async fn auto_paint_reinforces_own_cells_up_to_max_layers_when_no_expansion() {
     board.cells[idx].color_id = 15; // 勢力色(2)とは異なるカスタム色
     board.cells[idx].layers = 8;
     board.cells[idx].set_core(true);
+
+    let neighbor = board.idx(21, 20);
+    board.cells[neighbor].terrain = 1;
+    board.cells[neighbor].faction_id = 2;
+    board.cells[neighbor].layers = 1;
+    board.cells[neighbor].set_core(true);
 
     let state = AppState::new(test_config(), pool, board, params, 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
@@ -200,7 +206,7 @@ async fn auto_paint_reinforces_own_cells_up_to_max_layers_when_no_expansion() {
 
 #[tokio::test]
 async fn auto_paint_prioritizes_expansion_then_reinforces_with_remaining_budget() {
-    // ケースA: 空き地を優先して全て獲得した後、残余予算で自勢力マスを重ね塗りする
+    // ケースA: 空き地を全て獲得しても他勢力と接しなければ残余予算を温存する
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
@@ -255,13 +261,13 @@ async fn auto_paint_prioritizes_expansion_then_reinforces_with_remaining_budget(
             (sum, cnt)
         };
         assert_eq!(owned_count, 3, "先に空き地2マスすべてが拡張されるべきです");
-        assert_eq!(total_layers, 11, "2APで拡張後、残余8APで計8回重ね塗りされるべきです");
+        assert_eq!(total_layers, 3, "国境のない島では重ね塗りしない");
 
         let rem_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-        assert_eq!(rem_ap, 0);
+        assert_eq!(rem_ap, 8);
     }
 
     // ケースB: 戦争中敵地が高コストで予算不足の場合、残余予算で自勢力マスを重ね塗りする
@@ -872,6 +878,12 @@ async fn auto_paint_avoids_starvation_in_reinforce_buckets_and_high_cost_expansi
         let target_idx = board.idx(10, 10);
         board.cells[target_idx].layers = 1;
         board.cells[target_idx].set_core(true);
+
+        let neighbor = board.idx(9, 10);
+        board.cells[neighbor].terrain = 1;
+        board.cells[neighbor].faction_id = 2;
+        board.cells[neighbor].layers = 1;
+        board.cells[neighbor].set_core(true);
 
         let state = AppState::new(test_config(), pool, board, params, 1);
         let now = Utc::now().to_rfc3339();

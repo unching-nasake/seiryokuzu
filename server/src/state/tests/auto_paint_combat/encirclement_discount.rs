@@ -664,7 +664,10 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
-        let mut board = Board::from_terrain(50, 50, &vec![1u8; 50 * 50]);
+        // 拡張先は国境から離れる一方向だけに固定する。
+        let mut terrain = vec![0u8; 50 * 50];
+        terrain[25 * 50 + 20..=25 * 50 + 26].fill(1);
+        let mut board = Board::from_terrain(50, 50, &terrain);
         let base = board.idx(25, 25);
         board.cells[base].faction_id = 1;
         board.cells[base].color_id = 4;
@@ -691,7 +694,7 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
         .await
         .unwrap();
         // AP=10, claim=2, reinforce=1, target_layers=2:
-        // Phase 1(拡張枠5AP): 2マス拡張(4AP消費, 残6AP) -> Phase 2(防衛): 新規2マスを2層化(2AP消費, 残4AP) -> Phase 3(再拡張): 残4APで2マス拡張
+        // 国境は既に上限なので、前半2マス・後半3マスを取得する。
         sqlx::query(
             "INSERT INTO users (id, username, password_hash, ap, faction_id, auto_paint_enabled, auto_paint_reserve_ap, auto_paint_mode, auto_paint_target_layers, auto_paint_strategy, created_at) VALUES (1, 'fall_u', 'h', 10, 1, 1, 0, 'all', 2, 'default', ?)",
         )
@@ -705,8 +708,8 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
             let b = state.board.read();
             let owned: Vec<_> = b.cells.iter().filter(|c| c.faction_id == 1).collect();
             let total_layers: u32 = owned.iter().map(|c| c.layers as u32).sum();
-            assert_eq!(owned.len(), 1 + 4, "Phase 1(2マス) + Phase 3(2マス) = 計4マス拡張されるべき");
-            assert_eq!(total_layers, 2 + 4 + 2, "既存2層 + 新規4マス(1層) + 防衛2回 = 計8層であるべき");
+            assert_eq!(owned.len(), 1 + 5);
+            assert_eq!(total_layers, 2 + 5, "国境以外に重ね塗りしない");
         }
         let rem_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
             .fetch_one(&state.pool)
@@ -715,7 +718,7 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
         assert_eq!(rem_ap, 0, "全10APが無駄なく使い切られるべき");
     }
 
-    // ケース3: 高コスト敵マス(8AP)は予算10APの半分(5AP)を超えても1マス救済で奪取でき、残2APが防衛へ回る
+    // ケース3: 高コスト敵マス(8AP)は予算10APの半分(5AP)を超えても1マス救済で奪取でき、国境が消えたら残2APを温存する
     {
         let pool = init_memory_db().await.unwrap();
         let params = MapGenParams::default_with_seed(1);
@@ -770,13 +773,13 @@ async fn auto_paint_default_war_border_priority_fallback_and_starvation_guard() 
                 "予算半額超(8AP)の高コスト敵中核も1マス救済で奪取できるべき"
             );
             let total_layers = b.cells[b.idx(20, 20)].layers + b.cells[b.idx(21, 20)].layers;
-            assert_eq!(total_layers, 4, "残り2APで防衛重ね塗りが2回行われるべき");
+            assert_eq!(total_layers, 2, "他勢力に接しなくなったら重ね塗りしない");
         }
         let rem_ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
             .fetch_one(&state.pool)
             .await
             .unwrap();
-        assert_eq!(rem_ap, 0);
+        assert_eq!(rem_ap, 2);
     }
 
     // ケース4: target_layers = 1（重ね塗りなし）では100%拡張に使われる

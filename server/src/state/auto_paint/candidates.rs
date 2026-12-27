@@ -1076,6 +1076,12 @@ pub(super) fn overseas_scan_offset(len: usize, round: usize) -> usize {
     (round % blocks) * MAX_OVERSEAS_EVAL_TOTAL
 }
 
+#[derive(Debug)]
+pub(super) enum OverseasStop {
+    Incomplete,
+    Unaffordable,
+}
+
 /// 通常モード用：同一海域の対岸沿岸マス（空き地または交戦中敵地）から、必要AP最小・自勢力沿岸近距離優先で1マスを選ぶ
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pick_best_overseas_candidate<R, F>(
@@ -1093,40 +1099,47 @@ pub(super) fn pick_best_overseas_candidate<R, F>(
     enemy_only: bool,
     effective_target_fid: Option<u16>,
     deferred_set: &HashSet<(usize, usize)>,
-    max_cost_for_step: i64,
-    remaining_ap: i64,
+    cap_ap: i64,
+    check_unaffordable: bool,
     cost_cfg: &CostConfig,
     max_normal_discount_pct: u8,
     discount_state: AutoPaintAttackDiscountState,
     sim_started: std::time::Instant,
     mut eval_cost_fn: F,
     rng: &mut R,
-) -> Option<(usize, usize)>
+) -> Result<Option<(usize, usize)>, OverseasStop>
 where
     R: Rng,
     F: FnMut(usize, usize) -> Option<i64>,
 {
-    let cap_ap = max_cost_for_step.min(remaining_ap);
+    // 予算超過は防衛を見送る根拠にだけ使い、取得候補の順位・探索枠には含めない。
+    let mut unaffordable = false;
     if cap_ap < 0 || (owned_cells.is_empty() && !board.support.contains_key(&(fid, 0))) {
-        return None;
+        return Ok(None);
+    }
+    // 中立地には中核連結港が必要。敵沿岸の奪取資格は別なので距離索引は共有のまま残す。
+    let restrict_neutral = board.disable_alliance_support && !is_invade && !enemy_only;
+    let neutral_only = restrict_neutral && !wars.iter().any(|&(a, b)| a == i64::from(fid) || b == i64::from(fid));
+    if neutral_only && launch_seas.is_empty() {
+        return Ok(None);
     }
     // 同じ勢力でもユーザーごとに探索可能な港が異なる。
     let use_allied_ports = !board.disable_alliance_support && board.support.contains_key(&(fid, 0));
     let query_key = (fid, is_invade, enemy_only, effective_target_fid, use_allied_ports);
     // 割引の累積状態に依存する探索結果は他のユーザーと共有しない。
-    let cacheable = deferred_set.is_empty() && discount_state.is_empty();
+    let cacheable = !check_unaffordable && deferred_set.is_empty() && discount_state.is_empty();
     if cacheable {
         if let Some(&(cached_rev, failed_cap)) = port_cache.none_cap_by_query.get(&query_key) {
             if cached_rev == board_mut_rev && cap_ap <= failed_cap {
-                return None;
+                return Ok(None);
             }
         }
     }
     sea_index.ensure_built(board);
     if !sea_index.has_sea {
-        return None;
+        return Ok(None);
     }
-    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started)?;
+    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started).ok_or(OverseasStop::Incomplete)?;
     let mut all_seas = Vec::new();
     let own_seas = &port_cache.ports_by_faction[&fid].1;
     // 距離索引には孤立沿岸も含む。隣接補給は正式評価と同じ中核連結港で判定する。
@@ -1147,7 +1160,7 @@ where
         &all_seas
     } else { own_seas };
     if sea_ids.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let mut seen_pos: HashSet<(usize, usize)> = HashSet::new();
@@ -1166,10 +1179,16 @@ where
     let mut truncated_by_eval_cap = false;
 
     // 複数海域を一続きの候補列として巡回し、先頭の高コスト候補による毎回の打ち切りを防ぐ。
-    let coasts = sea_ids.iter().filter_map(|sid| sea_index.by_sea.get(sid));
-    let mut remaining: usize = coasts.clone().map(Vec::len).sum();
+    let coasts = sea_ids.iter().filter_map(|&sid| {
+        let neutral_ok = !restrict_neutral || launch_seas.contains(&(fid, sid));
+        if neutral_only && !neutral_ok {
+            return None;
+        }
+        sea_index.by_sea.get(&sid).map(|cells| (cells, neutral_ok))
+    });
+    let mut remaining: usize = coasts.clone().map(|(cells, _)| cells.len()).sum();
     let mut offset = overseas_scan_offset(remaining, scan_round);
-    for cells in coasts.cycle() {
+    for (cells, neutral_ok) in coasts.cycle() {
         if remaining == 0 || timed_out || truncated_by_eval_cap {
             break;
         }
@@ -1188,7 +1207,7 @@ where
                 continue;
             }
             if c.faction_id == 0 {
-                if is_invade || enemy_only {
+                if is_invade || enemy_only || !neutral_ok {
                     continue;
                 }
             } else {
@@ -1205,7 +1224,7 @@ where
             // 安価なAP下限による枝刈りを、補給BFSより先に行う
             let lower_bound =
                 overseas_cell_cost_lower_bound(c, discount_state, cost_cfg, max_normal_discount_pct);
-            if lower_bound > cap_ap {
+            if lower_bound > cap_ap && (!check_unaffordable || unaffordable || best_pos.is_some()) {
                 continue;
             }
             if let Some((best_cost, _)) = best_key {
@@ -1263,6 +1282,7 @@ where
                 continue;
             };
             if eff_cost > cap_ap {
+                unaffordable = true;
                 continue;
             }
             let key = (eff_cost, sea_dist);
@@ -1301,7 +1321,14 @@ where
             .or_insert((board_mut_rev, cap_ap));
     }
 
-    best_pos
+    // 探索の打ち切りや合法な予算超過候補を「拡張先なし」と誤認して防衛に切り替えない。
+    if best_pos.is_none() && (timed_out || truncated_by_eval_cap) {
+        return Err(OverseasStop::Incomplete);
+    }
+    if best_pos.is_none() && check_unaffordable && unaffordable {
+        return Err(OverseasStop::Unaffordable);
+    }
+    Ok(best_pos)
 }
 
 /// 範囲モード用：指定範囲内の非隣接な戦争中敵沿岸マスから、海越え奪取可能かつ必要AP最小の1マスを選ぶ

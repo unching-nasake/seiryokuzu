@@ -9,6 +9,12 @@ use super::sim_context::{
     UserTurnState,
 };
 
+/// 国境接触時の拡張枠。平時は25%、戦時は50%で、端数は拡張側へ切り上げる。
+fn expansion_budget(budget: i64, at_war: bool) -> i64 {
+    let divisor = if at_war { 2 } else { 4 };
+    budget / divisor + i64::from(budget % divisor != 0)
+}
+
 /// 全体モード（`AutoPaintMode::All`）の1ユーザー分シミュレーションを実行する
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_all_mode_for_user(
@@ -78,28 +84,28 @@ pub(super) fn run_all_mode_for_user(
     let h = world.board.height;
     let mut is_invade = effective_strategy == AutoPaintStrategy::Invade;
     let balanced_default = !is_invade && user_reinforce_limit > 1;
-    let initial_budget = turn.budget;
-    let expand_budget_cap = if balanced_default {
-        initial_budget - (initial_budget / 2)
-    } else {
-        initial_budget
-    };
     let mut seed_tried = false;
-    // 基本枠で拡張後、周囲が空き地だけなら防衛を残りの拡張後まで保留する。
+    // 基本枠で拡張後、他勢力と接していなければ防衛を残りの拡張後まで保留する。
     let mut defense_pending = balanced_default;
     // 初手の前に境界を共有キャッシュへ登録し、前半・後半を通じて初接触だけを監視する。
     let mut watching_contact = false;
     if balanced_default && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
         let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
-        if caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()).is_none() {
-            return;
-        }
-        watching_contact = !caches.borders.has_contact(user.fid);
+        let Some(no_contact) = caches.borders.no_contact(
+            &world.board, user.fid, owned, || cfg.is_tick_budget_exceeded(),
+        ) else { return };
+        watching_contact = no_contact;
     }
     let total_passes = if balanced_default { 3 } else { 1 };
     for pass in 0..total_passes {
         let (phase_budget_limit, allow_first_over_cap) = if balanced_default && pass == 0 {
-            (expand_budget_cap, true)
+            // 未接触時は従来の前半枠で開始し、初接触した時点で残りAPを再配分する。
+            let cap = if watching_contact {
+                turn.budget - turn.budget / 2
+            } else {
+                expansion_budget(turn.budget, cfg.has_live_war(user.fid, &world.extinct_set))
+            };
+            (cap, true)
         } else {
             (turn.budget, false)
         };
@@ -111,8 +117,15 @@ pub(super) fn run_all_mode_for_user(
         let mut deferred_set: HashSet<(usize, usize)> = HashSet::new();
         let include_support_only = !world.board.disable_alliance_support;
 
+        // 後半の拡張で候補を探し切った場合だけ、防衛方針と同じ全外周を対象にする。
+        let mut exhausted = false;
         let mut attempts = 0usize;
-        while {
+        loop {
+            let check_fallback = pass == 1 && defense_pending && !include_support_only
+                && turn.budget >= cfg.cost_cfg.reinforce_cost as i64
+                && caches.borders.friendly_only(user.fid);
+            // 保留中の合法候補が1件あれば防衛を見送れる。取得可能な種類の探索だけ続ける。
+            let need_evidence = check_fallback && deferred_set.is_empty();
             let step_min_adj_cost = turn.attack_discount_state.min_adj_cost(
                 is_invade,
                 cfg.cost_cfg.claim_cost as i64,
@@ -120,12 +133,13 @@ pub(super) fn run_all_mode_for_user(
                 cfg.max_normal_discount_pct,
                 cfg.min_enemy_core_raw,
             );
-            turn.budget >= step_min_adj_cost
+            let can_expand = turn.budget >= step_min_adj_cost
                 && turn.remaining_ap >= step_min_adj_cost
                 && (phase_budget_rem >= step_min_adj_cost
-                    || (allow_first_over_cap && expanded_in_phase == 0))
-                && adj_attempts.available()
-        } {
+                    || (allow_first_over_cap && expanded_in_phase == 0));
+            if (!can_expand && !need_evidence) || !adj_attempts.available() {
+                break;
+            }
             attempts += 1;
             if attempts % 64 == 0 && cfg.is_tick_budget_exceeded() {
                 break;
@@ -138,10 +152,13 @@ pub(super) fn run_all_mode_for_user(
             } else {
                 phase_budget_rem.min(turn.budget)
             };
-            // 空き地の最小コスト未満しか残っていない場合は敵候補のみを対象にし、空き地の空振りを防ぐ
-            let enemy_only = is_invade
-                || max_cost_for_step < claim_cost_i64
-                || turn.remaining_ap < claim_cost_i64;
+            let cannot_claim = max_cost_for_step.min(turn.remaining_ap) < claim_cost_i64;
+            if check_fallback && !need_evidence && cannot_claim
+                && !cfg.has_live_war(user.fid, &world.extinct_set)
+            {
+                break;
+            }
+            let enemy_only = is_invade || (!need_evidence && cannot_claim);
             let mut from_overseas = false;
             let popped = if enemy_only {
                 if candidates.has_enemy_for(effective_target_fid, include_support_only) {
@@ -216,6 +233,7 @@ pub(super) fn run_all_mode_for_user(
                 let overseas_port_cache = &mut caches.overseas_port_cache;
                 if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
                 let discount_state = turn.attack_discount_state;
+                let cap = max_cost_for_step.min(turn.remaining_ap);
                 let picked_overseas = pick_best_overseas_candidate(
                     board_ref,
                     sea_coastal_index,
@@ -231,13 +249,15 @@ pub(super) fn run_all_mode_for_user(
                     enemy_only,
                     effective_target_fid,
                     &deferred_set,
-                    max_cost_for_step,
-                    turn.remaining_ap,
+                    cap,
+                    need_evidence,
                     &cfg.cost_cfg,
                     cfg.max_normal_discount_pct,
                     discount_state,
                     cfg.sim_started,
                     |cx, cy| {
+                        #[cfg(test)]
+                        { caches.overseas_evaluations += 1; }
                         let Ok(mut ev) = board_ref.evaluate_action_with_all_and_ports(
                             cx,
                             cy,
@@ -253,8 +273,7 @@ pub(super) fn run_all_mode_for_user(
                         if ev.target_faction == user.fid {
                             return None;
                         }
-                        if discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct)
-                            > max_cost_for_step.min(turn.remaining_ap)
+                        if !need_evidence && discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct) > cap
                         {
                             return None;
                         }
@@ -276,10 +295,11 @@ pub(super) fn run_all_mode_for_user(
                     },
                     rng,
                 );
-                if let Some(pos) = picked_overseas {
+                if let Ok(Some(pos)) = picked_overseas {
                     from_overseas = true;
                     (pos, 3, 0)
                 } else {
+                    exhausted = need_evidence && picked_overseas.is_ok();
                     break;
                 }
             } else {
@@ -358,6 +378,10 @@ pub(super) fn run_all_mode_for_user(
                 }
             }
 
+            #[cfg(test)]
+            if !from_overseas {
+                caches.adjacent_evaluations += 1;
+            }
             let evaluation = world.board.evaluate_action_with_all(
                 tx,
                 ty,
@@ -473,6 +497,7 @@ pub(super) fn run_all_mode_for_user(
             expanded_in_phase += 1;
             adj_attempts.succeed();
 
+            let borders_invalidated = outcome.extinct_ev.is_some();
             if let Some((extinct_fid, cleared_coords)) = outcome.extinct_ev {
                 candidates.remove_enemy_faction(extinct_fid);
                 let mut invalidated_deferred = false;
@@ -567,12 +592,22 @@ pub(super) fn run_all_mode_for_user(
                 deferred_set.clear();
             }
 
+            // 滅亡時は一括解放で境界が失効する。初接触・友好国限定の判定前に現盤面で補う。
+            if borders_invalidated && defense_pending && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+                let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
+                if caches.borders.no_contact(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()).is_none() {
+                    break;
+                }
+            }
+
             // 取得時に更新した境界を参照し、初接触した時点の残予算に通常の配分を適用する。
             if watching_contact && turn.budget >= cfg.cost_cfg.reinforce_cost as i64
                 && caches.borders.has_contact(user.fid)
             {
                 watching_contact = false;
-                phase_budget_rem = turn.budget - turn.budget / 2;
+                phase_budget_rem = expansion_budget(
+                    turn.budget, cfg.has_live_war(user.fid, &world.extinct_set),
+                );
             }
         }
 
@@ -592,27 +627,28 @@ pub(super) fn run_all_mode_for_user(
             break;
         }
         if turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+            if exhausted && !cfg.is_tick_budget_exceeded() {
+                world.run_defense_reinforce_for_user(
+                    cfg, caches, user, user_reinforce_limit, DefenseBorderTarget::AllOuter, turn, rng,
+                );
+                break;
+            }
             if pass != 0 && expanded_in_phase == 0 {
                 break;
             }
             let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
-            match caches.borders.only_neutral(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()) {
+            match caches.borders.no_contact(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()) {
                 None => return,
                 Some(true) if pass == 0 => continue,
                 Some(true) => break,
                 Some(false) => defense_pending = false,
             }
-            let border_target = if cfg.has_live_war(user.fid, &world.extinct_set) {
-                DefenseBorderTarget::AllWarOpponents
-            } else {
-                DefenseBorderTarget::AllOuter
-            };
             world.run_defense_reinforce_for_user(
                 cfg,
                 caches,
                 user,
                 user_reinforce_limit,
-                border_target,
+                DefenseBorderTarget::DefaultBorders,
                 turn,
                 rng,
             );
