@@ -2037,7 +2037,11 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     const version = boardLabelVersionRef.current;
     const wsGen = wsGenRef.current;
     const conn = boardSyncConnSeqRef.current;
+    let missingRows = false;
     const metadataReady = () => {
+      missingRows = (showFactionNames || effectiveOverlayMode !== 0) &&
+        !renderer.hasBoardFactionMetadata(displayMap, showFactionNames);
+      if (missingRows) return false;
       if (!mapDisplayReady(effectiveOverlayMode, showFactionNames,
           displayReady(boardGenerationRef.current, displayMap), displayMap, renderer)) return false;
       if (effectiveOverlayMode !== 4 && effectiveOverlayMode !== 6) return true;
@@ -2049,7 +2053,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     };
     if (!metadataReady()) {
       setMapSaveError('勢力名・配色・外交情報を同期中です。描画の更新後にもう一度保存してください。');
-      ensureMapMetadata(effectiveOverlayMode);
+      ensureMapMetadata(effectiveOverlayMode, missingRows);
       return;
     }
     if (!mapAnchorsReady(showFactionNames, effectiveOverlayMode, diplomacy.protectorates?.length ?? 0,

@@ -2,6 +2,7 @@ import { developmentSequence, canReadDevelopmentRects } from '../shared/developm
 import { developmentInvalidated, mapDevelopmentReady, type MapDevelopment } from './mapDevelopment';
 import { planUploads, type UploadRect } from '../shared/uploadRects';
 import {
+  GPU_SEA_FACTION_ID,
   DEFAULT_BOARD_SIZE,
   DEFAULT_MAX_DEVELOPMENT,
   FactionSummary,
@@ -1395,6 +1396,22 @@ export class BoardGLRenderer {
   }
 
   private appliedDiplomacy?: { factions: Pick<FactionSummary, 'id' | 'color_id'>[]; alliances: object; protectorates: object };
+
+  /** PNG 保存境界でのみ、通知より先に盤面へ現れた勢力を検出する。 */
+  public hasBoardFactionMetadata(rows: ReadonlyMap<number, { name: string }>, names: boolean) {
+    const gpu = this.committedGpu;
+    const ctrl = this.committedCtrl;
+    if (!gpu || this.hasPendingBoardUpload || (ctrl && sabLoadSeq(ctrl) !== this.lastCommittedSabSeq)) return false;
+    let previous = 0;
+    for (let i = 2; i < gpu.length; i += 4) {
+      const id = gpu[i] | (gpu[i + 1] << 8);
+      if (!id || id === previous || id === GPU_SEA_FACTION_ID) continue;
+      const row = rows.get(id);
+      if (!row || (names && !row.name)) return false;
+      previous = id;
+    }
+    return !ctrl || sabLoadSeq(ctrl) === this.lastCommittedSabSeq;
+  }
 
   public hasAppliedFactionColors(rows: ReadonlyMap<number, { color_id: number }>) {
     if (!this.appliedDiplomacy || this.contextLost || this.disposed ||

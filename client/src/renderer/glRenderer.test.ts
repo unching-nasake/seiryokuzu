@@ -1324,6 +1324,24 @@ describe('BoardGLRenderer', () => {
     r.dispose();
   });
 
+  it('建国差分が一覧より先着した時は対象勢力の色反映まで保存を保留する', () => {
+    const r = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 2, 1);
+    const gpu = new Uint8Array([1, 1, 1, 0, 1, 1, 0, 0]);
+    r.uploadFullBoard(gpu, 2, undefined, 1);
+    const rows = new Map([[1, { id: 1, name: 'A', color_id: 3 }]]);
+    const ready = () => r.hasBoardFactionMetadata(rows, true) && r.hasAppliedFactionColors(rows);
+    r.updateFactionMetadata([...rows.values()], 0, new Set());
+    expect(ready()).toBe(true);
+    gpu[6] = 2;
+    r.uploadFullBoard(gpu, 2, undefined, 1);
+    expect(ready()).toBe(false);
+    rows.set(2, { id: 2, name: 'B', color_id: 7 });
+    expect(ready()).toBe(false);
+    r.updateFactionMetadata([...rows.values()], 0, new Set());
+    expect(ready()).toBe(true);
+    r.dispose();
+  });
+
   it('開発度書込中の復旧は実描画まで待機する', () => {
     const { gl } = createMockGl();
     const { canvas, emit } = createMockCanvas(gl);

@@ -1774,8 +1774,9 @@ export function useMetadataSync({
     displayFactions,
     changeFactionDisplay: display.change,
     displayReady: display.ready,
-    ensureMapMetadata(mode: number) {
-      display.ensure();
+    ensureMapMetadata(mode: number, missingRows = false) {
+      if (missingRows) display.refresh();
+      else display.ensure();
       if (mode !== 4 && mode !== 6) return;
       const d = stateRef.current.diplomacy;
       if (pendingDiplomacy.current !== diplomacyGenRef.current && diplomacyTimerRef.current === null &&
