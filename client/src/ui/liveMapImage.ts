@@ -1,4 +1,4 @@
-import type { MapDevelopment } from '../renderer/mapDevelopment';
+import { mapDevelopmentToken, type MapDevelopment } from '../renderer/mapDevelopment';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { downloadBlob } from '../shared/logExport';
@@ -46,6 +46,7 @@ export async function saveLiveMapImage(
 ): Promise<void> {
   const revision = renderer.boardRevision;
   const mode = renderer.overlayMode;
+  const token = mode === 7 && development ? mapDevelopmentToken(development) : undefined;
   const devRevision = renderer.developmentRevision;
   const filename = `seiryokuzu-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
   const { image, cam, overlayMode } = renderer.captureNeutralMap(development);
@@ -74,7 +75,8 @@ export async function saveLiveMapImage(
   if (!blob) throw new Error('PNGに変換できません');
   if (!isCurrent() || renderer.boardRevision !== revision || renderer.overlayMode !== mode ||
       renderer.hasPendingBoardUpload || (mode === 7 &&
-        (renderer.hasPendingDevelopmentUpload || renderer.developmentRevision !== devRevision))) {
+        (!development || !token || token !== mapDevelopmentToken(development) ||
+         renderer.hasPendingDevelopmentUpload || renderer.developmentRevision !== devRevision))) {
     throw new Error('保存中に盤面が変わりました');
   }
   downloadBlob(filename, blob);

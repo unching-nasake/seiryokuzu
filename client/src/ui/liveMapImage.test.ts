@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { beginMapDevelopment, noteMapDevelopment } from '../renderer/mapDevelopment';
 import type { BoardGLRenderer } from '../renderer/glRenderer';
 import { downloadBlob } from '../shared/logExport';
 import { renderFactionLabels2d } from '../shared/factionLabels';
@@ -58,9 +59,13 @@ it('同期待ち・キャンバス失敗・変換失敗・変換中の変更は�
     overlayMode: 1, boardRevision: 1, hasPendingDevelopmentUpload: false,
     captureNeutralMap: vi.fn(() => ({ image: { width: 1, height: 1 }, overlayMode: 1 })),
   };
+  const cells = new Uint8Array(1);
+  const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+  beginMapDevelopment(cells, source);
+  noteMapDevelopment(cells, source, true);
   let current = true;
   const save = () => saveLiveMapImage(renderer as unknown as BoardGLRenderer,
-    [], new Map(), [], false, () => current);
+    [], new Map(), [], false, () => current, { cells, ...source, conn: 1 });
   renderer.captureNeutralMap.mockImplementationOnce(() => { throw new Error('同期中'); });
   await expect(save()).rejects.toThrow('同期中');
   canvas.getContext.mockReturnValueOnce(null);
@@ -85,6 +90,15 @@ it('同期待ち・キャンバス失敗・変換失敗・変換中の変更は�
   await expect(stale).rejects.toThrow('盤面が変わりました');
   expect(downloadBlob).not.toHaveBeenCalled();
   renderer.hasPendingDevelopmentUpload = false;
+  for (const recovered of [false, true]) {
+    const pending = save();
+    noteMapDevelopment(cells, source, false);
+    if (recovered) noteMapDevelopment(cells, source, true);
+    finish(blob);
+    await expect(pending).rejects.toThrow('盤面が変わりました');
+    expect(downloadBlob).not.toHaveBeenCalled();
+    noteMapDevelopment(cells, source, true);
+  }
   const retry = save();
   finish(blob);
   await retry;

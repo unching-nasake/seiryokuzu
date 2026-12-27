@@ -22,12 +22,20 @@ export function noteMapDevelopment(cells: Uint8Array, source: Source, ready: boo
   const current = snapshots.get(cells);
   if (current && current.snapshotGen === source.snapshotGen &&
       current.bufferGen === source.bufferGen && current.wsGen === source.wsGen &&
-      current.wsConnSeq === source.wsConnSeq) current.ready = ready;
+      current.wsConnSeq === source.wsConnSeq) {
+    if (!ready) snapshots.set(cells, { ...current, ready: false });
+    else current.ready = true;
+  }
 }
 
 // タイムラプスなどライブ同期の管理外にある配列には適用しない。
 export function developmentInvalidated(cells: Uint8Array | null) {
   return !!cells && snapshots.get(cells)?.ready === false;
+}
+
+// 同じ接続・配列で失効後に再受理しても撮影時の正本とは区別する。
+export function mapDevelopmentToken(source: MapDevelopment) {
+  return mapDevelopmentReady(source) ? snapshots.get(source.cells) : undefined;
 }
 
 export function mapDevelopmentReady({ cells, bufferGen, wsGen, conn }: MapDevelopment) {
