@@ -240,6 +240,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
                     HeaderName::from_static("x-expected-entity-generation"),
                     HeaderName::from_static("x-expected-faction-id"),
                     HeaderName::from_static("x-alliance-generation"),
+                    HeaderName::from_static("x-secession-board-id"),
                     HeaderName::from_static("x-expected-user-id"),
                     HeaderName::from_static("x-expected-request-id"),
                     HeaderName::from_static("x-confirmed-names"),

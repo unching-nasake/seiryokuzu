@@ -146,6 +146,7 @@ export function FactionSecessionPanel({
     if (!confirmed) return;
 
     const attempt = beginPendingSecession({
+      boardId: secedePreview?.board_id,
       generation: secedePreview?.board_generation,
       userId,
       originFactionId: myFactionId,
@@ -174,7 +175,8 @@ export function FactionSecessionPanel({
         secedeColorId,
         confirmed.apCost,
         confirmed.confirmationToken,
-        attempt.generation
+        attempt.generation,
+        attempt.boardId
       );
       await finishSuccess(
         formatSecessionSuccessMessage({

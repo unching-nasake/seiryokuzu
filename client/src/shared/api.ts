@@ -558,17 +558,19 @@ export const api = {
     color_id: number,
     expected_ap_cost: number,
     confirmation_token: string,
-    generation?: string
+    generation?: string,
+    boardId?: string
   ) => {
     try {
       const result = await request<SecessionResult>(`/api/factions/${factionId}/secede`, {
         method: 'POST',
+        ...(boardId && { headers: { 'X-Secession-Board-Id': boardId } }),
         body: JSON.stringify({ name, color_id, expected_ap_cost, confirmation_token }),
       });
       const counts = [result?.seceded_cells, result?.core_count, result?.fixed_core_count, result?.random_core_count];
       if (!result || !Number.isSafeInteger(result.id) || result.id <= 0 || result.id === factionId ||
           result.name !== name || result.color_id !== color_id || result.origin_faction_id !== factionId ||
-          !generation || result.board_generation !== generation ||
+          (boardId ? result.board_id !== boardId : !generation || result.board_generation !== generation) ||
           counts.some(n => !Number.isSafeInteger(n) || n < 0) || !result.seceded_cells ||
           result.core_count !== result.fixed_core_count + result.random_core_count ||
           result.core_count > result.seceded_cells || typeof result.origin_extinct !== 'boolean' ||
