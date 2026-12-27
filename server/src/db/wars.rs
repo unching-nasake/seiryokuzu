@@ -566,13 +566,20 @@ async fn join(
                AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
         );
-        sqlx::query(sqlx::AssertSqlSafe(insert_wait_sql))
+        let waiting = sqlx::query(sqlx::AssertSqlSafe(insert_wait_sql))
             .bind(war)
             .bind(joiner)
             .bind(joiner_attacking)
             .bind(auto_defense)
             .execute(&mut *db)
-            .await?;
+            .await?.rows_affected();
+        // 未参戦席には既存の交戦・待機がない。署名済みの予約は対象を固定したまま残す。
+        if n > 0 || waiting > 0 {
+            sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND EXISTS(
+              SELECT 1 FROM joint_fronts WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)
+                AND rep_a IN (sender,recipient) AND rep_b IN (sender,recipient))")
+                .bind(war).bind(joiner).execute(&mut *db).await?;
+        }
         sqlx::query("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?")
             .bind(war)
             .bind(joiner)
@@ -584,12 +591,7 @@ async fn join(
              (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1) RETURNING id")
             .bind(war).fetch_all(&mut *db).await?;
         broken.sort_unstable();
-        sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND EXISTS(
-          SELECT 1 FROM war_joint WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)
-            AND rep_a IN (sender,recipient) AND rep_b IN (sender,recipient))")
-            .bind(war).bind(joiner)
-            .execute(&mut *db)
-            .await?;
+
     }
     Ok((n, broken))
 }

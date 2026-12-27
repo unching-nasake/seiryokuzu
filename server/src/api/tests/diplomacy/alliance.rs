@@ -523,6 +523,26 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
 }
 
 #[tokio::test]
+async fn late_allies_wait_invalidates_only_unsigned_offer() {
+    use WarAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,1,"2026").await.unwrap();
+    let op = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(op("tok_z", Propose).await.status(), StatusCode::OK);
+    sqlx::query("INSERT INTO diplomacy_truces VALUES(1,2,3,5,'2026')").execute(&state.pool).await.unwrap();
+    let run = |t, action| alliance_op(&state, addr, &generation, t, action);
+    assert_eq!(run("tok_y", AllianceAction::Apply { alliance_id:1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", AllianceAction::Review { request_id:1, approve:true }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", Respond { offer_id:1, accept:true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_wait").fetch_one(&state.pool).await.unwrap(),1);
+    assert_eq!(op("tok_z", Propose).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", Respond { offer_id:2, accept:true }).await.status(), StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM signed_schedule_pairs").fetch_one(&state.pool).await.unwrap(),2);
+}
+
+#[tokio::test]
 async fn late_allies_approval_updates_cached_campaign_and_defends_against_solo() {
     use AllianceAction::*;
     for attacking in [true, false] {
