@@ -198,9 +198,36 @@ async fn inland_bridge_opens_remote_joint_port_on_manual_commit() {
     ).execute(&pool).await.unwrap();
     let state = AppState::new(test_config(), pool, board, MapGenParams::default_with_seed(1), 1);
     *state.phase_override.write() = Some(SeasonPhase::Active);
+    let state = std::sync::Arc::new(state);
+    let get = || crate::api::get_board_encirclement(
+        axum::extract::ConnectInfo("127.0.0.1:42".parse().unwrap()),
+        axum::extract::State(state.clone()), Default::default(),
+    );
+    let before = axum::body::to_bytes(get().await.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&before).contains("[180,3,2]"));
+    let mut events = state.broadcast_tx.subscribe();
+    for x in [89, 91] {
+        let reply = process_cell_action_for_user(&state, "127.0.0.3", 3, ClientActionMsg {
+            expected_faction_id: Some(3), color_id: 3, ..paint(x, 9)
+        }).await;
+        assert_eq!(reply[1], STATUS_OK);
+        while let Ok(frame) = events.try_recv() {
+            assert!(!String::from_utf8_lossy(&frame).contains("encirclement_changed"));
+        }
+    }
     let response = process_cell_action_for_user(&state, "127.0.0.1", 1, paint(4, 4)).await;
     assert_eq!(response[1], STATUS_OK);
     assert!(state.board.read().cell_encirclement.is_empty());
+    let after = axum::body::to_bytes(get().await.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(json["supply_cut_cells"], serde_json::json!([]));
+    assert_eq!(json["cells"], serde_json::json!([]));
+    let mut versions = Vec::new();
+    while let Ok(frame) = events.try_recv() {
+        let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+        if event["type"] == "encirclement_changed" { versions.push(event["board_version"].clone()); }
+    }
+    assert_eq!(versions, vec![json["board_version"].clone()]);
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM cell_encirclement WHERE cell_idx=180")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(remaining, 0);

@@ -825,8 +825,8 @@ pub async fn confirm_abandon_territory(
             }
         }
 
-        if !removed_enc.is_empty() || !state.board.read().cell_encirclement.is_empty() {
-            state.broadcast_event_frame(encode_event_json(r#"{"type":"encirclement_changed"}"#));
+        if sync_plan.changed() {
+            state.broadcast_encirclement_changed();
         }
         let mut affected = vec![faction_id];
         if rules.protectorate_point_tribute_pct > 0 {

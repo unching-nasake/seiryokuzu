@@ -189,6 +189,14 @@ impl AppState {
         let _ = self.broadcast_tx.send(Bytes::from(payload));
     }
 
+    /// 確定済みの最終差分版を通知し、別キューからの差分到着と照合できるようにする。
+    pub fn broadcast_encirclement_changed(&self) {
+        let version = self.snapshot_version.load(std::sync::atomic::Ordering::Acquire);
+        self.broadcast_event_frame(crate::protocol::encode_event_json(
+            &format!(r#"{{"type":"encirclement_changed","board_version":{version}}}"#),
+        ));
+    }
+
     /// 全クライアントへ高頻度盤面差分フレームをゼロコピーでブロードキャストする
     pub fn broadcast_diff_frame(&self, payload: Vec<u8>) {
         let _ = self.broadcast_diff_tx.send(Bytes::from(payload));
