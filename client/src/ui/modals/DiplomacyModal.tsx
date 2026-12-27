@@ -187,7 +187,7 @@ export function DiplomacyModal({
                           </>
                         )}
                         <td style={{ color: 'var(--text-muted)' }}>
-                          {new Date(w.started_at).toLocaleString('ja-JP')}
+                          {/^\d+$/.test(w.started_at) ? '開戦日時不明' : new Date(w.started_at).toLocaleString('ja-JP')}
                         </td>
                       </tr>
                     );

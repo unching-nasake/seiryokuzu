@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+import { campaignStart, ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+
+it('旧シーズン番号を日時にせず、開戦履歴か宣戦ペアから復元する', () => {
+  const c: Campaign = { id: 5, attacker: 3, defender: 1, started_at: '1',
+    attack_name: null, defense_name: null, members: [], waiting: [], offers: [] };
+  const at = '2026-12-26T13:45:12.123456789Z';
+  const pair = { war_id: 5, faction_a: 1, faction_b: 3, started_at: at };
+  expect(campaignStart(c, [{ ...pair, faction_a: 2 }])).toBe('');
+  expect(campaignStart(c, [{ ...pair, started_at: '1' }])).toBe('');
+  expect(campaignStart(c, [pair])).toBe(at);
+  c.history = [{ at, entrant: null, attack_alliance: 0, defense_alliance: 0, round: 1, peak: 2, world: 0 }];
+  expect(campaignStart(c, [])).toBe(at);
+  expect(campaignStart({ ...c, started_at: '2026-12-25T12:00:00Z' }, [])).toBe('2026-12-25T12:00:00Z');
+});
 
 it('侵略側は宣戦国、防衛側は被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
   const members = [1, 2, 3, 4, 5].map(id => ({ id, attacking: Number(id === 2 || id === 5) }));
