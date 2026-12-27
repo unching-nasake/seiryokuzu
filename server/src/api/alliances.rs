@@ -1013,6 +1013,16 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         if !is_create_join {
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
+            let joining_name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
+                .bind(joining).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
+            let existing_users: Vec<i64> = sqlx::query_scalar(
+                "SELECT user_id FROM faction_members WHERE faction_id IN
+                 (SELECT m.faction_id FROM alliance_members m
+                  JOIN factions f ON f.season_id=m.season_id AND f.id=m.faction_id AND f.is_extinct=0
+                  WHERE m.season_id=?1 AND m.alliance_id=?2 AND m.faction_id!=?3)")
+                .bind(season).bind(id).bind(joining)
+                .fetch_all(&mut *tx).await.map_err(db_err)?;
+            notify_all(existing_users, "同盟加盟", format!("「{joining_name}」が同盟に加盟しました。"));
             let join_payload = serde_json::json!({
                 "alliance_id": id,
                 "name": alliance_name,
@@ -1046,7 +1056,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     insert_player_log(&mut *tx, log).await.map_err(db_err)?;
     for (users, title, body) in &notices {
         // 申請通知は受信時の所属を履歴取得時にも照合する。
-        let scope = if request_action { recipient } else { None };
+        let scope = if request_action && *title != "同盟加盟" { recipient } else { None };
         let rows = AppState::build_bulk_user_notifications(users, "faction", title, body, None, scope, Some(uid));
         crate::db::insert_user_notifications_in_tx(&mut tx, season, &rows).await.map_err(db_err)?;
     }
@@ -1076,7 +1086,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     }
     for (mut users, title, body) in notices {
         users.retain(|&id| id != uid);
-        if request_action {
+        if request_action && title != "同盟加盟" {
             state.send_event_to_users(&users, encode_event_json(r#"{"type":"alliance_request_notice"}"#));
             continue;
         }

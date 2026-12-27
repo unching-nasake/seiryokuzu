@@ -1072,7 +1072,7 @@ export const NOTIFICATION_CATEGORY_TABS: ReadonlyArray<NotificationCategoryTab> 
 
 // 保存済みの同盟通知も分類できるよう、サーバーの notif_category_case_sql と揃える。
 const allianceFactionTitles = new Set([
-  '同盟招待', '同盟脱退', '同盟除名', '同盟解散', '盟主交代',
+  '同盟招待', '同盟加盟', '同盟脱退', '同盟除名', '同盟解散', '盟主交代',
   '同盟加盟申請', '同盟加盟申請の結果', '同盟加盟申請の取り下げ',
   '保護国化の提案', '保護の要請', '保護国提案の却下', '保護国提案の取り下げ',
   '保護国関係の成立', '保護国関係の解除',

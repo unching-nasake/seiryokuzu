@@ -10,7 +10,7 @@ pub const MAX_NOTIF_TOTAL: usize = (MAX_NOTIF_PER_CATEGORY as usize) * 4;
 macro_rules! notif_category_case_sql {
     () => {
         "CASE \
-            WHEN kind = 'faction' AND title IN ('同盟招待', '同盟脱退', '同盟除名', '同盟解散', '盟主交代', \
+            WHEN kind = 'faction' AND title IN ('同盟招待', '同盟加盟', '同盟脱退', '同盟除名', '同盟解散', '盟主交代', \
                 '同盟加盟申請', '同盟加盟申請の結果', '同盟加盟申請の取り下げ', \
                 '保護国化の提案', '保護の要請', '保護国提案の却下', '保護国提案の取り下げ', '保護国関係の成立', '保護国関係の解除') THEN 'diplomacy' \
             WHEN kind = 'war' AND title IN ('参戦要請', '防衛参戦要請', '同盟国の防衛', '同盟防衛', '保護国の防衛') THEN 'diplomacy' \
