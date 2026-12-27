@@ -58,7 +58,8 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v38: 復旧後の生存席から実交戦・待機双方の署名範囲を解決する。
 // v39: 自動塗りを温存方式に統一し、割合設定を100 AP温存へ移行する。
 // v40: 要対応通知に提案ごとの識別子を保存する。旧通知の識別子は推測しない。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 40;
+// v41: 参戦要請の最終送信時刻を戦役名簿に保存する。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 41;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -131,6 +132,15 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         ).fetch_one(&mut *conn).await?;
         if !exists {
             sqlx::query("ALTER TABLE user_notifications ADD COLUMN proposal_id INTEGER")
+                .execute(&mut *conn).await?;
+        }
+    }
+    if version < 41 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('war_members') WHERE name='join_requested_at_ms')",
+        ).fetch_one(&mut *conn).await?;
+        if !exists {
+            sqlx::query("ALTER TABLE war_members ADD COLUMN join_requested_at_ms INTEGER")
                 .execute(&mut *conn).await?;
         }
     }

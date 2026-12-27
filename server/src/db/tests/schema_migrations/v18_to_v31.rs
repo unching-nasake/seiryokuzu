@@ -2318,6 +2318,24 @@ async fn migrate_schema_v39_preserves_reserves_and_enabled_flags() {
 }
 
 #[tokio::test]
+async fn migrate_schema_v41_keeps_unrequested_candidates() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE war_members DROP COLUMN join_requested_at_ms",
+        "INSERT INTO campaigns(id,season_id,origin,target,started_at) VALUES(1,1,1,2,'x')",
+        "INSERT INTO war_members(war_id,fid,name,attacking,joined) VALUES(1,3,'旧候補',1,0)",
+        "PRAGMA user_version=40",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let row: (String, i64, Option<i64>) = sqlx::query_as(
+        "SELECT name,joined,join_requested_at_ms FROM war_members WHERE war_id=1 AND fid=3",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(row, ("旧候補".into(), 0, None));
+}
+
+#[tokio::test]
 async fn migrate_schema_v40_keeps_legacy_notification_unidentified() {
     let pool = init_memory_db().await.unwrap();
     for sql in [

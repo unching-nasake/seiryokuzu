@@ -48,7 +48,6 @@ impl AppState {
         self.ceasefire_accept_cooldown.clear();
         self.ceasefire_cancel_cooldown.clear();
         self.campaign_ceasefire_reject_cooldown.clear();
-        self.campaign_join_request_cooldown.clear();
         self.campaign_ceasefire_cancel_cooldown.clear();
         self.empty_cession_seasons.clear();
         self.cession_hints.lock().clear();
@@ -101,8 +100,6 @@ impl AppState {
             .retain(|&(from_fid, to_fid), _| from_fid != faction_id && to_fid != faction_id);
         self.campaign_ceasefire_reject_cooldown
             .retain(|&(_, fid, other), _| fid != faction_id && other != faction_id);
-        self.campaign_join_request_cooldown
-            .retain(|&(_, recipient), _| recipient != faction_id);
         self.campaign_ceasefire_cancel_cooldown
             .retain(|&(_, fid, other), _| fid != faction_id && other != faction_id);
         self.cession_reject_cooldown

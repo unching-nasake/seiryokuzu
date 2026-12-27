@@ -213,6 +213,66 @@ async fn replacement_front_needs_a_new_signature_and_effective_tick() {
 }
 
 #[tokio::test]
+async fn join_request_cooldown_survives_restart_and_rolls_back_with_notice() {
+    let (state, _, _) = alliance_fixture().await;
+    for id in [4, 5] {
+        let token = format!("tok_{id}");
+        insert_test_user(&state.pool, &token, &token).await;
+        sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+            VALUES(?1,1,?2,?1,?1,'x')").bind(id).bind(&token).execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE users SET faction_id=?1 WHERE id=?1").bind(id).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(?1,?1,'x')")
+            .bind(id).execute(&state.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,1,4)")
+        .execute(&state.pool).await.unwrap();
+    let pool = state.pool.clone();
+    let war = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let other = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(),1,1,5,"2026").await.unwrap();
+    async fn send(s: &AppState, war: i64, uid: i64, recipient: i64, ms: i64) -> Response {
+        let headers = auth_headers(if uid == 1 { "tok_x" } else { "tok_4" });
+        campaigns::change(s, &headers, uid, war, WarAction::RequestJoin { recipient }, || ms)
+            .await.unwrap_or_else(|r| r)
+    }
+    let counts = || sqlx::query_as::<_, (i64,i64)>(
+        "SELECT (SELECT count(*) FROM user_notifications),(SELECT count(*) FROM player_logs)",
+    ).fetch_one(&pool);
+    assert_eq!(send(&state, war, 1, 3, 0).await.status(), StatusCode::OK);
+    assert_eq!(send(&state, other, 1, 3, 0).await.status(), StatusCode::OK);
+    assert_eq!(send(&state, war, 1, 4, 0).await.status(), StatusCode::OK);
+    assert!(crate::db::wars::join_invited(&mut *pool.acquire().await.unwrap(),1,war,4,"2026").await.unwrap());
+    drop(state);
+    let state = AppState::new(test_config(), pool.clone(), Board::from_terrain(100,100,&vec![1;10000]),
+        MapGenParams::default_with_seed(1),1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let before = counts().await.unwrap();
+    let retry = send(&state, war, 4, 3, 30_000).await;
+    assert_eq!(retry.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(retry.into_body(),4096).await.unwrap(),
+    ).unwrap();
+    assert_eq!(body["code"], "join_request_cooldown");
+    assert_eq!(body["retry_after_ms"], 270_000);
+    assert_eq!(counts().await.unwrap(), before);
+    sqlx::query("CREATE TRIGGER fail_request BEFORE INSERT ON user_notifications
+        BEGIN SELECT RAISE(ABORT,'test'); END").execute(&pool).await.unwrap();
+    assert_eq!(send(&state, war, 4, 3, 300_000).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(counts().await.unwrap(), before);
+    sqlx::query("DROP TRIGGER fail_request").execute(&pool).await.unwrap();
+    assert_eq!(send(&state, war, 4, 3, 300_000).await.status(), StatusCode::OK);
+    assert_eq!(counts().await.unwrap(), (before.0+1, before.1+1));
+    sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=?").bind(war).execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_members WHERE war_id=?")
+        .bind(war).fetch_one(&pool).await.unwrap(), 0);
+    assert_eq!(send(&state, war, 4, 3, 310_000).await.status(), StatusCode::CONFLICT);
+    // 新シーズンでは旧シーズンの戦役を指定できない。
+    let next = AppState::new(test_config(), pool.clone(), Board::from_terrain(100,100,&vec![1;10000]),
+        MapGenParams::default_with_seed(1),2);
+    *next.phase_override.write() = Some(SeasonPhase::Active);
+    assert!(!send(&next, other, 1, 3, 310_000).await.status().is_success());
+}
+
+#[tokio::test]
 async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
     let (state, addr) = two_leaders().await;
     insert_test_user(&state.pool, "tok_z", "tok_z").await;

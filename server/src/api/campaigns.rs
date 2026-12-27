@@ -28,19 +28,20 @@ pub async fn change_campaign(
         Err(r) => return r,
     };
     run_uncancellable_mutation(async move {
-        match change(&state, &headers, uid, war, action).await {
+        match change(&state, &headers, uid, war, action, || chrono::Utc::now().timestamp_millis()).await {
             Ok(r) | Err(r) => r,
         }
     })
     .await
 }
 
-async fn change(
+pub(super) async fn change(
     state: &AppState,
     headers: &HeaderMap,
     uid: i64,
     war: i64,
     action: WarAction,
+    now_ms: impl FnOnce() -> i64,
 ) -> Result<Response, Response> {
     let _guard = state.action_mutex.lock().await;
     ensure_active_phase(state.current_phase(), "戦争操作")?;
@@ -66,8 +67,8 @@ async fn change(
     }
     if let WarAction::RequestJoin { recipient } = action {
         // 開戦時の同盟席が残り、この戦線で交戦中の同陣営からだけ要請できる。
-        let (attacking, name, target): (bool, String, String) = sqlx::query_as(
-            "SELECT a.attacking, f.name, t.name FROM war_roster a
+        let (attacking, name, target, last): (bool, String, String, Option<i64>) = sqlx::query_as(
+            "SELECT a.attacking, f.name, t.name, b.join_requested_at_ms FROM war_roster a
              JOIN war_roster b ON b.war_id=a.war_id AND b.attacking=a.attacking
                  AND b.alliance_id=a.alliance_id
              JOIN factions f ON f.id=a.fid AND f.season_id=?1 AND f.is_extinct=0
@@ -85,15 +86,22 @@ async fn change(
         {
             return Err(stale());
         }
-        let key = (war, recipient);
-        if let Some(remain) = remaining_cooldown_secs(
-            &state.campaign_join_request_cooldown, &key,
-            crate::state::CAMPAIGN_JOIN_REQUEST_COOLDOWN_SECS,
-        ) {
-            return Err(api_err(StatusCode::TOO_MANY_REQUESTS, format!(
-                "この同盟国には要請済みです。あと{}で再送できます", format_cooldown_remaining(remain)
-            )));
+        // BEGIN IMMEDIATE 下で判定し、通知・ログと一緒に確定する。戦役終了時は名簿とともに消える。
+        let now = now_ms();
+        let interval = crate::state::CAMPAIGN_JOIN_REQUEST_COOLDOWN_SECS as i64 * 1000;
+        if let Some(last) = last {
+            let remaining = last.saturating_add(interval).saturating_sub(now);
+            if remaining > 0 {
+                let seconds = remaining.saturating_add(999) / 1000;
+                return Err((StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({
+                    "code": "join_request_cooldown", "retry_after_ms": remaining,
+                    "error": format!("この同盟国には要請済みです。あと{}で再送できます",
+                        format_cooldown_remaining(seconds)),
+                }))).into_response());
+            }
         }
+        sqlx::query("UPDATE war_members SET join_requested_at_ms=? WHERE war_id=? AND fid=?")
+            .bind(now).bind(war).bind(recipient).execute(&mut *tx).await.map_err(db)?;
         let recipients: Vec<i64> = sqlx::query_scalar(
             "SELECT m.user_id FROM faction_members m JOIN factions f ON f.id=m.faction_id
              WHERE f.id=? AND (m.user_id=f.leader_user_id OR m.is_vice_leader)",
@@ -113,10 +121,9 @@ async fn change(
         );
         crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
-        state.campaign_join_request_cooldown.insert(key, std::time::Instant::now());
         // 要請では戦況を更新しない。宛先以外への再取得通知も不要。
         send_campaign_notice(state, war, &recipients, title, body, "war", true);
-        return Ok(Json(serde_json::json!({"ok":true})).into_response());
+        return Ok(Json(serde_json::json!({"ok":true, "retry_after_ms":interval})).into_response());
     }
     let now = crate::db::now_rfc3339();
     let joining = matches!(action, WarAction::Join { .. });
