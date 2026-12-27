@@ -801,8 +801,24 @@ pub async fn list<'e>(
 ) -> Result<Vec<Value>, sqlx::Error> {
     // SQLite のサブクエリ境界では JSON の型情報が失われるため、配列を明示する。
     // v33 の既存トリガーが保存した history / members は配列・文字列の両方を読み取る。
-    let rows=sqlx::query_scalar::<_,String>("SELECT json_object(
-        'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',c.started_at,
+    // 開戦と同時に統合された旧戦線だけ、固有の宣戦記録を読み取り時に補う。
+    // 正常な日時にはイベントを検索しない。元データや停戦確認用の日時は更新しない。
+    let rows=sqlx::query_scalar::<_,String>("WITH declarations AS MATERIALIZED (
+        SELECT faction_a,faction_b,json_extract(payload_json,'$.war_id') wid,
+               CASE WHEN count(*)=1 AND julianday(created_at) IS NOT NULL AND created_at LIKE '____-__-__T%'
+                    THEN created_at END opened
+        FROM timelapse_events
+        WHERE season_id=?1 AND kind='war_declared' AND json_valid(payload_json)
+          AND json_extract(payload_json,'$.attacker')=faction_a
+          AND json_extract(payload_json,'$.defender')=faction_b
+        GROUP BY faction_a,faction_b,json_extract(payload_json,'$.war_id')
+    )
+    SELECT json_object(
+        'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',
+        CASE WHEN c.started_at=cast(?1 AS TEXT) AND g.parent IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)
+             THEN coalesce((SELECT opened FROM declarations WHERE wid=c.id AND faction_a=c.origin AND faction_b=c.target),c.started_at)
+             ELSE c.started_at END,
         'attack_name',c.attack_name,'defense_name',c.defense_name,
         'history',json((SELECT json_group_array(json(event)) FROM
             (SELECT event FROM campaign_events WHERE war_id=c.id ORDER BY id))),
@@ -813,6 +829,11 @@ pub async fn list<'e>(
           'history',json((SELECT json_group_array(json(event)) FROM
              (SELECT event FROM campaign_events WHERE war_id=-g.parent ORDER BY id))),
           'archived',json((SELECT json_group_array(json_replace(archived,
+             '$.started_at',CASE WHEN archived->>'$.started_at'=cast(?1 AS TEXT)
+               AND json_array_length(json_extract(archived,'$.history'))=0
+               THEN coalesce((SELECT opened FROM declarations WHERE wid=campaign_groups.war_id
+                    AND wid=archived->>'$.id' AND faction_a=archived->>'$.attacker' AND faction_b=archived->>'$.defender'),
+                    archived->>'$.started_at') ELSE archived->>'$.started_at' END,
              '$.history',json(json_extract(archived,'$.history')),
              '$.members',json(json_extract(archived,'$.members')))) FROM campaign_groups
              WHERE parent=g.parent AND archived IS NOT NULL))) END,
@@ -843,7 +864,7 @@ pub async fn list<'e>(
         'offers',json((SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id)))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
-          WHERE c.season_id=? AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
+          WHERE c.season_id=?1 AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
           OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)
           OR EXISTS(SELECT 1 FROM war_members WHERE war_id=c.id AND protectorate_id IS NOT NULL)) ORDER BY c.id DESC")
         .bind(season).fetch_all(exec).await?;
