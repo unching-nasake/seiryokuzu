@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
+import * as encirclement from './gameWorkers/encirclementSync';
+import * as sound from '../../shared/sound';
 import { syncSeaSupplySupport } from './gameWorkers/encirclementSync';
 import { buildEncirclementTicksMap } from '../../shared/encirclement';
 import { resolveTimelapseFactionsForFrame } from '../../shared/timelapse';
@@ -530,6 +532,59 @@ describe('useGameWorkers Worker 起動失敗と解放', () => {
     vi.stubGlobal('Worker', FakeWorker);
     return { doc, fakeWindow, workers, winListeners, docListeners };
   }
+
+  it.each(['http', 'ws', 'lost'])('包囲の成立と陥落間近のFX・SEは現行盤面で一度ずつ %s', async order => {
+    const { doc } = setupDomAndWorkerMock(url => ({
+      url, onmessage: null, onerror: null, postMessage: vi.fn(), terminate: vi.fn(),
+    }));
+    const container = doc.body as unknown as Element;
+    const params = createUseGameWorkersTestParams({ siegeFxListRef: { current: [] } });
+    const create = vi.spyOn(encirclement, 'createEncirclementSyncController');
+    const play = vi.spyOn(sound, 'playEncirclementSound').mockImplementation(() => {});
+    vi.spyOn(sound, 'playSharedEffectSound').mockImplementation(async (_, run, options) => {
+      if (!options?.canPlay?.()) return false;
+      run();
+      return true;
+    });
+    let version = 1;
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({
+      board_version: version, cells: version === 1 ? [] : [[5, 2, version - 1]],
+    }) })));
+    function Host() { useGameWorkers(params); return null; }
+    try {
+      act(() => render(h(Host, {}), container));
+      const ctrl = create.mock.results[0].value as ReturnType<typeof encirclement.createEncirclementSyncController>;
+      const raw = params.buffersRef.current!.rawCells;
+      raw[40] = 1;
+      raw[44] = 2;
+      Object.assign(params.rendererRef.current!, {
+        getCssSize: () => ({ width: 800, height: 600 }), camera: { cx: 5, cy: 0, zoom: 10 },
+      });
+      Object.assign(params.stateRef.current.season.game_rules!, { encirclement_capture_ticks: 3 });
+      ctrl.noteSnapshotBoardVersion(1, 1, true, 1);
+      await ctrl.refreshEncirclementTicks();
+      for (version = 2; version <= 3; version++) {
+        const before = play.mock.calls.length;
+        if (order === 'ws') ctrl.noteDiffBoardVersion(version);
+        await ctrl.refreshEncirclementTicks();
+        if (order !== 'ws') {
+          expect(params.siegeFxListRef!.current).toHaveLength(before);
+          expect(play).toHaveBeenCalledTimes(before);
+        }
+        if (order === 'lost') raw[44] = 3;
+        ctrl.noteDiffBoardVersion(version);
+        ctrl.noteDiffBoardVersion(version);
+        const expected = order === 'lost' ? 0 : version - 1;
+        expect(params.siegeFxListRef!.current).toHaveLength(expected);
+        expect(play).toHaveBeenCalledTimes(expected);
+      }
+      if (order !== 'lost') expect(params.siegeFxListRef!.current.map(fx => fx.label)).toEqual(['包囲!', '陥落間近!']);
+    } finally {
+      render(null, container);
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('2体目の Worker 生成例外時に生成済みリソースを解放し、アンマウント重複でも二重解放しない', () => {
     const { doc, workers, winListeners } = setupDomAndWorkerMock((url, idx) => {

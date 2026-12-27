@@ -387,14 +387,18 @@ export function useGameWorkers(params: UseGameWorkersParams) {
                 tickNum,
                 buildSiegeSoundKey(fxItems),
               ]);
+              const wsGen = wsGenRef.current;
+              const conn = params.boardSyncConnSeqRef?.current;
+              const classification = encirclementVersionRef.current;
               void playSharedEffectSound(
                 fingerprint,
                 () => playEncirclementSound(),
                 {
                   canPlay: () =>
-                    !timelapseModeRef.current && buffersRef.current === buf &&
-                    encirclementTicksMapRef.current === nextMap &&
-                    (involvesMine || visibleInCam),
+                    !unmountedRef.current && !timelapseModeRef.current && buffersRef.current === buf &&
+                    wsGenRef.current === wsGen && params.boardSyncConnSeqRef?.current === conn &&
+                    encirclementVersionRef.current === classification &&
+                    encirclementTicksMapRef.current === nextMap,
                 }
               );
             }
