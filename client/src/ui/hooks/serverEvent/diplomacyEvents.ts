@@ -125,7 +125,9 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     return true;
   }
   if (e.type === 'alliance_changed') {
-    clearBrokenProtection(deps, e.protection_broken_faction_ids);
+    if (applyProtectionChanges(deps, e.protection_broken_faction_ids)) {
+      deps.scheduleListFactions();
+    }
     clearCellMetaCache();
     deps.setPendingWar(null);
     deps.scheduleJitteredDiplomacyRefresh();

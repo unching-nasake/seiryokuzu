@@ -221,9 +221,9 @@ it('戦争タブを開いたまま途中加盟・防衛参戦・候補の脱退�
     render(<DiplomacyModal factions={factions} diplomacy={diplomacy} onClose={vi.fn()} />, root as unknown as Element);
   };
   show(false);
-  expect(root.textContent).not.toContain('参戦可能性国');
+  expect(root.textContent).not.toContain('任意参戦候補');
   show(true);
-  expect(root.textContent).toContain('参戦可能性国（1か国）');
+  expect(root.textContent).toContain('任意参戦候補（1か国）');
   expect(root.textContent).toContain('国3未参戦');
   expect(root.textContent).toContain('国4自動参戦');
   expect(root.textContent).not.toContain('2001');
