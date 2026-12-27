@@ -575,6 +575,17 @@ async fn run_step_checked_inner(
         });
         state.send_event_to_users(&uids, crate::protocol::encode_event_json(&ev.to_string()));
     }
+    for (recipients, body) in diplomacy_effects.alliance_join_notices {
+        for (uid, notif_id) in recipients {
+            let ev = serde_json::json!({
+                "type": "alliance_notice",
+                "title": "同盟加盟",
+                "message": body,
+                "server_id": notif_id,
+            });
+            state.send_event_to_user(uid, crate::protocol::encode_event_json(&ev.to_string()));
+        }
+    }
 
     // 乱数・性格マップ・AP 計画・ステップ番号は TX コミット成功後かつ設定世代一致時のみ進める
     {

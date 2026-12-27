@@ -1080,14 +1080,65 @@ describe('notifications: 既読同期計画・WSイベント適用・バッジ�
   it('同盟通知は外交の未読数と保持上限に含める', () => {
     const items: NotificationItem[] = [
       ...[
-        '同盟招待', '同盟脱退', '同盟除名', '同盟解散', '盟主交代',
+        '同盟招待', '同盟加盟', '同盟脱退', '同盟除名', '同盟解散', '盟主交代',
         '同盟加盟申請', '同盟加盟申請の結果', '同盟加盟申請の取り下げ',
       ].map(title => ({ kind: 'faction' as const, title })),
       ...['参戦要請', '同盟国の防衛', '同盟防衛'].map(title => ({ kind: 'war' as const, title })),
     ].map(n => ({ ...n, id: n.title, message: '', createdAt: '2026-12-06T00:00:00Z', read: false }));
     expect(filterNotificationsByCategory(items, 'diplomacy')).toEqual(items);
-    expect(summarizeNotificationCategories(items).diplomacy).toEqual({ total: 11, unread: 11 });
+    expect(summarizeNotificationCategories(items).diplomacy).toEqual({ total: 12, unread: 12 });
     expect(trimNotificationsByCategory(items, 1).kept).toEqual([items[0]]);
+  });
+
+  it('同盟加盟通知は serverId で厳密に照合し、60秒以内の再加盟へ既読を引き継がない', () => {
+    const first: NotificationItem = {
+      id: 'srv:101',
+      serverId: 101,
+      kind: 'faction',
+      title: '同盟加盟',
+      message: '「勢力C」が同盟に加盟しました。',
+      createdAt: '2026-12-27T10:00:00Z',
+      read: true,
+    };
+    const rejoin: NotificationItem = {
+      ...first,
+      id: 'srv:102',
+      serverId: 102,
+      createdAt: '2026-12-27T10:00:30Z',
+      read: false,
+    };
+    expect(sameNotificationEvent(first, rejoin)).toBe(false);
+    expect(sameNotificationEvent(first, first)).toBe(true);
+
+    const { merged, syncReadIds } = mergeServerNotifications([first], [
+      {
+        id: 101,
+        kind: 'faction',
+        title: '同盟加盟',
+        message: '「勢力C」が同盟に加盟しました。',
+        action_kind: null,
+        action_target_id: null,
+        proposal_id: null,
+        highlight_cells: null,
+        read: true,
+        created_at: '2026-12-27T10:00:00Z',
+      },
+      {
+        id: 102,
+        kind: 'faction',
+        title: '同盟加盟',
+        message: '「勢力C」が同盟に加盟しました。',
+        action_kind: null,
+        action_target_id: null,
+        proposal_id: null,
+        highlight_cells: null,
+        read: false,
+        created_at: '2026-12-27T10:00:30Z',
+      },
+    ]);
+    expect(syncReadIds).toEqual([]);
+    expect(merged.find((n) => n.serverId === 101)?.read).toBe(true);
+    expect(merged.find((n) => n.serverId === 102)?.read).toBe(false);
   });
 
   it('getNotificationCategory / filterNotificationsByCategory / summarizeNotificationCategories が全種別を正しく分類・集計する', () => {

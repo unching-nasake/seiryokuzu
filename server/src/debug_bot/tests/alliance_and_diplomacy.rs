@@ -1868,3 +1868,53 @@ async fn late_allies_bot_commits_joint_port_recovery_without_tactics() {
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM cell_encirclement WHERE cell_idx=606")
         .fetch_one(&state.pool).await.unwrap(),0);
 }
+
+#[tokio::test]
+async fn debug_bot_alliance_join_notifies_existing_members_only_and_respects_rollback() {
+    let state = setup_n_faction_state(4).await;
+    let season = state.current_season_id();
+    // 1: Bot盟主A, 2: 一般加盟国B, 3: 新規加盟Bot C, 4: 外部D
+    for fid in 1i64..=4 {
+        sqlx::query(
+            "INSERT OR IGNORE INTO faction_members (faction_id, user_id, is_vice_leader, joined_at, joined_tick, joined_gen)
+             VALUES (?, ?, 0, '2026', 0, 0)",
+        )
+        .bind(fid).bind(fid).execute(&state.pool).await.unwrap();
+    }
+    let aid = sqlx::query("INSERT INTO alliances(season_id, name, color_id) VALUES (?, 'Bot同盟', 1)")
+        .bind(season).execute(&state.pool).await.unwrap().last_insert_rowid();
+    for (fid, des) in [(1i64, 1i64), (2i64, 0i64)] {
+        sqlx::query("INSERT INTO alliance_members(season_id, alliance_id, faction_id, designated) VALUES (?, ?, ?, ?)")
+            .bind(season).bind(aid).bind(fid).bind(des).execute(&state.pool).await.unwrap();
+    }
+
+    // 1) TX ロールバック時は DB に通知が残らない
+    {
+        let mut tx = state.pool.begin().await.unwrap();
+        let (inserted, _) = crate::api::insert_alliance_join_notices_in_tx(
+            &mut tx, season, aid, 3, None,
+        ).await.unwrap();
+        assert_eq!(inserted.len(), 2);
+        tx.rollback().await.unwrap();
+    }
+    let after_rollback: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_notifications WHERE title='同盟加盟'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(after_rollback, 0);
+
+    // 2) Bot途中加盟コミット時は A(1), B(2) に各1件保存され、C(3), D(4) には保存されない
+    {
+        let mut tx = state.pool.begin().await.unwrap();
+        let (inserted, _) = crate::api::insert_alliance_join_notices_in_tx(
+            &mut tx, season, aid, 3, None,
+        ).await.unwrap();
+        assert_eq!(inserted.len(), 2);
+        tx.commit().await.unwrap();
+    }
+    for (uid, expected) in [(1i64, 1i64), (2, 1), (3, 0), (4, 0)] {
+        let cnt: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM user_notifications WHERE user_id=? AND kind='faction' AND title='同盟加盟'")
+            .bind(uid).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(cnt, expected, "user_id={uid}");
+    }
+}

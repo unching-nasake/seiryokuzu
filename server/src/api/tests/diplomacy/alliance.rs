@@ -1973,3 +1973,114 @@ async fn joint_evaluation_releases_writer_and_rechecks_offer() {
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_offers").fetch_one(&state.pool).await.unwrap(),1);
     }
 }
+
+#[tokio::test]
+async fn alliance_join_notice_covers_invite_request_exclusions_and_unique_push_tags() {
+    let (state, addr, generation) = alliance_fixture().await;
+    let op = |t, a| alliance_op(&state, addr, &generation, t, a);
+
+    // 追加勢力: M(4: 既存一般加盟), D(5: 滅亡済み加盟), O(6: 外部)
+    for (tok, x, y, col) in [("tok_m", 2, 1, 4), ("tok_d", 2, 2, 5), ("tok_o", 2, 3, 6)] {
+        insert_test_user(&state.pool, tok, tok).await;
+        let r = create_faction(
+            ConnectInfo(addr), State(state.clone()), auth_headers(tok),
+            Json(CreateFactionPayload { name: tok.into(), color_id: col, x: Some(x), y: Some(y), expected_ap_cost: None }),
+        ).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4),(1,1,5)")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET is_extinct=1 WHERE id=5").execute(&state.pool).await.unwrap();
+
+    // 1) 招待承諾: X(1) が Y(2) を招待 -> Y(2) が承諾
+    assert_eq!(alliance_op(&state, "127.0.0.10:12345".parse().unwrap(), &generation, "tok_x",
+        AllianceAction::Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    let inv_y: i64 = sqlx::query_scalar("SELECT id FROM alliance_invites WHERE alliance_id=1 AND faction_id=2")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_y", AllianceAction::Respond { invite_id: inv_y, accept: true }).await.status(), StatusCode::OK);
+    let y_seat_1: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=2")
+        .fetch_one(&state.pool).await.unwrap();
+
+    let count_join_notifs = |uid: i64| {
+        let pool = state.pool.clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT id, is_read FROM user_notifications WHERE user_id=? AND kind='faction' AND title='同盟加盟' ORDER BY id")
+                .bind(uid)
+                .fetch_all(&pool).await.unwrap()
+        }
+    };
+    // 既存生存加盟国 X(1), M(4) に各1件未読。新規 Y(2), 滅亡 D(5), 外部 O(6) には0件。
+    let x1 = count_join_notifs(1).await;
+    let m1 = count_join_notifs(4).await;
+    assert_eq!(x1.len(), 1);
+    assert_eq!(x1[0].1, 0);
+    assert_eq!(m1.len(), 1);
+    assert_eq!(m1[0].1, 0);
+    assert_ne!(x1[0].0, m1[0].0);
+    assert!(count_join_notifs(2).await.is_empty());
+    assert!(count_join_notifs(5).await.is_empty());
+    assert!(count_join_notifs(6).await.is_empty());
+
+    // 2) 加盟申請承認: Z(3) が申請 -> X(1) が承認
+    assert_eq!(op("tok_z", AllianceAction::Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+    let req_z: i64 = sqlx::query_scalar("SELECT id FROM alliance_requests WHERE alliance_id=1 AND faction_id=3")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_x", AllianceAction::Review { request_id: req_z, approve: true }).await.status(), StatusCode::OK);
+    let z_seat: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=3")
+        .fetch_one(&state.pool).await.unwrap();
+
+    // 操作本人 X(1) は新規分が既読(1)で1件のみ追加。M(4), Y(2) は未読(0)。Z(3), D(5), O(6) は0件。
+    let x2 = count_join_notifs(1).await;
+    assert_eq!(x2.len(), 2);
+    assert_eq!(x2[1].1, 1);
+    let m2 = count_join_notifs(4).await;
+    assert_eq!(m2.len(), 2);
+    assert_eq!(m2[1].1, 0);
+    let y2 = count_join_notifs(2).await;
+    assert_eq!(y2.len(), 1);
+    assert_eq!(y2[0].1, 0);
+    assert!(count_join_notifs(3).await.is_empty());
+    assert!(count_join_notifs(5).await.is_empty());
+    assert!(count_join_notifs(6).await.is_empty());
+    // 申請者 Z(3) には従来の承認通知が1件届く。
+    let z_result_cnt: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_notifications WHERE user_id=3 AND title='同盟加盟申請の結果'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(z_result_cnt, 1);
+
+    // 3) 拒否・同盟新設では「同盟加盟」通知は増えない。
+    assert_eq!(op("tok_o", AllianceAction::Create { name: "新同盟".into(), color_id: 9 }).await.status(), StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM user_notifications WHERE title='同盟加盟'")
+        .fetch_one(&state.pool).await.unwrap(), 5);
+
+    // 4) 除名→再加盟で Push タグと DB 通知 ID が別物になり、初回を既読にしても再加盟は未読のまま残る。
+    assert_eq!(op("tok_x", AllianceAction::Remove {
+        alliance_id: 1, faction_id: 2, expected_member_id: None, expected_target_member_id: Some(y_seat_1),
+    }).await.status(), StatusCode::OK);
+    assert_eq!(alliance_op(&state, "127.0.0.11:12345".parse().unwrap(), &generation, "tok_x",
+        AllianceAction::Invite { alliance_id: 1, faction_id: 2 }).await.status(), StatusCode::OK);
+    let inv_y2: i64 = sqlx::query_scalar("SELECT id FROM alliance_invites WHERE alliance_id=1 AND faction_id=2")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(op("tok_y", AllianceAction::Respond { invite_id: inv_y2, accept: true }).await.status(), StatusCode::OK);
+    let y_seat_2: i64 = sqlx::query_scalar("SELECT id FROM alliance_members WHERE alliance_id=1 AND faction_id=2")
+        .fetch_one(&state.pool).await.unwrap();
+
+    let tag_y1 = alliances::alliance_join_push_tag(1, 1, y_seat_1);
+    let tag_z = alliances::alliance_join_push_tag(1, 1, z_seat);
+    let tag_y2 = alliances::alliance_join_push_tag(1, 1, y_seat_2);
+    assert_eq!(tag_y1, alliances::alliance_join_push_tag(1, 1, y_seat_1));
+    assert_ne!(tag_y1, tag_z);
+    assert_ne!(tag_y1, tag_y2);
+    assert_ne!(tag_z, tag_y2);
+
+    // 初回通知(m2[0].0)を既読にしても、再加盟通知(m3[2].0)は別ID・未読のまま。
+    sqlx::query("UPDATE user_notifications SET is_read=1 WHERE id=?")
+        .bind(m2[0].0).execute(&state.pool).await.unwrap();
+    let m3 = count_join_notifs(4).await;
+    assert_eq!(m3.len(), 3);
+    assert_eq!(m3[0], (m2[0].0, 1));
+    assert_eq!(m3[2].1, 0);
+    assert_ne!(m3[0].0, m3[2].0);
+}

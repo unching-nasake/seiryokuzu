@@ -64,6 +64,92 @@ fn parse_notification_highlight_cells(raw: Option<String>) -> Option<Vec<[u16; 2
         .filter(|cells| !cells.is_empty())
 }
 
+/// 既存トランザクション内で複数ユーザーの通知を一括挿入し、挿入された `(user_id, notification_id)` を返す
+pub async fn insert_user_notifications_returning_ids_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season_id: i64,
+    items: &[NewUserNotification],
+) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let mut deduped: Vec<&NewUserNotification> = Vec::with_capacity(items.len());
+    for item in items {
+        if item.user_id <= 0 {
+            continue;
+        }
+        let key = (
+            item.user_id,
+            item.kind.as_str(),
+            item.title.as_str(),
+            item.message.as_str(),
+            item.action_kind.as_deref(),
+            item.action_target_id,
+            item.highlight_cells.as_deref(),
+        );
+        if seen.insert(key) {
+            deduped.push(item);
+        }
+    }
+    if deduped.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut unique_uids: Vec<i64> = deduped
+        .iter()
+        .map(|item| item.user_id)
+        .filter(|&uid| uid > 0)
+        .collect();
+    unique_uids.sort_unstable();
+    unique_uids.dedup();
+    if unique_uids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let now = now_rfc3339();
+    let mut existing_uids: std::collections::HashSet<i64> =
+        std::collections::HashSet::with_capacity(unique_uids.len());
+    for chunk in unique_uids.chunks(500) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM users WHERE id IN (");
+        let mut sep = qb.separated(", ");
+        for &uid in chunk {
+            sep.push_bind(uid);
+        }
+        sep.push_unseparated(")");
+        let found: Vec<i64> = qb.build_query_scalar().fetch_all(&mut **tx).await?;
+        existing_uids.extend(found);
+    }
+    let to_insert: Vec<&NewUserNotification> = deduped
+        .into_iter()
+        .filter(|item| existing_uids.contains(&item.user_id))
+        .collect();
+    if to_insert.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut inserted = Vec::with_capacity(to_insert.len());
+    for chunk in to_insert.chunks(50) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "INSERT INTO user_notifications (season_id, user_id, kind, title, message, action_kind, action_target_id, proposal_id, highlight_cells, is_read, created_at) ",
+        );
+        qb.push_values(chunk, |mut b, item| {
+            b.push_bind(season_id)
+                .push_bind(item.user_id)
+                .push_bind(&item.kind)
+                .push_bind(&item.title)
+                .push_bind(&item.message)
+                .push_bind(item.action_kind.as_deref())
+                .push_bind(item.action_target_id)
+                .push_bind(Option::<i64>::None)
+                .push_bind(item.highlight_cells.as_deref())
+                .push_bind(i64::from(item.is_read))
+                .push_bind(&now);
+        });
+        qb.push(" RETURNING user_id, id");
+        let rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(&mut **tx).await?;
+        inserted.extend(rows);
+    }
+    Ok(inserted)
+}
+
 /// 既存トランザクション内で複数ユーザーの通知を一括挿入する（同一バッチ内重複は自動排除）
 pub async fn insert_user_notifications_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,

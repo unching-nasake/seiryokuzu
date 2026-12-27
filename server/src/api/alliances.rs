@@ -463,6 +463,8 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut invitation_alliance = own;
     let mut recipient = None;
     let mut join = None;
+    let mut join_member_id: Option<i64> = None;
+    let mut join_notice: Option<(Vec<(i64, i64)>, String, i64)> = None;
     let mut defense_started = false;
     let mut broken = Vec::new();
     let mut before = None;
@@ -993,13 +995,15 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     };
     if let Some((id, joining)) = join {
         check_join(&mut tx, season, id, joining, rules.alliance_max_members, is_create_join).await?;
-        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?,?,?)")
+        let member_id: i64 = sqlx::query_scalar(
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?,?,?) RETURNING id")
             .bind(season)
             .bind(id)
             .bind(joining)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
+        join_member_id = Some(member_id);
         crate::db::wars::merge_related(&mut tx, season, Some(&ev_now), Some(id))
             .await.map_err(db_err)?;
         sqlx::query("DELETE FROM alliance_invites WHERE season_id=? AND faction_id=?")
@@ -1013,16 +1017,12 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         if !is_create_join {
             let alliance_name: String = sqlx::query_scalar("SELECT name FROM alliances WHERE id=?")
                 .bind(id).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
-            let joining_name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
-                .bind(joining).fetch_optional(&mut *tx).await.map_err(db_err)?.unwrap_or_default();
-            let existing_users: Vec<i64> = sqlx::query_scalar(
-                "SELECT user_id FROM faction_members WHERE faction_id IN
-                 (SELECT m.faction_id FROM alliance_members m
-                  JOIN factions f ON f.season_id=m.season_id AND f.id=m.faction_id AND f.is_extinct=0
-                  WHERE m.season_id=?1 AND m.alliance_id=?2 AND m.faction_id!=?3)")
-                .bind(season).bind(id).bind(joining)
-                .fetch_all(&mut *tx).await.map_err(db_err)?;
-            notify_all(existing_users, "同盟加盟", format!("「{joining_name}」が同盟に加盟しました。"));
+            let (inserted, body) = insert_alliance_join_notices_in_tx(
+                &mut tx, season, id, joining, Some(uid),
+            ).await.map_err(db_err)?;
+            if !inserted.is_empty() {
+                join_notice = Some((inserted, body, id));
+            }
             let join_payload = serde_json::json!({
                 "alliance_id": id,
                 "name": alliance_name,
@@ -1101,6 +1101,33 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
 
     }
 
+    if let Some((recipients, body, alliance_id)) = join_notice {
+        let member_id = join_member_id.unwrap_or(0);
+        let tag = alliance_join_push_tag(season, alliance_id, member_id);
+        let target_uids: Vec<i64> = recipients
+            .iter()
+            .map(|&(target_uid, _)| target_uid)
+            .filter(|&target_uid| target_uid != uid)
+            .collect();
+        if !target_uids.is_empty() {
+            let push_queued = state.enqueue_push_to_users(
+                &target_uids, "同盟加盟", &body, "faction", tag,
+            ) > 0;
+            for (target_uid, notif_id) in recipients {
+                if target_uid == uid {
+                    continue;
+                }
+                state.send_event_to_user(target_uid, encode_event_json(&json!({
+                    "push_queued": push_queued,
+                    "type": "alliance_notice",
+                    "title": "同盟加盟",
+                    "message": body,
+                    "server_id": notif_id,
+                }).to_string()));
+            }
+        }
+    }
+
     let changed = json!({"type":"alliance_changed","protection_broken_faction_ids":broken}).to_string();
     let event = encode_event_json(if private && request_action {
         r#"{"type":"alliance_requests_changed"}"#
@@ -1118,6 +1145,45 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
 }
 
 // 交戦確定と同じTXに補給の復旧を保存し、盤面への適用は呼び出し元のコミット後に限る。
+/// 同盟の途中加盟における一意な Push 通知タグを生成する。
+pub(crate) fn alliance_join_push_tag(season: i64, alliance_id: i64, member_id: i64) -> String {
+    format!("alliance-join-{season}-{alliance_id}-{member_id}")
+}
+
+/// 同盟の途中加盟通知を既存加盟国（生存勢力）の各ユーザーへ永続化し、`(user_id, notification_id)` と本文を返す。
+pub(crate) async fn insert_alliance_join_notices_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season: i64,
+    alliance_id: i64,
+    joining_fid: i64,
+    actor_uid: Option<i64>,
+) -> Result<(Vec<(i64, i64)>, String), sqlx::Error> {
+    let joining_name: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=?")
+        .bind(joining_fid)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or_default();
+    let existing_users: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM faction_members WHERE faction_id IN
+         (SELECT m.faction_id FROM alliance_members m
+          JOIN factions f ON f.season_id=m.season_id AND f.id=m.faction_id AND f.is_extinct=0
+          WHERE m.season_id=?1 AND m.alliance_id=?2 AND m.faction_id!=?3)")
+        .bind(season)
+        .bind(alliance_id)
+        .bind(joining_fid)
+        .fetch_all(&mut **tx)
+        .await?;
+    let body = format!("「{joining_name}」が同盟に加盟しました。");
+    if existing_users.is_empty() {
+        return Ok((Vec::new(), body));
+    }
+    let rows = AppState::build_bulk_user_notifications(
+        &existing_users, "faction", "同盟加盟", &body, None, None, actor_uid,
+    );
+    let inserted = crate::db::insert_user_notifications_returning_ids_in_tx(tx, season, &rows).await?;
+    Ok((inserted, body))
+}
+
 pub(crate) async fn plan_alliance_supply(
     state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
 ) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {

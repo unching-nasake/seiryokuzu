@@ -555,6 +555,13 @@ export function sameNotificationEvent(loc: NotificationItem, srv: NotificationIt
     return loc.kind === srv.kind && loc.ceasefireProposalId !== undefined &&
       loc.ceasefireProposalId === srv.ceasefireProposalId && actionIdentityMatchesForMerge(loc, srv);
   }
+  // 同盟加盟通知はサーバー発行IDが揃っている場合のみ同一イベントとみなし、本文・近い時刻で別イベントに既読を引き継がない
+  if ((loc.kind === 'faction' && loc.title === '同盟加盟') ||
+      (srv.kind === 'faction' && srv.title === '同盟加盟')) {
+    if (loc.serverId !== undefined || srv.serverId !== undefined) {
+      return loc.serverId !== undefined && loc.serverId === srv.serverId;
+    }
+  }
   if (srv.kind !== loc.kind || srv.title !== loc.title || srv.message !== loc.message ||
       !highlightCellsEqual(srv.highlightCells, loc.highlightCells) || !actionIdentityMatchesForMerge(loc, srv)) {
     return false;

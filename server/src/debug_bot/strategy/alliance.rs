@@ -709,6 +709,7 @@ pub(super) async fn step_alliance_joins(
     rng: &mut BotRng,
     rules: &crate::board::GameRulesConfig,
     ctx: &mut DynamicDiplomacyContext,
+    effects: &mut DiplomacyPostCommitEffects,
     report: &mut StrategyStepReport,
 ) -> Result<(), sqlx::Error> {
     let alliance_max_members = rules.alliance_max_members;
@@ -823,6 +824,12 @@ pub(super) async fn step_alliance_joins(
             .bind(fid)
             .execute(&mut **tx)
             .await?;
+            let (inserted, body) = crate::api::insert_alliance_join_notices_in_tx(
+                tx, season_id, aid, fid, None,
+            ).await?;
+            if !inserted.is_empty() {
+                effects.alliance_join_notices.push((inserted, body));
+            }
             crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid)).await?;
             let (started, broken) = crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await?;
             report.defense_broken.extend(broken);

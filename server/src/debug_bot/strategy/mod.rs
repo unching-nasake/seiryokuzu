@@ -94,6 +94,8 @@ pub(crate) struct DiplomacyPostCommitEffects {
     pub rejected_campaign_cooldowns: Vec<(i64, i64, i64)>,
     /// `(recipient_uids, title, body)`
     pub alliance_notices: Vec<(Vec<i64>, &'static str, String)>,
+    /// 同盟途中加盟通知 `((recipient_uid, notification_id)[], body)`
+    pub alliance_join_notices: Vec<(Vec<(i64, i64)>, String)>,
     /// AP均等配布で AP が変化した `(user_id, next_ap)`
     pub ap_synced_users: Vec<(i64, i64)>,
     /// AP均等配布を実行した勢力 ID
@@ -223,7 +225,7 @@ where
     step_alliance_leaves(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
     step_alliance_leadership(tx, season_id, summary, config, personalities, rng, &mut ctx, &mut effects, report).await?;
     step_alliance_formations(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
-    step_alliance_joins(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
+    step_alliance_joins(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, &mut effects, report).await?;
     step_protectorate_releases(tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
     step_protectorate_formations(state, tx, season_id, summary, config, personalities, rng, &rules, &mut ctx, report).await?;
 
