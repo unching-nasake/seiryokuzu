@@ -1,7 +1,71 @@
-import { describe, expect, it } from 'vitest';
+import { h, render } from 'preact';
+import { api, ApiError } from '../../shared/api';
+import { FakeDocument } from '../testFakeDom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { canRequestJoin, ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+import { Campaigns, canRequestJoin, ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+
+describe('参戦要請の候補行', () => {
+  let container: Element;
+  const actor = { id: 1, faction_id: 1, logout_id: 'session' };
+  const refresh = vi.fn(() => new Promise<void>(() => {}));
+  function mount() {
+    vi.useFakeTimers();
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { confirm: () => true });
+    const root = doc.createElement('div');
+    container = root as unknown as Element;
+    const campaigns: Campaign[] = [10, 20].map(id => ({
+      id, attacker: 1, defender: id, attack_name: '同盟', defense_name: null, started_at: '',
+      waiting: [], offers: [],
+      members: [1, 2, 3, id].map(fid => ({
+        id: fid, name: '国' + fid, attacking: Number(fid !== id), alive: 1,
+        leader: fid === id ? id : 1, alliance_id: fid === id ? null : 1,
+        joined: Number(fid === 1 || fid === id), captured: 0, lost: 0,
+      })),
+    }));
+    const draw = (generation = 1, user = actor) => render(h(Campaigns, {
+      actor: user, onRefresh: refresh,
+      diplomacy: { campaigns, season_id: 1, map_generation: generation, truces: [], ceasefire_proposals: [],
+        alliances: [{ id: 1, name: '同盟', color_id: 1, members: [1, 2, 3] }],
+        wars: campaigns.map(c => ({ faction_a: 1, faction_b: c.id, war_id: c.id, started_at: '' })) },
+    }), container);
+    draw();
+    const buttons = () => root.findAll(el => el.tagName === 'BUTTON' && el.textContent.includes('参戦要請'));
+    return { root, buttons, draw };
+  }
+  afterEach(() => {
+    render(null, container);
+    refresh.mockClear();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('送信中の連打を止め、成功・429で全取得せず別宛先と別戦役を操作できる', async () => {
+    const { buttons } = mount();
+    let finish!: (value: { ok: boolean }) => void;
+    const send = vi.spyOn(api, 'changeCampaign')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new ApiError(429, '要請済み', 'join_request_cooldown', { retry_after_ms: 30000 }))
+      .mockResolvedValue({ ok: true });
+    buttons()[0].click();
+    buttons()[0].click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(buttons().map(b => b.disabled)).toEqual([true, false, false, false]);
+    buttons()[1].click();
+    await vi.advanceTimersByTimeAsync(0);
+    finish({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    buttons()[2].click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.calls.map(([id, action]) => [id, 'recipient' in action && action.recipient]))
+      .toEqual([[10, 2], [10, 3], [20, 2]]);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+});
 
 it('侵略側は宣戦国、防衛側は被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
   const members = [1, 2, 3, 4, 5].map(id => ({ id, attacking: Number(id === 2 || id === 5) }));

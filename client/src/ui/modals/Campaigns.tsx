@@ -1,5 +1,5 @@
-import { useState } from 'preact/hooks';
-import { api, type ConfirmedActor } from '../../shared/api';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { api, ApiError, type ConfirmedActor } from '../../shared/api';
 import {
   ceasefireTiming,
   campaignStats,
@@ -194,6 +194,42 @@ interface Props {
   onToast?: (message: string, kind: 'error' | 'success') => void;
 }
 
+// 要請は戦況を変更しない。送信中の排他と応答の有効範囲は候補行に限定する。
+function JoinRequestButton({ actor, war, recipient, name, locked, onRefresh, onToast }:
+  Pick<Props, 'locked' | 'onRefresh' | 'onToast'> & {
+    actor: ConfirmedActor; war: number; recipient: number; name: string;
+  }) {
+  const [sending, setSending] = useState(false);
+  const pending = useRef(false);
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const send = async () => {
+    if (locked || pending.current ||
+        !window.confirm(`「${name}」の勢力主・副主に戦争#${war}への参戦要請を送りますか？参戦は任意です。`)) return;
+    pending.current = true;
+    setSending(true);
+    try {
+      await api.changeCampaign(war, { action: 'request_join', recipient }, actor);
+      if (active.current) onToast?.('参戦要請を送りました', 'success');
+    } catch (err) {
+      if (!active.current) return;
+      onToast?.((err as Error).message, 'error');
+      if (err instanceof ApiError && [401, 403, 409].includes(err.status)) {
+        void onRefresh?.().catch(() => {
+          if (active.current) onToast?.('戦況の再取得に失敗しました', 'error');
+        });
+      }
+    } finally {
+      pending.current = false;
+      if (active.current) setSending(false);
+    }
+  };
+  return <button class="btn" disabled={locked || sending} onClick={send}>参戦要請を送る</button>;
+}
+
 export function ceasefireScope(
   pairs: [number, number][] | null | undefined, fid: number | undefined,
   name: (id: number) => string, waiting: [number, number][],
@@ -238,7 +274,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       setBusy(true);
       try {
         await api.changeCampaign(c.id, action, actor);
-        onToast?.(action.action === 'request_join' ? '参戦要請を送りました' : '戦況を更新しました', 'success');
+        onToast?.('戦況を更新しました', 'success');
       } catch (err) {
         onToast?.((err as Error).message, 'error');
       } finally {
@@ -284,11 +320,11 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
           : attacking ? 'campaign-row campaign-declarer' : 'campaign-row campaign-target';
         return <div class={rowClass} key={m.id}>
           <span>{m.current_name ?? m.name}</span><small class="muted-note">{isPrimary && status !== primaryLabel ? `${primaryLabel}・${status}` : status}</small>
-          {canRequestJoin(c, diplomacy, me, m) && <button class="btn" disabled={disabled}
-            onClick={() => act({ action: 'request_join', recipient: m.id },
-              `「${name(m.id)}」の勢力主・副主に戦争#${c.id}への参戦要請を送りますか？参戦は任意です。`)}>
-            参戦要請を送る
-          </button>}
+          {actor && canRequestJoin(c, diplomacy, me, m) && <JoinRequestButton
+            key={JSON.stringify([actor.id, actor.logout_id, actor.faction_id, diplomacy.season_id,
+              diplomacy.map_generation, c.id, m.id])}
+            actor={actor} war={c.id} recipient={m.id} name={name(m.id)} locked={disabled}
+            onRefresh={onRefresh} onToast={onToast} />}
         </div>;
       };
       return <div class="campaign-side">
