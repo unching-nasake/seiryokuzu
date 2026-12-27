@@ -1,5 +1,5 @@
 import { developmentSequence, canReadDevelopmentRects } from '../shared/developmentSequence';
-import { mapDevelopmentReady, type MapDevelopment } from './mapDevelopment';
+import { developmentInvalidated, mapDevelopmentReady, type MapDevelopment } from './mapDevelopment';
 import { planUploads, type UploadRect } from '../shared/uploadRects';
 import {
   DEFAULT_BOARD_SIZE,
@@ -762,7 +762,7 @@ export class BoardGLRenderer {
 
   /** 開発度テクスチャが有効寸法で転送確定済みか */
   public isDevTextureReady(width: number, height: number): boolean {
-    return !this.pendingDevFull && this.devTexWidth === width && this.devTexHeight === height && width > 0 && height > 0;
+    return !developmentInvalidated(this.lastDevCells) && !this.pendingDevFull && this.devTexWidth === width && this.devTexHeight === height && width > 0 && height > 0;
   }
 
   /** 盤面再確保・表示対象切替時に、旧対象の保留全量転送・差分と直前の復旧転送完了を破棄する */
@@ -1933,7 +1933,7 @@ export class BoardGLRenderer {
     gl.uniform1f(this.uZoom, cam.zoom);
     // シェーダーの点滅周波数 (4.0, 6.0, 7.5, 9.0) はすべて 0.5 の倍数のため 4π 周期で折り返し長時間稼働時の float32 精度劣化を防ぐ
     gl.uniform1f(this.uTime, this._reducedMotion ? 0.0 : elapsedSec % (4 * Math.PI));
-    gl.uniform1i(this.uOverlayMode, snapshot?.overlayMode ?? this._overlayMode);
+    gl.uniform1i(this.uOverlayMode, snapshot?.overlayMode ?? (this._overlayMode === 7 && developmentInvalidated(this.lastDevCells) ? -1 : this._overlayMode));
     gl.uniform1i(this.uShowCoreMarker, this._showCoreMarker ? 1 : 0);
     gl.uniform1i(this.uShowGrid, this._showGrid ? 1 : 0);
     if (snapshot) {

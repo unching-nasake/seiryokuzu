@@ -232,6 +232,9 @@ export function createDevelopmentSync(deps: DevelopmentSyncDeps): DevelopmentSyn
       } else {
         // 保留上限を超えた場合は欠損を防ぐためキューを破棄し、現行 HTTP 完了後に全量再取得する
         pendingDevDiffOverflow = true;
+        ready = false;
+        const { bufferGen, wsConnSeq } = deps.getContext();
+        deps.postMessage({ type: 'devSnapshotUnsynced', bufferGen, wsConnSeq, reason: 'development diff overflow' });
         pendingDevDiffsDuringSnapshot = [];
       }
       return;

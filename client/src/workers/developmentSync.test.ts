@@ -205,6 +205,7 @@ describe('developmentSync deferred reconciliation', () => {
       sync.handleDiff(makeDevDiff(BigInt(10 + i), [[1, 1, 2]]));
     }
 
+    expect(posted.shift()?.type).toBe('devSnapshotUnsynced');
     const oldSnap = new Uint8Array(16);
     oldSnap[1 * 4 + 1] = 1;
     firstGate.resolve(makeSnapshotResponse(oldSnap, 10));

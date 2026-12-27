@@ -1297,6 +1297,33 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it.each([true, false])('同寸再接続・失効時は旧開発色と数値を隠す SAB=%s', sab => {
+    const { gl } = createMockGl();
+    const r = new BoardGLRenderer(createMockCanvas(gl).canvas, 8, 8);
+    const cells = sab ? new Uint8Array(new SharedArrayBuffer(68), 0, 64) : new Uint8Array(64);
+    const source = { snapshotGen: 1, bufferGen: 1, wsGen: 1, wsConnSeq: 1 };
+    r.overlayMode = 7;
+    for (const level of [5, 2, 1]) {
+      beginMapDevelopment(cells, source);
+      r.uploadDevFull(cells, 8, 8, 1);
+      flushFrames(16);
+      expect(r.isDevTextureReady(8, 8)).toBe(false);
+      expect(gl.uniform1i).toHaveBeenCalledWith('u_overlayMode', -1);
+      vi.mocked(gl.uniform1i).mockClear();
+      cells.fill(level);
+      r.uploadDevFull(cells, 8, 8, 1);
+      noteMapDevelopment(cells, source, true);
+      flushFrames(32);
+      expect(gl.uniform1i).toHaveBeenCalledWith('u_overlayMode', 7);
+      expect(r.isDevTextureReady(8, 8)).toBe(true);
+      expect(r.getCommittedDevCells()?.[0]).toBe(level);
+      noteMapDevelopment(cells, source, false);
+      expect(r.isDevTextureReady(8, 8)).toBe(false);
+      source.wsConnSeq++;
+    }
+    r.dispose();
+  });
+
   it('開発度書込中の復旧は実描画まで待機する', () => {
     const { gl } = createMockGl();
     const { canvas, emit } = createMockCanvas(gl);

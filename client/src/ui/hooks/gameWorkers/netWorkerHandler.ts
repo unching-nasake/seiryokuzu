@@ -1792,6 +1792,7 @@ export function createNetWorkerMessageHandler(
       case 'devSnapshotUnsynced':
       case 'devSnapshotOverflow':
         if (curBuf?.devCells) noteMapDevelopment(curBuf.devCells, msg, false);
+        if (!params.timelapseModeRef.current && renderer.overlayMode === 7) renderer.requestRender();
         state.batchReconciler.invalidateDev();
         logicWorker.postMessage({ type: 'devReady', generation: params.developmentGenRef ? ++params.developmentGenRef.current : 0, ready: false });
         deps.scheduleActiveInspectRefresh();
@@ -1864,6 +1865,7 @@ export function createNetWorkerMessageHandler(
           break;
         }
         if (curBuf.devCells) noteMapDevelopment(curBuf.devCells, msg, true);
+        if (renderer.overlayMode === 7) renderer.requestRender();
         const devAccepted = state.batchReconciler.noteDevSnapshot(
           msg.bufferGen ?? params.bufferGenRef.current,
           msg.wsConnSeq, msg.snapshotVersion

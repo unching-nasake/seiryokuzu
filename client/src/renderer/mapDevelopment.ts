@@ -25,6 +25,11 @@ export function noteMapDevelopment(cells: Uint8Array, source: Source, ready: boo
       current.wsConnSeq === source.wsConnSeq) current.ready = ready;
 }
 
+// タイムラプスなどライブ同期の管理外にある配列には適用しない。
+export function developmentInvalidated(cells: Uint8Array | null) {
+  return !!cells && snapshots.get(cells)?.ready === false;
+}
+
 export function mapDevelopmentReady({ cells, bufferGen, wsGen, conn }: MapDevelopment) {
   const current = snapshots.get(cells);
   return conn !== null && current?.ready && current.bufferGen === bufferGen &&
