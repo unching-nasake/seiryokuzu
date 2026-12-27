@@ -103,3 +103,59 @@ fn overseas_budget_does_not_start_the_short_scan_until_affordable() {
         );
     }
 }
+
+#[test]
+fn isolated_coast_does_not_block_mainland_defense() {
+    for open in [true, false] {
+        let mut terrain = vec![0; 200 * 100];
+        for i in 0..2049 {
+            terrain[(i / 90 * 2 + 1) * 200 + i % 90 * 2 + 1] = 1;
+        }
+        for y in 79..=81 {
+            terrain[y * 200 + 99..=y * 200 + 101].fill(1);
+        }
+        terrain[90 * 200 + 100] = 1;
+        let mut board = Board::from_terrain(200, 100, &terrain);
+        // 本土の中核は友好国に囲まれ、別島の1マスだけが海に面する。
+        for y in 79..=81 {
+            for x in 99..=101 {
+                own(
+                    &mut board,
+                    x,
+                    y,
+                    if (x, y) == (100, 80) { 1 } else { 2 },
+                    true,
+                );
+            }
+        }
+        own(&mut board, 100, 90, 1, open);
+        let (cfg, mut world, mut candidates) = setup(board);
+        let mut caches = SimCaches::default();
+        let turn = play(
+            &cfg,
+            &mut world,
+            &mut candidates,
+            &mut caches,
+            1,
+            AutoPaintStrategy::Default,
+        );
+        eprintln!(
+            "measure=coast open={open} evaluations={} reinforced={}",
+            caches.overseas_evaluations, turn.reinforced
+        );
+        if open {
+            assert_eq!(turn.acquired_cells[&1].len(), 1);
+            assert_eq!(turn.reinforced, 0);
+            assert!(caches.overseas_evaluations > 0);
+        } else {
+            assert_eq!(caches.overseas_evaluations, 0);
+            assert_eq!(turn.reinforced, 1);
+            assert_eq!(world.board.cells[90 * 200 + 100].layers, 1);
+        }
+        assert_eq!(
+            world.board.cells[80 * 200 + 100].layers,
+            if open { 1 } else { 2 }
+        );
+        assert_eq!(turn.remaining_ap, 0);
+    }
+}

@@ -1117,6 +1117,12 @@ where
     if cap_ap < 0 || (owned_cells.is_empty() && !board.support.contains_key(&(fid, 0))) {
         return Ok(None);
     }
+    // 中立地には中核連結港が必要。敵沿岸の奪取資格は別なので距離索引は共有のまま残す。
+    let restrict_neutral = board.disable_alliance_support && !is_invade && !enemy_only;
+    let neutral_only = restrict_neutral && !wars.iter().any(|&(a, b)| a == i64::from(fid) || b == i64::from(fid));
+    if neutral_only && launch_seas.is_empty() {
+        return Ok(None);
+    }
     // 同じ勢力でもユーザーごとに探索可能な港が異なる。
     let use_allied_ports = !board.disable_alliance_support && board.support.contains_key(&(fid, 0));
     let query_key = (fid, is_invade, enemy_only, effective_target_fid, use_allied_ports);
@@ -1173,10 +1179,16 @@ where
     let mut truncated_by_eval_cap = false;
 
     // 複数海域を一続きの候補列として巡回し、先頭の高コスト候補による毎回の打ち切りを防ぐ。
-    let coasts = sea_ids.iter().filter_map(|sid| sea_index.by_sea.get(sid));
-    let mut remaining: usize = coasts.clone().map(Vec::len).sum();
+    let coasts = sea_ids.iter().filter_map(|&sid| {
+        let neutral_ok = !restrict_neutral || launch_seas.contains(&(fid, sid));
+        if neutral_only && !neutral_ok {
+            return None;
+        }
+        sea_index.by_sea.get(&sid).map(|cells| (cells, neutral_ok))
+    });
+    let mut remaining: usize = coasts.clone().map(|(cells, _)| cells.len()).sum();
     let mut offset = overseas_scan_offset(remaining, scan_round);
-    for cells in coasts.cycle() {
+    for (cells, neutral_ok) in coasts.cycle() {
         if remaining == 0 || timed_out || truncated_by_eval_cap {
             break;
         }
@@ -1195,7 +1207,7 @@ where
                 continue;
             }
             if c.faction_id == 0 {
-                if is_invade || enemy_only {
+                if is_invade || enemy_only || !neutral_ok {
                     continue;
                 }
             } else {
