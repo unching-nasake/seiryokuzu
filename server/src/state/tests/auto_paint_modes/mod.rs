@@ -2,6 +2,7 @@ use super::super::*;
 use super::helpers::*;
 use crate::db::init_memory_db;
 
+mod diplomatic_borders;
 mod dissolution_and_cores;
 mod expansion_and_priority;
 mod recolor_and_defense;
