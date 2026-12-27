@@ -1,3 +1,6 @@
+import { createEncirclementSyncController } from './gameWorkers/encirclementSync';
+import { restoreSupply } from '../mapEffects';
+import { makeDeps } from './gameWorkers/netWorkerHandler.testHelpers';
 import { describe, expect, it, vi } from 'vitest';
 import { applyAutoPaintSyncToUser, buildAutoPaintDraftFromUser } from '../../shared/autoPaint';
 import { CessionProposalDetail, DiplomacyState } from '../../shared/protocol';
@@ -1239,4 +1242,37 @@ describe('processServerEvent (faction, cession & cache)', () => {
     }
   });
 
+});
+
+it('Botの橋だけの差分と確定通知から別クライアントで離島の補給復旧を描画する', async () => {
+  vi.useFakeTimers();
+  const { buffers, deps } = makeDeps();
+  Object.assign(buffers, { boardWidth: 100, boardHeight: 100, rawCells: new Uint8Array(80000) });
+  buffers.rawCells.set([1, 1, 1, 0, 1], 180 * 8);
+  const fx = deps.params.fxListRef.current;
+  const supply = { current: new Map() };
+  const ctrl = createEncirclementSyncController({
+    encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: supply,
+    logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+    scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    onSupplyRestored: (prev, next, label) => restoreSupply(fx, prev, next, buffers, 0, label),
+  });
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, json: async () =>
+    ({ board_version: 0, supply_cut_cells: [[180, 1, 2]] }) })
+    .mockResolvedValue({ ok: true, json: async () => ({ board_version: 2, supply_cut_cells: [] }) }));
+  try {
+    ctrl.noteSnapshotBoardVersion(0, 1, true, 1);
+    await ctrl.refreshEncirclementTicks();
+    ctrl.noteDiffBoardVersion(1, [402]);
+    ctrl.noteDiffBoardVersion(2, [404]);
+    expect(supply.current.has(180)).toBe(true);
+    processServerEvent({ type: 'encirclement_changed', board_version: 2 },
+      createMockDeps({ refreshEncirclementTicks: ctrl.scheduleJitteredEncirclementTicksRefresh }));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(supply.current.size).toBe(0);
+    expect(fx).toMatchObject([{ kind: 'supply', x: 80, y: 1, text: '補給復旧' }]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });

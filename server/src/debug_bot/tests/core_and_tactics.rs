@@ -1175,3 +1175,61 @@ async fn unrunnable_human_candidates_do_not_exhaust_tactical_candidate_cap() {
     assert_eq!(u1_ap, 100);
     assert_eq!(u2_ap, 100);
 }
+
+#[tokio::test]
+async fn tactical_bridge_notifies_remote_island_once_after_commit() {
+    let state = std::sync::Arc::new(setup_test_state().await);
+    let mut terrain = vec![1; 10000];
+    terrain[200..300].fill(0);
+    let mut board = Board::from_terrain(100, 100, &terrain);
+    for i in [504, 304, 180] {
+        board.cells[i].faction_id = 1;
+        board.cells[i].layers = 1;
+        board.cells[i].set_core(i == 504);
+    }
+    board.cell_encirclement.insert(180, crate::board::CellEncirclement {
+        owner_faction_id: 1, ticks: 2,
+    });
+    let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+    db::replace_encirclement_in_tx(&mut tx, 1, &board.cell_encirclement).await.unwrap();
+    tx.commit().await.unwrap();
+    *state.board.write() = board;
+    let get = || crate::api::get_board_encirclement(
+        axum::extract::ConnectInfo("127.0.0.1:42".parse().unwrap()),
+        axum::extract::State(state.clone()), Default::default(),
+    );
+    let before = axum::body::to_bytes(get().await.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&before).contains("[180,1,2]"));
+    let mut events = state.broadcast_tx.subscribe();
+    let mut changes = state.broadcast_diff_tx.subscribe();
+    for x in [2, 4] {
+        let cell = state.board.read().cells[304];
+        let diffs = vec![(x, 4, cell)];
+        let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+        let supply = tactics::persist_tactical_supply(&state, &mut tx, 1, &diffs, true).await.unwrap();
+        let chunks = state.board.read().extract_chunks_bytes_with_diffs(&diffs);
+        db::save_chunks_in_tx(&mut tx, 1, &chunks).await.unwrap();
+        assert!(events.try_recv().is_err());
+        tx.commit().await.unwrap();
+        publish_tactical_board(&state, &TacticalPlan {
+            cell_diffs: diffs.clone(), supply, ..Default::default()
+        });
+        let version = state.snapshot_version.load(std::sync::atomic::Ordering::Acquire);
+        assert_eq!(&changes.try_recv().unwrap()[..], crate::protocol::encode_cell_diff_batch(version, &diffs));
+        if x == 4 {
+            let frame = events.try_recv().unwrap();
+            let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+            assert_eq!(event["type"], "encirclement_changed");
+            assert_eq!(event["board_version"], version);
+            let after = axum::body::to_bytes(get().await.into_body(), usize::MAX).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&after).unwrap();
+            assert_eq!(json["board_version"], version);
+            assert_eq!(json["supply_cut_cells"], serde_json::json!([]));
+        }
+        assert!(events.try_recv().is_err());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cell_encirclement WHERE cell_idx=180")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(count, i64::from(x != 4));
+        assert_eq!(state.board.read().cell_encirclement.contains_key(&180), x != 4);
+    }
+}
