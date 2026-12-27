@@ -304,9 +304,9 @@ export function useGameWorkers(params: UseGameWorkersParams) {
         const off = idx * CELL_BYTES;
         return !!raw && !!(raw[off] & 1) && (raw[off + 4] | (raw[off + 5] << 8)) === owner;
       },
-      onSupplyRestored: (prev, next) => {
+      onSupplyRestored: (prev, next, showLabel) => {
         if (!timelapseModeRef.current && buffersRef.current) {
-          restoreSupply(fxListRef.current, prev, next, buffersRef.current, performance.now());
+          restoreSupply(fxListRef.current, prev, next, buffersRef.current, performance.now(), showLabel);
           rendererRef.current?.requestRender();
         }
       },
@@ -1134,6 +1134,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       scheduleActiveInspectRefresh,
       scheduleJitteredEncirclementTicksRefresh: encSync.scheduleJitteredEncirclementTicksRefresh,
       noteEncirclementSnapshotVersion: encSync.noteSnapshotBoardVersion,
+      noteCoreLabel: encSync.noteCoreLabel,
       noteEncirclementDiffVersion: encSync.noteDiffBoardVersion,
       shouldSkipEncirclementPruning: encSync.shouldSkipEncirclementPruning,
       resetEncirclementAdoptedBoardVersion: encSync.resetAdoptedBoardVersion,

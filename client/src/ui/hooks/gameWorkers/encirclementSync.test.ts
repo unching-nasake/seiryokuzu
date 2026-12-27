@@ -57,7 +57,7 @@ describe('createEncirclementSyncController', () => {
     ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
     await vi.advanceTimersByTimeAsync(150);
     expect(supply.current.size).toBe(0);
-    expect(restored).toHaveBeenCalledWith(new Map([[90, { ownerFactionId: 2, ticks: 3 }]]), new Map());
+    expect(restored).toHaveBeenCalledWith(new Map([[90, { ownerFactionId: 2, ticks: 3 }]]), new Map(), true);
     await ctrl.refreshEncirclementTicks();
     expect(restored).toHaveBeenCalledTimes(1);
   });

@@ -202,7 +202,8 @@ export function restoreSupply(
   prev: EncirclementTicksMap,
   next: EncirclementTicksMap,
   buffers: SharedBoardBuffers,
-  now: number
+  now: number,
+  showLabel = true
 ) {
   const { boardWidth: w, rawCells: raw } = buffers;
   let n = 0;
@@ -225,7 +226,7 @@ export function restoreSupply(
       startedAt: now + delay,
       color: '#65ffdf',
       kind: 'supply',
-      text: n ? '' : '補給復旧',
+      text: n || !showLabel ? '' : '補給復旧',
       duration: 800,
     });
     if (++n >= 32) break;

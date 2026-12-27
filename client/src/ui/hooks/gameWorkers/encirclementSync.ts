@@ -134,7 +134,7 @@ export interface EncirclementSyncDeps {
   refreshActiveInspectRef: RefBox<() => void>;
   scheduleMultiSelectPlanRef: RefBox<() => void>;
   ownsSupplyCell?: (idx: number, owner: number) => boolean;
-  onSupplyRestored?: (prev: EncirclementTicksMap, next: EncirclementTicksMap) => void;
+  onSupplyRestored?: (prev: EncirclementTicksMap, next: EncirclementTicksMap, showLabel: boolean) => void;
   onEncirclementUpdated?: (
     prevMap: EncirclementTicksMap,
     nextMap: EncirclementTicksMap,
@@ -169,7 +169,12 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   let diplomacyRevision = 0;
   let appliedBoardVersion = -1;
   const pendingRestorations = new Map<number, EncirclementTicksMap>();
-  const playRestoration = (cells: EncirclementTicksMap, next: EncirclementTicksMap) => {
+  // 中核昇格を先に描画した版は、後着の HTTP では追加セルの波紋だけを出す。
+  const coreLabels = new Set<number>();
+  const noteCoreLabel = (version?: number) => {
+    if (version !== undefined && Number.isSafeInteger(version)) coreLabels.add(version);
+  };
+  const playRestoration = (cells: EncirclementTicksMap, next: EncirclementTicksMap, version: number | null) => {
     for (const [idx, entry] of cells) {
       if (next.has(idx) || deps.encirclementTicksMapRef.current.has(idx) ||
           deps.encirclementActiveMapRef?.current.has(idx) ||
@@ -177,7 +182,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         cells.delete(idx);
       }
     }
-    if (cells.size) deps.onSupplyRestored?.(cells, next);
+    if (cells.size) deps.onSupplyRestored?.(cells, next, version === null || !coreLabels.has(version));
   };
   let activeRequest: AbortController | null = null;
   let retryDelay = 0;
@@ -250,6 +255,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     }
     forgetTicks();
     pendingRestorations.clear();
+    coreLabels.clear();
     appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
     awaitingBaseline = true;
@@ -269,6 +275,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     invalidateRequest();
     forgetTicks();
     pendingRestorations.clear();
+    coreLabels.clear();
     appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
   };
@@ -312,6 +319,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     }
     forgetTicks();
     pendingRestorations.clear();
+    coreLabels.clear();
     appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
     if (hasBoardVer) appliedBoardVersion = boardVersion;
@@ -346,7 +354,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       for (const [version, cells] of pendingRestorations) {
         if (version > appliedBoardVersion) continue;
         pendingRestorations.delete(version);
-        playRestoration(cells, deps.supplyCutTicksMapRef?.current ?? new Map());
+        playRestoration(cells, deps.supplyCutTicksMapRef?.current ?? new Map(), version);
       }
     }
     if (hasInFlight && (overflow || invalidatedCells?.length) &&
@@ -627,7 +635,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
             if (pending) restored.forEach((entry, idx) => pending.set(idx, entry));
             else pendingRestorations.set(respVer, restored);
           } else if (restored.size) {
-            playRestoration(restored, nextSupplyCutMap);
+            playRestoration(restored, nextSupplyCutMap, respVer);
           }
         }
         deps.onEncirclementUpdated?.(
@@ -639,6 +647,9 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         );
         deps.refreshActiveInspectRef.current();
         deps.scheduleMultiSelectPlanRef.current();
+      }
+      if (respVer !== null) {
+        for (const version of coreLabels) if (version <= respVer) coreLabels.delete(version);
       }
     } catch {
       if (receiving && myGen === gen) followUp = true;
@@ -700,6 +711,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     resetAdoptedBoardVersion,
     shouldSkipEncirclementPruning,
     noteSnapshotBoardVersion,
+    noteCoreLabel,
     noteDiffBoardVersion,
   };
 }

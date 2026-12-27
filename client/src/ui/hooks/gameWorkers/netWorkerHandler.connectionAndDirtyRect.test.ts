@@ -1,3 +1,4 @@
+import { restoreSupply } from '../../mapEffects';
 import { createEncirclementSyncController } from './encirclementSync';
 import { replayPendingUserEvents } from '../useMetadataSync';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
@@ -1066,6 +1067,41 @@ it.each([true, false])('50万マス・4閲覧者で重ね塗りの優先GETを�
     expect([layers, get.mock.calls.length - layers]).toEqual([0, 4]);
   } finally {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])('同じ復旧の中核と隣接セルは波紋2個・ラベル1個 HTTP先着=%s', async httpFirst => {
+  const { deps, buffers } = makeDeps();
+  const supply = { current: new Map() };
+  deps.params.supplyCutTicksMapRef = supply;
+  const fx = deps.params.fxListRef.current;
+  buffers.rawCells.set([1, 1, 1, 0, 2, 0, 0, 0, 1, 1, 1, 0, 2]);
+  const ctrl = createEncirclementSyncController({
+    encirclementTicksMapRef: deps.params.encirclementTicksMapRef, supplyCutTicksMapRef: supply,
+    logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+    scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    onSupplyRestored: (prev, next, label) => restoreSupply(fx, prev, next, buffers, 0, label),
+  });
+  deps.noteCoreLabel = ctrl.noteCoreLabel;
+  deps.noteEncirclementDiffVersion = ctrl.noteDiffBoardVersion;
+  deps.shouldSkipEncirclementPruning = ctrl.shouldSkipEncirclementPruning;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, json: async () =>
+    ({ board_version: 1, supply_cut_cells: [[0, 2, 3], [1, 2, 3]] }) })
+    .mockResolvedValue({ ok: true, json: async () => ({ board_version: 2, supply_cut_cells: [] }) }));
+  try {
+    await ctrl.refreshEncirclementTicks();
+    if (httpFirst) await ctrl.refreshEncirclementTicks();
+    const bytes = new Uint8Array(FALLBACK_PATCH_STRIDE);
+    bytes.set([0, 0, 0, 0, 1, 1, 1, 1, 2]);
+    createNetWorkerMessageHandler(deps, vi.fn())({ data: {
+      type: 'dirtyRectFallback', bufferGen: 1, boardWidth: 4, boardHeight: 4,
+      minX: 0, minY: 0, maxX: 0, maxY: 0, count: 1, boardVersion: 2, patchBytes: bytes.buffer,
+    }} as MessageEvent);
+    if (!httpFirst) await ctrl.refreshEncirclementTicks();
+    expect(fx.filter(f => f.kind === 'supply').map(f => f.x).sort()).toEqual([0, 1]);
+    expect(fx.filter(f => f.text === '補給復旧')).toHaveLength(1);
+  } finally {
     vi.unstubAllGlobals();
   }
 });

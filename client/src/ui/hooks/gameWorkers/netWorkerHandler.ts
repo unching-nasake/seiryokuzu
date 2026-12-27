@@ -118,6 +118,7 @@ export interface NetWorkerHandlerDeps {
     authoritativeOrBufferGen?: boolean | number,
     bufferGen?: number
   ) => void;
+  noteCoreLabel?: (version?: number) => void;
   noteEncirclementDiffVersion?: (
     boardVersion?: number,
     invalidatedCells?: number[],
@@ -962,6 +963,7 @@ if (
       }
     }
     if (restored.size) {
+      deps.noteCoreLabel?.(msg.boardVersion);
       restoreSupply(params.fxListRef.current, restored, scMap, curBuf, performance.now());
       deps.renderer.requestRender();
     }
@@ -1133,6 +1135,7 @@ const activeOnlySiegeMode =
   (params.stateRef.current.season.game_rules?.encirclement_capture_ticks ?? 1) === 0 &&
   (params.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0;
 if (restored?.size && supply) {
+  deps.noteCoreLabel?.(msg.boardVersion);
   restoreSupply(params.fxListRef.current, restored, supply, curBuf, performance.now());
   deps.renderer.requestRender();
 }
