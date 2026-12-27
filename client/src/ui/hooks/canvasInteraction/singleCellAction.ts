@@ -1,5 +1,6 @@
 import { Dispatch, StateUpdater } from 'preact/hooks';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
+import { resolveSupport } from '../../../shared/diplomacy';
 import { formatAp } from '../../../shared/apFormat';
 import { ENEMY_REQUIRES_ADJACENCY_REASON } from '../../../shared/multiPaint';
 import {
@@ -265,6 +266,7 @@ export function executeSingleCellAction(
     return;
   }
   const matchedInfo = sameCoordInfo;
+  let alliedReinforce = !!matchedInfo?.supportOwner && matchedInfo.supportOwner === matchedInfo.factionId;
   if (matchedInfo) {
     if (!matchedInfo.canExecute) {
       if (matchedInfo.blockedReason) {
@@ -313,13 +315,17 @@ export function executeSingleCellAction(
           return;
         }
         const maxLayersCfg = cur.season.game_rules?.max_layers ?? MAX_LAYERS;
-        if (live.factionId === cur.user.faction_id && live.layers >= maxLayersCfg) {
+        alliedReinforce = !!cur.diplomacy && !!resolveSupport(
+          cur.diplomacy, cur.user.faction_id, cur.singleSupport
+        )?.reinforceAllies?.includes(live.factionId);
+        if ((live.factionId === cur.user.faction_id || alliedReinforce) && live.layers >= maxLayersCfg) {
           deps.addToast(`重ね塗りは最大${maxLayersCfg}層までです`, 'error');
           return;
         }
         if (
           live.factionId > 0 &&
           live.factionId !== cur.user.faction_id &&
+          !alliedReinforce &&
           !live.adjacent &&
           deps.checkLiveOverseasCoastalAccess(x, y, cur.user.faction_id, live.factionId) === false
         ) {
@@ -368,6 +374,7 @@ export function executeSingleCellAction(
     ...(hasMatchedInfo && (wireMode === 0 || wireMode === 2 || wireMode === 3)
       ? { warMaxCostAp: matchedInfo!.costAp }
       : {}),
+    reinforceOnly: alliedReinforce,
     disableAllianceSupport: cur.singleSupport === false,
     expectedFactionId: cur.user.faction_id,
     expectedUserId: cur.user.id,

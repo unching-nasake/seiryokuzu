@@ -10,6 +10,26 @@ import { CELL_BYTES } from './protocol';
 import { baseParams, createLandBoard, naiveNearestOwnedDist, setCell } from './multiPaint.testHelpers';
 
 describe('multiPaint (alliance & core)', () => {
+  it('同盟国の補給がある領土だけを指定層まで重ね塗りする', () => {
+    const size = 12;
+    const buf = createLandBoard(size);
+    setCell(buf, size, 1, 1, { factionId: 1, isCore: true, layers: 1 });
+    setCell(buf, size, 8, 1, { factionId: 2, isCore: true, layers: 1 });
+    setCell(buf, size, 9, 1, { factionId: 2, layers: 1 });
+    setCell(buf, size, 2, 1, { factionId: 2, layers: 1 });
+    const plan = planMultiSelectExecution(
+      buf, size, [{ x: 9, y: 1 }, { x: 2, y: 1 }],
+      baseParams({ targetLayers: 3, support: { allies: { 0: [2] }, reinforceAllies: [2], invitations: [] } }),
+      (x, y, id) => naiveNearestOwnedDist(buf, size, x, y, id)
+    );
+    expect(plan.executable).toHaveLength(1);
+    expect(plan.executable[0]).toMatchObject({
+      x: 9, kind: 'reinforce', supportOwner: 2, actionCount: 2, needsWarConfirm: false,
+    });
+    expect(buildMultiSelectExecutionSteps(plan.executable, plan.targetLayers)
+      .map(s => s.stepTargetLayer)).toEqual([2, 3]);
+  });
+
   it.each([1, 2])('中核連結済み10万マスの縁を%dマス取得しても既存領土を再走査しない', (count) => {
     const width = 1000;
     const height = 500;

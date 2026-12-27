@@ -483,6 +483,7 @@ export function planMultiSelectExecution(
     ((x: number, y: number, fid: number) =>
       scanNearestCoreChebyshevDist(rawCells, boardWidth, x, y, fid, boardHeight));
   const candidates: PaintCandidate[] = [];
+  let alliedReinforcement = false;
 
   for (let i = 0; i < uniqueCells.length; i++) {
     const c = uniqueCells[i];
@@ -521,7 +522,7 @@ export function planMultiSelectExecution(
         targetFactionId: 0,
         needsWarConfirm: false,
       });
-    } else if (factionId === params.myFactionId) {
+    } else if (factionId === params.myFactionId || params.support?.reinforceAllies?.includes(factionId)) {
       if (effectiveTargetLayers !== null) {
         if (layers >= effectiveTargetLayers) {
           alreadySatisfied.push({ x: c.x, y: c.y, key: c.key, layers });
@@ -536,6 +537,7 @@ export function planMultiSelectExecution(
         });
         continue;
       }
+      if (factionId !== params.myFactionId) alliedReinforcement = true;
       candidates.push({
         x: c.x,
         y: c.y,
@@ -545,7 +547,7 @@ export function planMultiSelectExecution(
         colorId: c.colorId,
         baseCost: cfg.reinforce_cost,
         startLayers: layers,
-        targetFactionId: params.myFactionId,
+        targetFactionId: factionId,
         needsWarConfirm: false,
       });
     } else {
@@ -1020,6 +1022,10 @@ export function planMultiSelectExecution(
     return false;
   };
 
+  const canReinforce = (c: PaintCandidate) => c.targetFactionId === params.myFactionId
+    ? isOwnCellSuppliedAt(c.key)
+    : recheckJointSupply(c.key, c.targetFactionId);
+
   const getCorePriorityIfChosen = (c: PaintCandidate, owner = params.myFactionId): 0 | 1 | 2 => {
     if (c.kind === 'reinforce') return 0;
     const off = c.key * CELL_BYTES;
@@ -1064,7 +1070,7 @@ export function planMultiSelectExecution(
       }
       if (c.kind === 'claim') remainingClaimIndices.push(i);
       if (c.kind === 'reinforce') {
-        if (isOwnCellSuppliedAt(c.key)) {
+        if (canReinforce(c)) {
           reinforceHeap.push(i);
         }
       } else {
@@ -1093,7 +1099,7 @@ export function planMultiSelectExecution(
         const nc = candidates[nIdx];
         if (protectedIndices.has(nc.targetFactionId)) continue;
         if (nc.kind === 'reinforce') {
-          if (isOwnCellSuppliedAt(nc.key)) {
+          if (canReinforce(nc)) {
             minHeapPush(reinforceHeap, nIdx);
           }
           continue;
@@ -1201,8 +1207,8 @@ export function planMultiSelectExecution(
       const c = candidates[i];
       if (protectedIndices.has(c.targetFactionId)) continue;
       if (c.kind === 'reinforce') {
-        if (isOwnCellSuppliedAt(c.key)) {
-          propagateVirtualSupplied(c.key);
+        if (canReinforce(c)) {
+          if (c.targetFactionId === params.myFactionId) propagateVirtualSupplied(c.key);
           minHeapPush(reinforceHeap, i);
         }
       } else {
@@ -1487,8 +1493,8 @@ export function planMultiSelectExecution(
     }
   };
 
-  const needsFinalSupply = () => (effectiveTargetLayers ?? 0) > 1 &&
-    (jointOwners.has(params.myFactionId) || firstCoreOwners.has(params.myFactionId));
+  const needsFinalSupply = () => alliedReinforcement || ((effectiveTargetLayers ?? 0) > 1 &&
+    (jointOwners.has(params.myFactionId) || firstCoreOwners.has(params.myFactionId)));
   const updateVirtualStateAfterStep = (chosen: PaintCandidate, ally: number): void => {
     if (chosen.kind === 'reinforce') return;
     // 最終手でも自国の予測中核座標（連結昇格を含む）は実行時に必要。
@@ -1889,7 +1895,7 @@ export function planMultiSelectExecution(
     if (chosenCandIdx >= 0) {
       chosen = candidates[chosenCandIdx];
       if (virtualAcquired.size && (jointOwners.size || firstCoreOwners.size) &&
-          !(chosen.kind === 'reinforce' ? isOwnCellSuppliedAt(chosen.key)
+          !(chosen.kind === 'reinforce' ? canReinforce(chosen)
             : adjacentOwner(chosen.x, chosen.y, chosen.targetFactionId))) {
         // ヒープ登録時から補給が変化。後の開港や海越え探索には残す。
         continue;
@@ -2100,7 +2106,9 @@ export function planMultiSelectExecution(
     const prevCoreLen = virtualCoreCoords.length;
     // 同盟国の獲得マスは共同参戦先への足場にだけ使い、自国の重ね塗りを計画しない。
     let ally = 0;
-    if (chosen.targetFactionId && params.support?.allies[chosen.targetFactionId]?.length) {
+    if (chosen.kind === 'reinforce') {
+      if (chosen.targetFactionId !== params.myFactionId) ally = chosen.targetFactionId;
+    } else if (chosen.targetFactionId && params.support?.allies[chosen.targetFactionId]?.length) {
       const owner = adjacentOwner(chosen.x, chosen.y, chosen.targetFactionId)
         || getEffectiveOverseasInfo(chosenCandIdx)?.owner;
       if (owner && owner !== params.myFactionId) ally = owner;
@@ -2117,7 +2125,7 @@ export function planMultiSelectExecution(
     let actionCount = 1;
     let extraReinforceCount = 0;
     let itemTargetLayers = Math.min(maxLayers, chosen.startLayers + 1);
-    if (!ally && effectiveTargetLayers !== null) {
+    if ((!ally || chosen.kind === 'reinforce') && effectiveTargetLayers !== null) {
       if (chosen.kind === 'reinforce') {
         actionCount = Math.max(1, effectiveTargetLayers - chosen.startLayers);
         extraReinforceCount = actionCount - 1;
@@ -2183,7 +2191,9 @@ export function planMultiSelectExecution(
   if (needsFinalSupply() && virtualAcquired.size) {
     let keep = 0;
     for (const item of executable) {
-      if (item.supportOwner || isOwnCellSuppliedAt(item.key)) {
+      if (item.supportOwner
+        ? item.kind !== 'reinforce' || recheckJointSupply(item.key, item.supportOwner)
+        : isOwnCellSuppliedAt(item.key)) {
         item.order = keep + 1;
         executable[keep++] = item;
         continue;

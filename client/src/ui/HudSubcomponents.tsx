@@ -442,9 +442,9 @@ function computePaintButtonInfo(
   if (activeInfo.factionId === 0) {
     return { label: '塗る', tone: insufficientAp ? 'mode-btn-disabled' : 'active' };
   }
-  if (activeInfo.factionId === user.faction_id) {
+  if (activeInfo.factionId === user.faction_id || activeInfo.supportOwner === activeInfo.factionId) {
     if (!activeInfo.canExecute) {
-      return { label: '上限', tone: 'mode-btn-disabled' };
+      return { label: activeInfo.blockedHelp === 'supply' ? '補給なし' : '上限', tone: 'mode-btn-disabled' };
     }
     return { label: '重ね塗り', tone: insufficientAp ? 'mode-btn-disabled' : 'mode-btn-reinforce' };
   }
@@ -1196,8 +1196,10 @@ export function HoverInspectorPanel({
                             />
                           )}
                           <span>
-                            取得予定: {allyFaction?.name ?? `勢力 #${activeInfo.supportOwner}`}
-                            {paintColorId !== null
+                            {activeInfo.supportOwner === activeInfo.factionId ? '重ね塗り先' : '取得予定'}: {allyFaction?.name ?? `勢力 #${activeInfo.supportOwner}`}
+                            {activeInfo.supportOwner === activeInfo.factionId
+                              ? '（現在の色を維持）'
+                              : paintColorId !== null
                               ? `（指定色 #${paintColorId} は適用されず代表色になります）`
                               : '（代表色）'}
                           </span>

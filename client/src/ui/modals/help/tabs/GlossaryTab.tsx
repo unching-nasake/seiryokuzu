@@ -79,7 +79,7 @@ export function glossary(season: SeasonStatus): Term[] {
     },
     {
       category: '領土・中核', title: '重ね塗り・層数', link: 'guide-territory-layers',
-      text: maxLayers === 1 ? '今季は1層が上限のため重ね塗りできません。' : `自領を塗り直して防御レベル（最大 ${maxLayers} 層）を上げる操作です。奪取APが層数に比例します。`,
+      text: maxLayers === 1 ? '今季は1層が上限のため重ね塗りできません。' : `自領や支援ON時の同盟国領を塗り直して防御レベル（最大 ${maxLayers} 層）を上げる操作です。奪取APが層数に比例します。`,
     },
     {
       category: '海・包囲・戦闘', title: 'クラスタ（塊）／ 陸続き（8近傍）', link: 'guide-territory-core',

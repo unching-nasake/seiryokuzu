@@ -185,15 +185,30 @@ async fn prepare_paint_plan(
     }
 
     // 6. board.read() ロック内でアクションを評価する（write ロックは取らない）
-    let fid = actor.my_faction_id;
+    let mut fid = actor.my_faction_id;
     let (x, y) = (msg.x as usize, msg.y as usize);
     let target = {
         let board = state.board.read();
         (x < board.width && y < board.height).then(|| board.cells[board.idx(x, y)].faction_id)
     };
+    // 同盟国領の重ね塗りは領有国の補給で評価する。権限・AP・所属確認は操作者のまま。
+    let support_enabled = actor.allied && !msg.condition.is_some_and(|c| c.disable_alliance_support);
+    if support_enabled && matches!(msg.mode, ActionMode::Paint | ActionMode::PaintColored) {
+        if let Some(t) = target.filter(|&t| t != 0 && t != fid) {
+            let allied: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM alliance_members a JOIN alliance_members b
+                 ON a.alliance_id=b.alliance_id AND a.season_id=b.season_id
+                 WHERE a.season_id=? AND a.faction_id=? AND b.faction_id=?)")
+                .bind(season_id).bind(fid).bind(t).fetch_one(&state.pool).await
+                .map_err(|_| internal_error(actor.current_ap_wire))?;
+            if allied {
+                fid = t;
+            }
+        }
+    }
     // 空き地では支援国の中核距離だけが費用に影響する。自国で加算なしなら照会不要。
     let mut ids = None;
-    if actor.allied && !msg.condition.is_some_and(|c| c.disable_alliance_support) {
+    if support_enabled {
         if let Some(t) = target.filter(|&t| t != fid) {
             let threshold = cost_cfg.core_distance_threshold as usize;
             let needs_ids = t != 0 || (cost_cfg.core_distance_rate.round() >= 1.0
@@ -257,7 +272,7 @@ async fn prepare_paint_plan(
         } else if paint && actor.allied && !cell.is_core() {
             // 自力で補給できれば評価結果を再利用。飛び地は支援で通常取得に変わるため再評価する。
             match evaluate_board_for_paint(
-                &board, &actor, msg, cost_cfg, rules_cfg, support, own_port_seas.as_deref(), Some(&sea_supply_support), None,
+                &board, &actor, fid, msg, cost_cfg, rules_cfg, support, own_port_seas.as_deref(), Some(&sea_supply_support), None,
             ) {
                 Ok(eval) if !eval.is_enclave => domestic_eval = Some(eval),
                 _ => supply_owners.push(fid),
@@ -276,7 +291,7 @@ async fn prepare_paint_plan(
     if neutral_coastal_non_adj {
         own_port_seas = get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, fid).await;
     }
-    let eval = if let Some(eval) = domestic_eval {
+    let mut eval = if let Some(eval) = domestic_eval {
         eval
     } else if overseas {
         let board = std::sync::Arc::clone(&state.board);
@@ -287,6 +302,7 @@ async fn prepare_paint_plan(
             let result = evaluate_board_for_paint(
                 &board.read(),
                 &actor,
+                fid,
                 msg,
                 &cost,
                 &rules,
@@ -306,6 +322,7 @@ async fn prepare_paint_plan(
         evaluate_board_for_paint(
             &state.board.read(),
             &actor,
+            fid,
             msg,
             cost_cfg,
             rules_cfg,
@@ -315,6 +332,10 @@ async fn prepare_paint_plan(
             supplied_actor,
         )?
     };
+    if fid != actor.my_faction_id {
+        debug_assert_eq!(eval.kind, ActionKind::Reinforce);
+        eval.support_owner = Some(fid);
+    }
     // AP・権限・開戦確認は操作者、旧中核復活と領土更新は経由国に帰属する。
     let owner = eval.support_owner.unwrap_or(actor.my_faction_id);
     if msg.condition.and_then(|c| c.expected_owner).is_some_and(|expected| expected != owner) {
@@ -580,6 +601,7 @@ async fn get_or_build_faction_port_seas_blocking(
 fn evaluate_board_for_paint(
     board: &crate::board::Board,
     actor: &ActorFactionContext,
+    fid: u16,
     msg: ClientActionMsg,
     cost_cfg: &CostConfig,
     rules_cfg: &GameRulesConfig,
@@ -592,7 +614,7 @@ fn evaluate_board_for_paint(
         .evaluate_with_supply_proof(
             msg.x as usize,
             msg.y as usize,
-            actor.my_faction_id,
+            fid,
             msg.mode,
             msg.color_id,
             cost_cfg,

@@ -75,10 +75,10 @@ it('宣戦国が脱退しても未参戦国の参戦権は残り、同盟を抜�
     wars: [{war_id: 7, faction_a: 1, faction_b: 3, started_at: ''}],
     ceasefire_proposals: [], truces: [],
   };
-  expect(resolveSupport(state, 2)).toEqual({ allies: { 0: [4] }, invitations: [3] });
+  expect(resolveSupport(state, 2)).toEqual({ reinforceAllies: [4], allies: { 0: [4] }, invitations: [3] });
   const blocked = { ...state, alliances: [{ ...state.alliances[0], members: [2, 3, 4] }] };
   expect(resolveSupport(blocked, 2)?.invitations).toEqual([]);
-  expect(resolveSupport(state, 4)).toEqual({ allies: { 0: [2] }, invitations: [] });
+  expect(resolveSupport(state, 4)).toEqual({ reinforceAllies: [2], allies: { 0: [2] }, invitations: [] });
 });
 
 it('宣戦確認では同盟の即時参戦・停戦待ち・別の戦争で交戦中の相手を分ける', () => {
@@ -573,6 +573,8 @@ describe('protectorate diplomacy helpers', () => {
     expect(protOn?.allies[0]).toEqual([1]);
     expect(protOn?.members).toEqual([1, 3]);
     expect(protOn?.members).not.toContain(4);
+    expect(allyOff?.reinforceAllies).toBeUndefined();
+    expect(protOn?.reinforceAllies).toBeUndefined();
     const protOff = resolveSupport(diplomacy, 2, false);
     expect(protOff?.allies[0]).toEqual([]);
     expect(protOff?.members).toEqual([1, 3]);
