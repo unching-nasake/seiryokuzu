@@ -28,8 +28,10 @@ async fn sync_scope(
     db: &mut SqliteConnection, season: i64, alliance: Option<i64>, war: Option<i64>,
     now: &str, tick: i64,
 ) -> Result<(bool, Vec<i64>), sqlx::Error> {
-    let rows = sqlx::query_as::<_, (i64, i64, bool, i64, String, String)>(
-        "SELECT DISTINCT r.war_id, f.id, r.attacking, m.id, f.name, a.name
+    let rows = sqlx::query_as::<_, (i64, i64, bool, i64, String, String, Option<i64>, Option<i64>, Option<i64>)>(
+        "SELECT DISTINCT r.war_id, f.id, r.attacking, m.id, f.name, a.name, r.protectorate_id,
+                CASE WHEN r.protectorate_id IS NOT NULL THEN r.fid END,
+                CASE WHEN r.protectorate_id IS NOT NULL THEN r.seat END
          FROM campaigns c
          JOIN war_roster r ON r.war_id=c.id AND r.joined AND r.alive
          JOIN factions owner ON owner.season_id=c.season_id AND owner.id=r.fid AND NOT owner.is_extinct
@@ -39,7 +41,10 @@ async fn sync_scope(
          JOIN alliance_members m ON m.alliance_id=a.id AND m.season_id=c.season_id
          JOIN factions f ON f.id=m.faction_id AND f.season_id=c.season_id AND NOT f.is_extinct
          WHERE c.season_id=?1 AND (?2 IS NULL OR a.id=?2) AND c.id IN (SELECT ?3 WHERE ?3 IS NOT NULL UNION ALL SELECT id FROM campaigns WHERE ?3 IS NULL AND season_id=?1)
-           AND r.protectorate_id IS NULL AND r.defense_protectorate_id IS NULL
+           AND r.defense_protectorate_id IS NULL
+           AND (r.protectorate_id IS NULL OR (r.protectorate_active AND r.seat=src.id AND NOT r.attacking
+             AND EXISTS(SELECT 1 FROM protectorates pr WHERE pr.id=r.protectorate_id
+               AND pr.suzerain_faction_id=r.fid AND pr.protectorate_faction_id=c.target)))
            AND EXISTS(SELECT 1 FROM diplomacy_wars w JOIN war_roster enemy ON enemy.war_id=w.war_id
              AND enemy.fid IN (w.faction_a,w.faction_b) AND enemy.attacking!=r.attacking
              WHERE w.war_id=c.id AND r.fid IN (w.faction_a,w.faction_b)
@@ -56,16 +61,18 @@ async fn sync_scope(
     ).bind(season).bind(alliance).bind(war).fetch_all(&mut *db).await?;
     let mut changed = false;
     let mut broken = Vec::new();
-    for (war, fid, attacking, seat, name, alliance_name) in rows {
+    for (war, fid, attacking, seat, name, alliance_name, relation, suzerain, source_seat) in rows {
         // 開戦後に同盟を結成した場合だけ、未設定の陣営名を補う。
         sqlx::query("UPDATE campaigns SET
             attack_name=CASE WHEN ?2 THEN coalesce(attack_name,?3) ELSE attack_name END,
             defense_name=CASE WHEN NOT ?2 THEN coalesce(defense_name,?3) ELSE defense_name END
-            WHERE id=?1")
-            .bind(war).bind(attacking).bind(alliance_name).execute(&mut *db).await?;
-        sqlx::query("INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
-                     VALUES(?1,?2,?3,?4,?5,0)")
-            .bind(war).bind(fid).bind(name).bind(seat).bind(attacking).execute(&mut *db).await?;
+            WHERE id=?1 AND ?4 IS NULL")
+            .bind(war).bind(attacking).bind(alliance_name).bind(relation).execute(&mut *db).await?;
+        sqlx::query("INSERT INTO war_members(war_id,fid,name,seat,attacking,joined,
+                       defense_protectorate_id,defense_suzerain_fid,defense_suzerain_seat)
+                     VALUES(?1,?2,?3,?4,?5,0,?6,?7,?8)")
+            .bind(war).bind(fid).bind(name).bind(seat).bind(attacking)
+            .bind(relation).bind(suzerain).bind(source_seat).execute(&mut *db).await?;
         // 先に戦線を離れた相手との交戦を、後発の同盟員が再開しないようにする。
         sqlx::query("INSERT OR IGNORE INTO closed_opponents(war_id,fid,opponent)
             SELECT ?1,?2,d.fid FROM war_members d
@@ -88,7 +95,7 @@ async fn sync_scope(
                 .bind(war).bind(fid).execute(&mut *db).await?;
             continue;
         }
-        if !attacking {
+        if !attacking && relation.is_none() {
             let (started, ids) = super::enter_war(db, season, war, fid, now, tick, true).await?;
             changed |= started;
             broken.extend(ids);
@@ -101,6 +108,34 @@ async fn sync_scope(
 mod tests {
     use super::*;
     use crate::db::wars;
+
+    #[tokio::test]
+    async fn late_ally_suzerain_invitation_requires_original_relation_and_seat() {
+        for release in [true,false] {
+            let pool = crate::db::init_memory_db().await.unwrap();
+            let mut db = pool.acquire().await.unwrap();
+            for sql in [
+                "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',1)",
+                "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+                 SELECT value,1,value,value,value,'2026' FROM json_each('[1,2,3,4,5]')",
+                "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,1,5)",
+                "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,'2026')",
+            ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+            let war = wars::declare(&mut db,1,1,2,"2026").await.unwrap();
+            sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)")
+                .execute(&mut *db).await.unwrap();
+            assert!(!sync_alliance(&mut db,1,Some(1),"2027",1).await.unwrap().0);
+            assert!(wars::has_invitation(&mut *db,1,4,Some(war),Some(1)).await.unwrap());
+            if release {
+                sqlx::query("DELETE FROM protectorates").execute(&mut *db).await.unwrap();
+                assert!(wars::has_invitation(&mut *db,1,5,Some(war),Some(1)).await.unwrap());
+            } else {
+                sqlx::query("DELETE FROM alliance_members WHERE faction_id=3").execute(&mut *db).await.unwrap();
+                sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)").execute(&mut *db).await.unwrap();
+            }
+            assert!(!wars::join_invited(&mut db,1,war,4,"2028").await.unwrap());
+        }
+    }
 
     #[tokio::test]
     async fn late_ally_order_does_not_change_attack_invitation() {

@@ -58,7 +58,8 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v38: 復旧後の生存席から実交戦・待機双方の署名範囲を解決する。
 // v39: 自動塗りを温存方式に統一し、割合設定を100 AP温存へ移行する。
 // v40: 要対応通知に提案ごとの識別子を保存する。旧通知の識別子は推測しない。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 40;
+// v41: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 41;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -133,6 +134,9 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             sqlx::query("ALTER TABLE user_notifications ADD COLUMN proposal_id INTEGER")
                 .execute(&mut *conn).await?;
         }
+    }
+    if version < 41 {
+        migrations::migrate_schema_v41(conn).await?;
     }
     if version < SCHEMA_VERSION {
         sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))
