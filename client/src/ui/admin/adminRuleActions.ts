@@ -263,7 +263,7 @@ export function createAdminRuleActions({
       const res = await api.adminUpdateRulesConfig(
         patch,
         confirmedIds,
-        section === 'tick' && !resetMaxTicksAuto,
+        section === 'tick' && !resetMaxTicksAuto && patch.changes.max_ticks !== undefined,
         {
           ...(retentionEdited
             ? { expectedTimelapseRetention: editBase.timelapse_retention }
@@ -406,7 +406,7 @@ export function createAdminRuleActions({
           ...(pointUnitPayload ?? {}),
         },
         [],
-        !resetMaxTicksAuto,
+        !resetMaxTicksAuto && rulesPatch.changes.max_ticks !== undefined,
         {
           preserveTimelapseRetention: true,
           ...(resetMaxTicksAuto ? { resetMaxTicksAuto: true } : {}),

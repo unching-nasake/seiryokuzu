@@ -449,6 +449,8 @@ export function planMultiSelectExecution(
       ? params.encirclementCache
       : createEncirclementScanCache(boardWidth, boardHeight);
   const virtualCoastalCellsBySea = new Map<number, number[]>();
+  // 中核0の仮沿岸は敵地への出撃専用。中立地取得・海上補給の港一覧には加えない。
+  const temporaryAttackSeas = new Set<number>();
   let virtualCoastalVersion = 0;
   const virtualCoreConnected = new Set<number>();
   const virtualCorePortSeas = new Set<number>();
@@ -699,7 +701,9 @@ export function planMultiSelectExecution(
     if (virtualAcquired.has(key)) return virtualAllies.get(key) ?? params.myFactionId;
     const off = key * CELL_BYTES;
     if (!(rawCells[off] & 1)) return 0;
-    return rawCells[off + 4] | (rawCells[off + 5] << 8);
+    const fid = rawCells[off + 4] | (rawCells[off + 5] << 8);
+    // 未選択の残存領も滅亡時に中立化し、共同港の敵接触として再利用しない。
+    return extinct.has(fid) ? 0 : fid;
   };
 
   const isCoreCell = (key: number): boolean =>
@@ -994,6 +998,7 @@ export function planMultiSelectExecution(
         firstCoreOwners.add(owner);
         domestic.delete(owner);
         if (owner === params.myFactionId) {
+          temporaryAttackSeas.clear();
           virtualSupplied.clear();
           virtualUnsupplied.clear();
         } else {
@@ -1008,7 +1013,8 @@ export function planMultiSelectExecution(
       virtualCoreCoords.push({ x, y, owner });
       if (owner === params.myFactionId) {
         cachedHasExistingCore = true;
-        return remainingCount > 0 && propagateVirtualCoreConnected(key);
+        // 最後に奪還した中核から開く港も、追加層の実行時には利用できる。
+        return (remainingCount > 0 || needsFinalSupply()) && propagateVirtualCoreConnected(key);
       }
     }
     return false;
@@ -1276,6 +1282,9 @@ export function planMultiSelectExecution(
     if (targetSeas.length === 0) return null;
 
     if (!corePenaltyEnabled && !params.support?.allies[c.targetFactionId]) {
+      if (targetSeas.some(sea => temporaryAttackSeas.has(sea))) {
+        return { dist: 0, ports: [], owner: params.myFactionId };
+      }
       // 中核距離ペナルティ無効時は距離・港一覧が不要なため、発進港（または中核0例外の既存沿岸）の到達可否のみ判定する
       if (
         hasOwnCoreConnectedSeaSupply(
@@ -1368,6 +1377,9 @@ export function planMultiSelectExecution(
         for (let j = startJ; j < list.length; j++) {
           const pIdx = list[j];
           const portOwner = ownerAt(pIdx);
+          // 初中核後は、仮沿岸のうち正規港に昇格したものだけを残す。
+          if (portOwner === params.myFactionId && firstCoreOwners.has(portOwner) &&
+              !virtualCoreConnected.has(pIdx)) continue;
           if (
             portOwner !== params.myFactionId &&
             !params.support?.allies[c.targetFactionId]?.includes(portOwner)
@@ -1475,11 +1487,12 @@ export function planMultiSelectExecution(
     }
   };
 
-  const checkFinalSupply = (effectiveTargetLayers ?? 0) > 1 && jointOwners.has(params.myFactionId);
+  const needsFinalSupply = () => (effectiveTargetLayers ?? 0) > 1 &&
+    (jointOwners.has(params.myFactionId) || firstCoreOwners.has(params.myFactionId));
   const updateVirtualStateAfterStep = (chosen: PaintCandidate, ally: number): void => {
     if (chosen.kind === 'reinforce') return;
     // 最終手でも自国の予測中核座標（連結昇格を含む）は実行時に必要。
-    if (remainingCount === 0 && ally && !checkFinalSupply) return;
+    if (remainingCount === 0 && ally && !needsFinalSupply()) return;
     const owner = ally || params.myFactionId;
     const corePrio = getCorePriorityIfChosen(chosen, owner);
     virtualAcquired.add(chosen.key);
@@ -1598,7 +1611,7 @@ export function planMultiSelectExecution(
           addedNewPortSea = true;
         }
       }
-    } else if ((remainingCount > 0 || checkFinalSupply) && owner === params.myFactionId) {
+    } else if ((remainingCount > 0 || needsFinalSupply()) && owner === params.myFactionId) {
       // 既に中核連結している自勢力マスに隣接して取得した場合は発進港海域を更新する
       // 冷キャッシュ時でも実盤面の中核連結集合を遅延初期化して判定する（候補ごとの全走査なし）
       const baseConnected = ensureFactionCoreConnectedCells(
@@ -1629,6 +1642,15 @@ export function planMultiSelectExecution(
       }
       if (touchesCoreConnected) {
         addedNewPortSea = propagateVirtualCoreConnected(chosen.key);
+      } else if (remainingCount > 0 && !baseConnected.size && !firstCoreOwners.has(owner)) {
+        const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, chosen.x, chosen.y, encScanCache, boardHeight);
+        for (const sea of seas) {
+          temporaryAttackSeas.add(sea);
+          const ports = virtualCoastalCellsBySea.get(sea);
+          if (ports) ports.push(chosen.key);
+          else virtualCoastalCellsBySea.set(sea, [chosen.key]);
+        }
+        if (seas.length) virtualCoastalVersion++;
       }
       // 取得したマスが補給可能（中核連結・海上補給・補給済み隣接）なら連結クラスタ全体を解放
       propagateVirtualSupplied(chosen.key);
@@ -1651,10 +1673,10 @@ export function planMultiSelectExecution(
       reevaluateUnsuppliedCandidatesForNewPortSea(params.myFactionId, openedOwnSeas);
       openedOwnSeas.clear();
     }
-    if (remainingCount === 0) return;
+    if (remainingCount === 0 && !needsFinalSupply()) return;
     // 先行手で非戦争勢力を攻撃した場合は、サーバーと同じ自動参戦条件で仮想戦役・交戦関係・海上補給を更新する
     if (
-      chosen.needsWarConfirm &&
+      remainingCount > 0 && chosen.needsWarConfirm &&
       chosen.targetFactionId > 0 &&
       !declaredWars.has(chosen.targetFactionId)
     ) {
@@ -1767,11 +1789,11 @@ export function planMultiSelectExecution(
             warAdjMap.delete(chosen.targetFactionId);
           }
         }
-        rebuildFrontier();
+        if (remainingCount > 0) rebuildFrontier();
         return;
       }
     }
-    enqueueAdjacentNeighbors(chosen.x, chosen.y);
+    if (remainingCount > 0) enqueueAdjacentNeighbors(chosen.x, chosen.y);
   };
 
   let prevOrigIdx = -1;
@@ -2158,7 +2180,7 @@ export function planMultiSelectExecution(
   }
 
   // 初回取得をすべて終えてから追加層を実行する。重ね塗り自体は補給を変えない。
-  if (checkFinalSupply && virtualAcquired.size) {
+  if (needsFinalSupply() && virtualAcquired.size) {
     let keep = 0;
     for (const item of executable) {
       if (item.supportOwner || isOwnCellSuppliedAt(item.key)) {

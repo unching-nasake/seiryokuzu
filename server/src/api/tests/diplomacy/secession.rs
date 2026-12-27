@@ -1230,6 +1230,94 @@ async fn secession_rejects_stale_estimated_range_and_allows_unrelated_board_chan
 }
 
 #[tokio::test]
+async fn secession_after_regeneration_survives_restart_only_on_same_board() {
+    use std::sync::atomic::Ordering;
+    let pool = init_memory_db().await.unwrap();
+    let params = MapGenParams { width: 250, height: 250, ..MapGenParams::default_with_seed(1) };
+    let mut tx = pool.begin().await.unwrap();
+    crate::db::reset_season_entities_in_tx(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let leader = insert_test_user(&pool, "sec_lead", "tok_p_l").await;
+    let rebel = insert_test_user(&pool, "sec_rebel", "tok_p_r").await;
+    let now = crate::db::now_rfc3339();
+    let fid: i64 = sqlx::query_scalar(
+        "INSERT INTO factions(season_id,name,color_id,leader_user_id,initial_core_used,created_at,territory_count,core_count) VALUES(1,'元国',1,?,0,?,101,1) RETURNING id"
+    ).bind(leader).bind(&now).fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap=500, faction_id=?").bind(fid).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO faction_members(user_id,faction_id,joined_tick,joined_at) VALUES(?,?,0,?)")
+        .bind(rebel).bind(fid).bind(&now).execute(&pool).await.unwrap();
+    let mut board = Board::from_terrain(250, 250, &vec![1; 250 * 250]);
+    for i in 0..=100 {
+        let (x, y) = (i % 10, i / 10);
+        let idx = board.idx(x, y);
+        board.cells[idx].faction_id = fid as u16;
+        board.cells[idx].color_id = 1;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(i == 0);
+        board.set_painter_in_place(x, y, if i == 0 { leader } else { rebel } as u32);
+    }
+    let mut tx = pool.begin().await.unwrap();
+    crate::db::persist_board_in_tx(&mut tx, 1, &params, &board).await.unwrap();
+    tx.commit().await.unwrap();
+    let restart = || async {
+        let (board, params) = crate::db::load_existing_board_only(&pool, 1).await.unwrap().unwrap();
+        let state = Arc::new(AppState::new(test_config(), pool.clone(), board, params, 1));
+        let generation = crate::db::load_setting_strict(&pool, "entity_generation").await.unwrap().unwrap();
+        state.persistent_board_generation.store(generation.parse().unwrap(), Ordering::Release);
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        {
+            let mut rules = state.game_rules.write();
+            rules.secession_territory_min_pct = 50;
+            rules.secession_territory_max_pct = 50;
+            rules.secession_min_cluster = 0;
+            rules.secession_min_ticks = 0;
+            rules.secession_ap_cost = 100;
+        }
+        state
+    };
+    let addr: SocketAddr = "127.0.0.1:1234".parse().unwrap();
+    let state = restart().await;
+    state.map_generation.store(8, Ordering::Release);
+    let response = preview_secession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_p_r"), Path(fid)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let preview: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(preview["board_id"], "1:1");
+    drop(state);
+    let state = restart().await;
+    let post = |id: &'static str| {
+        let mut headers = auth_headers("tok_p_r");
+        headers.insert("x-secession-board-id", id.parse().unwrap());
+        secede_from_faction(ConnectInfo(addr), State(state.clone()), headers, Path(fid), Json(SecedePayload {
+            name: "新国".into(), color_id: 9, expected_ap_cost: Some(100),
+            confirmation_token: Some(preview["confirmation_token"].as_str().unwrap().into()),
+        }))
+    };
+    let account = || async {
+        sqlx::query_as::<_, (i64, i64)>("SELECT ap, faction_id FROM users WHERE id=?")
+            .bind(rebel).fetch_one(&pool).await.unwrap()
+    };
+    assert_eq!(post("1:0").await.status(), StatusCode::CONFLICT);
+    assert_eq!(account().await, (500, fid));
+    // 排他取得後のメモリ値が合っていても、書込先の永続世代が違えば棄却する。
+    crate::db::save_setting(&pool, "entity_generation", "2").await.unwrap();
+    assert_eq!(post("1:1").await.status(), StatusCode::CONFLICT);
+    assert_eq!(account().await, (500, fid));
+    crate::db::save_setting(&pool, "entity_generation", "1").await.unwrap();
+    let response = post("1:1").await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let result: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_ne!(preview["board_generation"], result["board_generation"]);
+    assert_eq!(preview["board_id"], result["board_id"]);
+    assert_eq!(result["seceded_cells"], 50);
+    let new_id = result["id"].as_i64().unwrap();
+    assert!(!post("1:1").await.status().is_success());
+    assert_eq!(account().await, (400, new_id));
+    let (restored, _) = crate::db::load_existing_board_only(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(restored.cells.iter().filter(|c| c.faction_id == new_id as u16).count(), 50);
+    assert_eq!(restored.cells.iter().filter(|c| c.faction_id == fid as u16).count(), 51);
+}
+
+#[tokio::test]
 async fn territory_changes_commit_neighbor_recolor_and_log_together() {
     use crate::board::ActionMode;
     use crate::protocol::{ClientActionMsg, STATUS_OK};

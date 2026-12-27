@@ -934,9 +934,9 @@ async fn change(
                     .map_err(db_err)?
                     .unwrap_or_default();
 
-            let before = if fid == suzerain {
-                super::alliances::support_before_exit(state, &mut tx, season, &[suzerain, protectorate]).await.map_err(db_err)?
-            } else { None };
+            let before = super::alliances::support_before_exit(
+                state, &mut tx, season, &[suzerain, protectorate],
+            ).await.map_err(db_err)?;
             sqlx::query("DELETE FROM protectorates WHERE id = ? AND season_id = ?")
                 .bind(rel_id)
                 .bind(season)
@@ -947,7 +947,7 @@ async fn change(
             if fid == suzerain {
                 // 宗主国側からの平和的保護解除
                 release_sync = super::alliances::sync_after_exit(
-                    state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0,
+                    state, &mut tx, season, before, None, rules.supply_cut_abandon_ticks > 0,
                 ).await.map_err(db_err)?;
                 if rules.protectorate_rejoin_cooldown_ticks > 0 {
                     sqlx::query(
@@ -1081,6 +1081,9 @@ async fn change(
                 )
                 .await
                 .map_err(db_err)?;
+                release_sync = super::alliances::sync_after_exit(
+                    state, &mut tx, season, before, Some(war_id), rules.supply_cut_abandon_ticks > 0,
+                ).await.map_err(db_err)?;
                 let mut broken_prot_fids: Vec<i64> = Vec::new();
                 if !protected_before.is_empty() {
                     let mut qb = sqlx::QueryBuilder::new(

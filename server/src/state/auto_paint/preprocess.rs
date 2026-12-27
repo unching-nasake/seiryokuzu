@@ -220,6 +220,7 @@ impl CoreProximityMask {
 /// 自動塗りシミュレーション前処理（全盤面スキャン・中核連結BFS・全体モード候補構築）の結果
 #[derive(Default)]
 pub(in crate::state) struct AutoPaintPreprocessResult {
+    pub(super) has_sea: bool,
     pub(in crate::state) candidates_by_faction: HashMap<u16, FactionCandidates>,
     pub(in crate::state) owned_cells_by_faction: HashMap<u16, Vec<(usize, usize)>>,
     pub(in crate::state) factions_with_territory: HashSet<u16>,
@@ -232,6 +233,7 @@ pub(in crate::state) struct AutoPaintPreprocessResult {
 /// 指定勢力の所有セル一覧から全体モード用の隣接塗抹候補集合を構築する
 pub(super) fn build_faction_candidates_for_faction(
     tmp_board: &Board,
+    require_core_connection: bool,
     is_core_connected: &[bool],
     owned_cells: &HashMap<u16, Vec<(usize,usize)>>,
     fid: u16,
@@ -251,6 +253,11 @@ pub(super) fn build_faction_candidates_for_faction(
         sources.dedup();
     }
     for &(x, y) in sources.iter().filter_map(|id|owned_cells.get(id)).flatten() {
+        // 海なし・中核ありなら補給源は中核連結した自領だけ。連結復旧時は
+        // 昇格した全マスの近傍更新で再登録する。敵地の支援判定は従来通り。
+        let skip_neutral = require_core_connection
+            && (!is_core_connected[tmp_board.idx(x, y)] || tmp_board.cells[tmp_board.idx(x, y)].faction_id != fid);
+        if skip_neutral && wars.is_empty() { continue; }
         for (dx, dy) in AUTO_PAINT_DIRS_8 {
             let nx = x as isize + dx;
             let ny = y as isize + dy;
@@ -261,6 +268,7 @@ pub(super) fn build_faction_candidates_for_faction(
                     continue;
                 }
                 let nc = tmp_board.cells[tmp_board.idx(ux, uy)];
+                if skip_neutral && nc.faction_id == 0 { continue; }
                 if nc.is_land()
                     && nc.faction_id != fid
                     && (nc.faction_id == 0 || wars.contains(&war_pair(fid, nc.faction_id)))
@@ -322,10 +330,12 @@ pub(in crate::state) fn preprocess_for_consumers(
     let mut core_counts: HashMap<u16, usize> = HashMap::new();
     let mut core_seeds_by_faction: HashMap<u16, Vec<(usize, usize)>> = HashMap::new();
     let run_parallel = use_parallel && crate::board::should_use_parallel_scan(total_cells);
+    let mut has_sea = false;
 
     if run_parallel {
         #[derive(Default)]
         struct ScanChunk {
+            has_sea: bool,
             pub(in crate::state) territory_counts: HashMap<u16, usize>,
             pub(in crate::state) core_counts: HashMap<u16, usize>,
             pub(in crate::state) owned_cells_by_faction: HashMap<u16, Vec<(usize, usize)>>,
@@ -346,6 +356,7 @@ pub(in crate::state) fn preprocess_for_consumers(
                 for (dy, row) in chunk.chunks(w).enumerate() {
                     let y = start_y + dy;
                     for (x, &c) in row.iter().enumerate() {
+                        part.has_sea |= !c.is_land();
                         if !c.is_land() || c.faction_id == 0 {
                             continue;
                         }
@@ -375,6 +386,7 @@ pub(in crate::state) fn preprocess_for_consumers(
         let mut owned_reserve: HashMap<u16, usize> = HashMap::new();
         let mut seeds_reserve: HashMap<u16, usize> = HashMap::new();
         for part in &parts {
+            has_sea |= part.has_sea;
             for (&fid, list) in &part.owned_cells_by_faction {
                 *owned_reserve.entry(fid).or_insert(0) += list.len();
             }
@@ -414,6 +426,7 @@ pub(in crate::state) fn preprocess_for_consumers(
             for x in 0..w {
                 let idx = tmp_board.idx(x, y);
                 let c = tmp_board.cells[idx];
+                has_sea |= !c.is_land();
                 if !c.is_land() || c.faction_id == 0 {
                     continue;
                 }
@@ -610,6 +623,7 @@ pub(in crate::state) fn preprocess_for_consumers(
                     fid,
                     build_faction_candidates_for_faction(
                         tmp_board,
+                        !has_sea && core_counts.contains_key(&fid),
                         &is_core_connected,
                         &owned_cells_by_faction,
                         fid,
@@ -627,6 +641,7 @@ pub(in crate::state) fn preprocess_for_consumers(
                 fid,
                 build_faction_candidates_for_faction(
                     tmp_board,
+                    !has_sea && core_counts.contains_key(&fid),
                     &is_core_connected,
                     &owned_cells_by_faction,
                     fid,
@@ -640,6 +655,7 @@ pub(in crate::state) fn preprocess_for_consumers(
     };
 
     AutoPaintPreprocessResult {
+        has_sea,
         candidates_by_faction,
         owned_cells_by_faction,
         factions_with_territory,

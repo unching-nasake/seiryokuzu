@@ -87,7 +87,7 @@ pub(super) fn run_all_mode_for_user(
     let mut seed_tried = false;
     // 基本枠で拡張後、他勢力と接していなければ防衛を残りの拡張後まで保留する。
     let mut defense_pending = balanced_default;
-    // 初手の前に境界を共有キャッシュへ登録し、前半・後半を通じて初接触だけを監視する。
+    // 初手の前に境界を共有キャッシュへ登録し、未接触から接触への遷移を監視する。
     let mut watching_contact = false;
     if balanced_default && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
         let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
@@ -205,6 +205,10 @@ pub(super) fn run_all_mode_for_user(
             };
             let ((tx, ty), popped_tier, popped_adj) = if let Some(item) = popped {
                 item
+            } else if !world.has_sea {
+                // 隣接候補を取り切った場合だけ。試行上限や時間切れではここに到達しない。
+                exhausted = need_evidence;
+                break;
             } else if has_territory || world.board.support.contains_key(&(user.fid, 0)) {
                 // 隣接候補がない場合、同一海域の対岸沿岸（空き地・交戦敵地）への海越え飛び地塗りを試みる
                 let owned_list = world
@@ -600,14 +604,15 @@ pub(super) fn run_all_mode_for_user(
                 }
             }
 
-            // 取得時に更新した境界を参照し、初接触した時点の残予算に通常の配分を適用する。
-            if watching_contact && turn.budget >= cfg.cost_cfg.reinforce_cost as i64
-                && caches.borders.has_contact(user.fid)
-            {
-                watching_contact = false;
-                phase_budget_rem = expansion_budget(
-                    turn.budget, cfg.has_live_war(user.fid, &world.extinct_set),
-                );
+            // 最後の国境が消えたら監視を再開する。接触が続く間は枠を増やさない。
+            if defense_pending && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+                let contact = caches.borders.has_contact(user.fid);
+                if watching_contact && contact {
+                    phase_budget_rem = expansion_budget(
+                        turn.budget, cfg.has_live_war(user.fid, &world.extinct_set),
+                    );
+                }
+                watching_contact = !contact;
             }
         }
 

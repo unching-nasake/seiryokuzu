@@ -191,6 +191,7 @@ fn prepare_user_connectivity_and_candidates(
         dirty_shared_candidates.remove(&user.fid);
         let rebuilt = super::preprocess::build_faction_candidates_for_faction(
             &world.board,
+            !world.has_sea && world.core_counts.get(&user.fid).copied().unwrap_or(0) > 0,
             &world.is_core_connected,
             &world.owned_cells_by_faction,
             user.fid,
@@ -760,6 +761,7 @@ impl AppState {
 
             // 1パスで全勢力の既存領土有無・中核数・自動塗り対象勢力の中核連結元・全体モード隣接候補を一括構築（O(盤面サイズ)）
             let AutoPaintPreprocessResult {
+                has_sea,
                 mut candidates_by_faction,
                 owned_cells_by_faction,
                 factions_with_territory,
@@ -809,6 +811,7 @@ impl AppState {
                 min_enclave_cost,
             };
             let mut world = SimWorld {
+                has_sea,
                 beneficiaries: crate::board::port_beneficiaries(&tmp_board.support),
                 board: tmp_board,
                 is_core_connected,
@@ -1294,6 +1297,7 @@ pub(super) mod connectivity_scheduling_tests {
             min_enclave_cost: 1,
         };
         let world = SimWorld {
+            has_sea: pre.has_sea,
             beneficiaries: crate::board::port_beneficiaries(&board.support),
             board,
             is_core_connected: pre.is_core_connected,

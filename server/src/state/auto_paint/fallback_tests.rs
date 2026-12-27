@@ -62,6 +62,43 @@ fn own(board: &mut Board, x: usize, y: usize, fid: u16, core: bool) {
 }
 
 #[test]
+fn targeted_neutral_retries_only_after_recapture_opens_second_sea() {
+    for recapture in [false, true] {
+        let mut terrain = vec![0; 2500];
+        for y in 0..50 { terrain[y * 50 + 25] = 1; }
+        terrain[510] = 1;
+        terrain[540] = 1;
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        own(&mut board, 10, 10, 1, true);
+        own(&mut board, 25, 10, 3, false);
+        own(&mut board, 25, 20, 3, true);
+        if recapture {
+            board.cells[525].old_core_faction = 1;
+            board.cells[525].set_old_core_ttl(5);
+        }
+        let (mut cfg, mut world, _) = setup(board);
+        cfg.cost_cfg.enemy_normal_multiplier = 1.0;
+        cfg.wars.insert(war_pair(1, 3));
+        cfg.war_adj_by_faction.insert(1, HashSet::from([3]));
+        world.supply_wars.insert(crate::board::war_pair_u16(1, 3));
+        let mut user = make_user(1, 1, AutoPaintMode::Targeted, AutoPaintStrategy::Default, Some(false), 100);
+        user.targets.rects.push(crate::board::AutoPaintRect {
+            x1: 25, x2: 40, y1: 10, y2: 10, color_id: None,
+        });
+        let mut turn = UserTurnState::new(100, 100);
+        super::mode_targeted::run_targeted_mode_for_user(
+            &cfg, &mut world, &mut SimCaches::default(), &user, 1, 1, &mut 0, None,
+            &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+        );
+        assert_eq!(world.board.cells[525].is_core(), recapture);
+        assert_eq!(world.board.cells[540].faction_id, u16::from(recapture));
+        let expected = if recapture { vec![(25, 10), (40, 10)] } else { vec![(25, 10)] };
+        assert_eq!(turn.acquired_cells[&1], expected);
+        assert_eq!(turn.remaining_ap, 100 - expected.len() as i64);
+    }
+}
+
+#[test]
 fn overseas_budget_does_not_start_the_short_scan_until_affordable() {
     // 沿岸索引は行優先。前半で右隣を取得し、後半の残り1APで距離3以内だけ買える。
     for (far, cheap, expected_calls, saved, reinforced) in [
@@ -161,6 +198,39 @@ fn isolated_coast_does_not_block_mainland_defense() {
 }
 
 #[test]
+fn renewed_contact_reallocates_only_after_a_gap() {
+    for (third_start, acquired, reinforced) in [(15, 6, 4), (10, 5, 5), (50, 10, 0)] {
+        // 戦時10APの初期枠は5。最後の敵を奪ってから一本道を進み、
+        // x=14で第三国に接したときは平時の残り6APを拡張2・防衛4に分け直す。
+        let mut terrain = vec![0; 2500];
+        terrain[510..=530].fill(1);
+        terrain[550 + third_start..600].fill(1);
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        own(&mut board, 10, 10, 1, true);
+        own(&mut board, 11, 10, 3, true);
+        for x in third_start..50 { own(&mut board, x, 11, 4, true); }
+        let (mut cfg, mut world, mut all) = make_world_and_cfg(
+            board, [1].into(), [1].into(), [war_pair(1, 3)].into(), HashMap::new(),
+        );
+        cfg.rules_cfg.initial_core_quota = 0;
+        cfg.cost_cfg.claim_cost = 1;
+        cfg.cost_cfg.enemy_core_multiplier = 1.0;
+        cfg.cost_cfg.reinforce_cost = 1;
+        cfg.cost_cfg.core_distance_rate = 0.0;
+        cfg.war_adj_by_faction.insert(1, HashSet::from([3]));
+        let user = make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10);
+        let mut turn = UserTurnState::new(10, 10);
+        run_all_mode_for_user(
+            &cfg, &mut world, &mut SimCaches::default(), &user, 3, AutoPaintStrategy::Default,
+            None, all.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+        );
+        assert!(world.extinct_set.contains(&3));
+        assert_eq!(turn.acquired_cells[&1], (11..11 + acquired).map(|x| (x, 10)).collect::<Vec<_>>());
+        assert_eq!((turn.reinforced, turn.remaining_ap), (reinforced, 0));
+    }
+}
+
+#[test]
 fn extinction_refreshes_fallback_borders_in_the_same_turn() {
     for third in [false, true] {
         // 6APの前半で空き地3マスを順に埋め、後半に海越えで最後の敵中核を奪う。
@@ -217,6 +287,60 @@ fn extinction_refreshes_fallback_borders_in_the_same_turn() {
                 (2, 2, 0)
             );
             assert!(mainland >= 1);
+        }
+    }
+}
+
+#[test]
+fn restored_land_connection_reopens_neutral_frontier() {
+    let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+    for y in 9..=11 {
+        for x in 9..=14 { own(&mut board, x, y, 2, true); }
+    }
+    own(&mut board, 10, 10, 1, true);
+    own(&mut board, 12, 10, 1, false);
+    for x in [11, 13] { own(&mut board, x, 10, 0, false); }
+    let (cfg, mut world, mut candidates) = setup(board);
+    assert!(!candidates.contains(&(13, 10)));
+    let mut caches = SimCaches::default();
+    let turn = play(&cfg, &mut world, &mut candidates, &mut caches, 2, AutoPaintStrategy::Default);
+    assert_eq!(turn.acquired_cells[&1], [(11, 10), (13, 10)]);
+}
+
+#[test]
+fn isolated_neutral_frontier_does_not_starve_mainland_defense() {
+    for (opening, cost) in [(false, 1), (true, 1), (true, 2)] {
+        let mut board = Board::from_terrain(1000, 500, &vec![1; 500_000]);
+        for y in 9..=11 {
+            for x in 9..=11 {
+                if !opening || (x, y) != (11, 10) {
+                    own(&mut board, x, y, 2, true);
+                }
+            }
+        }
+        own(&mut board, 10, 10, 1, true);
+        // 600個の無補給飛び地の8近傍は重ならず、合計4,800候補。
+        for i in 0..600 {
+            own(&mut board, 20 + i % 100 * 4, 20 + i / 100 * 4, 1, false);
+        }
+        board.get_or_build_terrain_topology();
+        let start = std::time::Instant::now();
+        let (mut cfg, mut world, mut candidates) = setup(board);
+        cfg.rules_cfg.supply_cut_abandon_ticks = 0;
+        cfg.cost_cfg.claim_cost = cost;
+        let mut caches = SimCaches::default();
+        let turn = play(&cfg, &mut world, &mut candidates, &mut caches, 1, AutoPaintStrategy::Default);
+        eprintln!("frontier opening={opening} cost={cost} evaluations={} elapsed={:?}",
+            caches.adjacent_evaluations, start.elapsed());
+        assert_eq!(turn.reinforced, if opening { 0 } else { 1 });
+        assert_eq!(world.board.cells[10010].layers, if opening { 1 } else { 2 });
+        assert_eq!(turn.remaining_ap, i64::from(opening && cost == 2));
+        assert_eq!(world.board.cells[10011].faction_id, if !opening { 2 } else { u16::from(cost == 1) });
+        assert!(caches.adjacent_evaluations <= 2);
+        if opening && cost == 2 {
+            assert!(candidates.contains(&(11, 10)));
+            let next = play(&cfg, &mut world, &mut candidates, &mut caches, 2, AutoPaintStrategy::Default);
+            assert_eq!(next.acquired_cells[&1], [(11, 10)]);
         }
     }
 }

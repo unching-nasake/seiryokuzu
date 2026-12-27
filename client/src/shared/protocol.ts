@@ -351,6 +351,7 @@ export interface AutoPaintDraftValues {
 }
 
 export interface UserProfile {
+  board_id?: string;
   logout_id?: string;
   id: number;
   username: string;
@@ -798,6 +799,7 @@ export interface AdminSeedFactionsResult {
 export type FactionDisplay = Pick<FactionSummary, 'id' | 'name' | 'color_id'>;
 
 export interface FactionSummary {
+  board_id?: string;
   /** 領土数と同一SQLで集計した所属。旧応答では未定義。 */
   ranking_alliance_id?: number | null;
   is_extinct?: boolean;
@@ -896,6 +898,7 @@ export interface PlayerRankingEntry {
 export interface SecessionPreview {
   defenders?: { id: number; name: string; immediate: boolean }[];
   board_generation?: string;
+  board_id?: string;
   confirmation_token: string;
   is_leader: boolean;
   largest_cluster: number;
@@ -924,6 +927,7 @@ export interface SecessionPreview {
 
 export interface SecessionResult {
   board_generation?: string;
+  board_id?: string;
   id: number;
   name: string;
   color_id: number;

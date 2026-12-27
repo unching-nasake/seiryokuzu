@@ -539,6 +539,18 @@ it.each([2 ** 53 - 1, 2 ** 53, 2 ** 63, undefined, -1, 1.5, '3', null, 2 ** 64])
   }
 );
 
+it('再起動で一時世代が変わっても同一盤面の独立だけ確定する', async () => {
+  const ok = { id: 3, origin_faction_id: 2, name: '新', color_id: 8, board_generation: '1:0', board_id: '1:7',
+    seceded_cells: 5, core_count: 2, fixed_core_count: 1, random_core_count: 1, origin_extinct: false, war_declared: true };
+  const send = vi.fn().mockImplementation(() => Promise.resolve(Response.json(ok, { status: 201 })));
+  vi.stubGlobal('fetch', send);
+  try {
+    await expect(api.secedeFromFaction(2, '新', 8, 100, 'confirmed', '1:4', '1:7')).resolves.toEqual(ok);
+    expect(new Headers(send.mock.calls[0][1].headers).get('x-secession-board-id')).toBe('1:7');
+    await expect(api.secedeFromFaction(2, '新', 8, 100, 'confirmed', '1:0', '1:8')).rejects.toMatchObject({ status: 0 });
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('正規の独立応答だけを採用し世代違いと409を区別する', async () => {
   const ok = { id: 3, origin_faction_id: 2, name: '新', color_id: 8, board_generation: '1:2',
     seceded_cells: 5, core_count: 2, fixed_core_count: 1, random_core_count: 1, origin_extinct: false, war_declared: true };

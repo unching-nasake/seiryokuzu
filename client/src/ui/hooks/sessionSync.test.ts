@@ -743,7 +743,7 @@ it.each(['反映前', '反映後', '取得失敗後', '盤面待ち'])('外交�
   }
 });
 
-it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET（%s）後の再取得失敗でも解除対象だけが0のまま残る', async order => {
+it.each(['先着','後着','独立','分離独立','途中参戦'])('WS開戦・参戦と旧GET（%s）後の再取得失敗でも解除対象だけが0のまま残る', async order => {
   vi.useFakeTimers();
   const prevWindow = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
@@ -775,9 +775,13 @@ it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET�
     .spyOn(api, 'listFactions')
     .mockReturnValueOnce(stalePromise as ReturnType<typeof api.listFactions>)
     .mockRejectedValueOnce(new ApiError(503, 'busy'));
+  const seasonSpy = vi.spyOn(api, 'getSeasonStatus').mockResolvedValue(stateRef.current.season as never);
+  const diplomacySpy = vi.spyOn(api, 'getDiplomacy').mockResolvedValue(stateRef.current.diplomacy as never);
+  const meSpy = vi.spyOn(api, 'getMe').mockResolvedValue({ ...stateRef.current.user, permissions: {} } as never);
 
   try {
     const sync = useMetadataSync({
+      reconcileJoinRequestNotifications: vi.fn(),
       stateRef,
       setUser: vi.fn(),
       setSeason: vi.fn(),
@@ -818,16 +822,27 @@ it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET�
     } as unknown as Parameters<typeof useMetadataSync>[0]);
 
     // 1. 実際の勢力一覧GETを開始（待機ゲートで保留）
-    sync.refreshFactionsNow();
+    const staleRequest = sync.refreshFactionsNow();
     expect(factionsSpy).toHaveBeenCalledTimes(1);
 
     if (order === '先着') {
       resolveStale(staleList);
       await vi.runAllTimersAsync();
     }
-    // 2. 実際の war_declared イベントを適用（旧宗主国2・自動参戦同盟国3のみ保護解除）
+    // 2. 第三者が途中参戦を受信した場合は参戦国3だけ解除する。
+    if (order === '途中参戦') {
+      const generation = sync.listFactionsGenRef.current;
+      for (const ids of [undefined, []]) {
+        handleDiplomacyServerEvent(
+          { type: 'campaign_changed', protection_broken_faction_ids: ids },
+          { listFactionsGenRef: sync.listFactionsGenRef, scheduleJitteredMetadataRefresh: vi.fn(), setFactions } as never
+        );
+      }
+      expect(sync.listFactionsGenRef.current).toBe(generation);
+      expect(setFactions).not.toHaveBeenCalled();
+    }
     handleDiplomacyServerEvent(
-      {
+      order === '途中参戦' ? { type: 'campaign_changed', protection_broken_faction_ids: [3] } : {
         type: 'war_declared',
         attacker_faction_id: 1,
         defender_faction_id: 2,
@@ -846,6 +861,7 @@ it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET�
         setDiplomacy: vi.fn(),
         setFactions,
         setFactionRefreshSeq: vi.fn(),
+        scheduleJitteredMetadataRefresh: sync.scheduleJitteredMetadataRefresh,
         scheduleListFactions: sync.scheduleListFactions,
         scheduleJitteredDiplomacyRefresh: vi.fn(),
         scheduleDiplomacyRefreshNow: vi.fn(),
@@ -856,18 +872,19 @@ it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET�
 
     // 3. 保留していた旧GETを解決
     resolveStale(staleList);
-    await Promise.resolve();
-    await Promise.resolve();
+    await staleRequest;
+    expect(stateRef.current.factions.find(f => f.id === 3)?.protection_remaining_ticks).toBe(0);
+    expect(renderedFactions.find(f => f.id === 3)?.protection_remaining_ticks).toBe(0);
 
     // 4. 再取得タイマーを発火させ、2回目のGETを失敗させる
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersToNextTimerAsync();
     expect(factionsSpy).toHaveBeenCalledTimes(2);
 
     const refById = new Map(stateRef.current.factions.map((f) => [f.id, f.protection_remaining_ticks]));
     const viewById = new Map(renderedFactions.map((f) => [f.id, f.protection_remaining_ticks]));
     for (const byId of [refById, viewById]) {
       expect(byId.get(1)).toBe(0);
-      expect(byId.get(2)).toBe(0);
+      expect(byId.get(2)).toBe(order === '途中参戦' ? 5 : 0);
       expect(byId.get(3)).toBe(0);
       expect(byId.get(4)).toBe(7);
       const buf = createLandBoard(8);
@@ -880,6 +897,9 @@ it.each(['先着','後着','独立','分離独立'])('WS war_declared と旧GET�
     }
   } finally {
     factionsSpy.mockRestore();
+    seasonSpy.mockRestore();
+    diplomacySpy.mockRestore();
+    meSpy.mockRestore();
     if (prevWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;
     } else {

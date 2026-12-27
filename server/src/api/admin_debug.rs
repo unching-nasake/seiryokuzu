@@ -152,6 +152,7 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
         state.current_online_user_ids().into_iter().collect();
     let season_id = state.current_season_id();
     let cur_mgen = state.map_generation.load(Ordering::Acquire);
+    let persistent = state.persistent_board_generation.load(Ordering::Acquire);
     // 定期保存と交差して pending_last_disconnected が削除されても切断時刻が消えないよう、
     // 最初の DB 読み取りより前に保留中の ID と時刻をまとめて控える。
     let pending_disc_snapshot: std::collections::HashMap<i64, i64> = state
@@ -360,6 +361,7 @@ pub(super) async fn build_admin_debug_accounts_snapshot(
                 ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
                 season_id,
                 map_generation: state.map_generation.load(Ordering::Acquire),
+                board_id: format!("{season_id}:{persistent}"),
                 clock_ticks: 0,
             }
         })
