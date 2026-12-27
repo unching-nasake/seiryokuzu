@@ -51,11 +51,16 @@ pub(crate) async fn sync_alliance(
         sqlx::query("INSERT OR IGNORE INTO closed_opponents(war_id,fid,opponent)
             SELECT ?1,?2,d.fid FROM war_members d
             WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined
-              AND NOT EXISTS(SELECT 1 FROM diplomacy_wars w WHERE w.war_id=?1
-                AND d.fid IN (w.faction_a,w.faction_b))
-              AND NOT EXISTS(SELECT 1 FROM war_wait t WHERE t.war_id=?1
-                AND d.fid IN (t.attacker,t.defender))")
-            .bind(war).bind(fid).bind(attacking).execute(&mut *db).await?;
+              AND NOT EXISTS(
+                SELECT 1 FROM war_roster src
+                JOIN alliance_members am ON am.faction_id=src.fid AND (src.seat IS NULL OR src.seat=am.id)
+                JOIN alliance_members me ON me.id=?4 AND me.alliance_id=am.alliance_id AND me.season_id=am.season_id
+                WHERE src.war_id=?1 AND src.attacking=?3 AND src.joined AND src.alive
+                  AND (EXISTS(SELECT 1 FROM diplomacy_wars w WHERE w.war_id=?1
+                       AND w.faction_a=min(src.fid,d.fid) AND w.faction_b=max(src.fid,d.fid))
+                    OR EXISTS(SELECT 1 FROM war_wait t WHERE t.war_id=?1
+                       AND (t.attacker,t.defender) IN ((src.fid,d.fid),(d.fid,src.fid)))))")
+            .bind(war).bind(fid).bind(attacking).bind(seat).execute(&mut *db).await?;
         if !attacking {
             changed |= super::enter_war(db, season, war, fid, now, tick, true).await?;
         }
@@ -67,6 +72,34 @@ pub(crate) async fn sync_alliance(
 mod tests {
     use super::*;
     use crate::db::wars;
+
+    #[tokio::test]
+    async fn late_ally_does_not_reopen_ex_member_front() {
+        let pool = crate::db::init_memory_db().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',1)",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+             SELECT value,1,value,value,value,'2026' FROM json_each('[1,2,3,4,5,6]')",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,4),(1,1,6)",
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,'2026')",
+        ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+        let war = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+        assert!(wars::join_invited(&mut db, 1, war, 4, "2026").await.unwrap());
+        for sql in [
+            "DELETE FROM alliance_members WHERE faction_id=4",
+            "DELETE FROM diplomacy_wars WHERE faction_a=1 AND faction_b=3",
+            "INSERT OR IGNORE INTO closed_opponents VALUES(1,6,3)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,5)",
+        ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+        sync_alliance(&mut db, 1, Some(1), "2027", 1).await.unwrap();
+        for fid in [5,6] {
+            assert_eq!(wars::preview_join_opponents(&mut db, 1, war, fid).await.unwrap(), (vec![2],vec![]));
+        }
+        assert!(wars::join_invited(&mut db, 1, war, 5, "2027").await.unwrap());
+        let pairs = wars::load_pairs(&mut *db, 1).await.unwrap();
+        assert!(pairs.contains(&(2,5)) && pairs.contains(&(3,4)) && !pairs.contains(&(3,5)));
+    }
 
     #[tokio::test]
     async fn late_allies_choose_attack_and_automatically_defend_once() {
