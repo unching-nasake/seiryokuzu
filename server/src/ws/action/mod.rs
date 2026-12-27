@@ -55,7 +55,8 @@ pub(super) async fn load_actor_faction_context(
             f.protection_remaining_ticks AS f_protection_remaining_ticks,
             fm.is_vice_leader AS fm_is_vice_leader
         FROM users u
-        LEFT JOIN factions f ON f.id = u.faction_id AND f.season_id = ?
+        -- 復旧後、初回Tickで所属が解消されるまでの滅亡勢力にも操作を許さない。
+        LEFT JOIN factions f ON f.id = u.faction_id AND f.season_id = ? AND f.is_extinct = 0
         LEFT JOIN faction_members fm ON fm.faction_id = f.id AND fm.user_id = u.id
         WHERE u.id = ?
         "#,
