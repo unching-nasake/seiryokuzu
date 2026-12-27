@@ -333,21 +333,29 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const multiSelectPlanVersionRef = useRef<number>(-1);
   const multiSelectPlanTimerRef = useRef<number | null>(null);
 
-  const prevRenderPlanInputsRef = useRef({
+  const planInputs = {
     actionMode,
     selectedColorId,
     targetLayers: multiSelectTargetLayers,
-  });
+    support: stateRef.current.multiSupport,
+    userId: user?.id,
+    logoutId: user?.logout_id,
+    factionId: user?.faction_id,
+    seasonPhase,
+  };
+  const prevRenderPlanInputsRef = useRef(planInputs);
+  const prevInputs = prevRenderPlanInputsRef.current;
   if (
-    prevRenderPlanInputsRef.current.actionMode !== actionMode ||
-    prevRenderPlanInputsRef.current.selectedColorId !== selectedColorId ||
-    prevRenderPlanInputsRef.current.targetLayers !== multiSelectTargetLayers
+    prevInputs.actionMode !== actionMode ||
+    prevInputs.selectedColorId !== selectedColorId ||
+    prevInputs.targetLayers !== multiSelectTargetLayers ||
+    prevInputs.support !== planInputs.support ||
+    prevInputs.userId !== planInputs.userId ||
+    prevInputs.logoutId !== planInputs.logoutId ||
+    prevInputs.factionId !== planInputs.factionId ||
+    prevInputs.seasonPhase !== seasonPhase
   ) {
-    prevRenderPlanInputsRef.current = {
-      actionMode,
-      selectedColorId,
-      targetLayers: multiSelectTargetLayers,
-    };
+    prevRenderPlanInputsRef.current = planInputs;
     multiSelectInputVersionRef.current += 1;
     multiSelectSelectionGenRef.current += 1;
     multiSelectPlanVersionRef.current = -1;
@@ -770,9 +778,14 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       requestOverlayRedraw();
       return;
     }
-    // 直前の見積は表示用に残し、最新の結果が届くまで操作を止める。
-    multiSelectPlanPendingRef.current = true;
-    setMultiSelectPlanPending(true);
+    // 同じ入力の通常塗りは盤面更新のたびに実行を止めない。
+    // 送信前に各マスの可否・AP・開戦対象を batchRunner で再判定する。
+    const plan = multiSelectPlanRef.current;
+    const canKeepExecuting = curMode === 0 &&
+      multiSelectPlanVersionRef.current === multiSelectInputVersionRef.current &&
+      plan !== null && plan.executable.length > 0 && plan.skipped.length === 0;
+    multiSelectPlanPendingRef.current = !canKeepExecuting;
+    setMultiSelectPlanPending(!canKeepExecuting);
     if (!readyForPlan(curMode)) {
       multiSelectPlanRef.current = null;
       setMultiSelectPlan(null);
@@ -924,6 +937,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     selectedColorId,
     multiSelectTargetLayers,
     user?.id,
+    user?.logout_id,
     user?.faction_id,
     user?.permissions.can_declare_war,
     user?.permissions.can_recolor,

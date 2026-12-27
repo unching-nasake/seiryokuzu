@@ -586,6 +586,7 @@ function withLargeBoard(sab: boolean, check: (ctx: {
   buffers: ReturnType<typeof createBoardBuffers>;
   requests: number[];
   setAp: (ap: number, rerender?: boolean) => void;
+  setSupport: (enabled: boolean) => void;
   addToast: ReturnType<typeof vi.fn>;
 }) => void) {
   vi.useFakeTimers();
@@ -601,7 +602,7 @@ function withLargeBoard(sab: boolean, check: (ctx: {
   };
   const user = { faction_id: 1, ap: 20, permissions: { can_recolor: true } };
   const state = {
-    user, boardWidth: 1000, boardHeight: 500, actionMode: 0, season: { phase: 'active' },
+    user, boardWidth: 1000, boardHeight: 500, actionMode: 0, multiSupport: true, season: { phase: 'active' },
     diplomacy: { wars: [] }, factions: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, initial_core_used: 0 })),
   };
   vi.stubGlobal('self', { crossOriginIsolated: sab });
@@ -610,6 +611,7 @@ function withLargeBoard(sab: boolean, check: (ctx: {
   const deps = {
     user, actionMode: 0, seasonPhase: 'active', stateRef: { current: state },
     sentActionQueueRef: { current: [] },
+    wsConnectedRef: { current: false },
     logicWorkerRef: { current: worker }, buffersRef: { current: buffers }, boardSyncedRef: { current: true },
     timelapseModeRef: { current: false }, autoPaintEditActiveRef: { current: false },
     selectedInfoRef: { current: null }, notifyInspectListeners: vi.fn(), setSelectedCell: vi.fn(),
@@ -636,6 +638,10 @@ function withLargeBoard(sab: boolean, check: (ctx: {
     expect(buffers.sabEnabled).toBe(sab);
     check({
       current: () => controller, buffers, requests, addToast: deps.addToast,
+      setSupport(enabled) {
+        state.multiSupport = enabled;
+        act(() => render(h(Host, {}), host));
+      },
       setAp(ap, rerender = true) {
         deps.user = state.user = { ...state.user, ap };
         if (rerender) act(() => render(h(Host, {}), host));
@@ -746,7 +752,45 @@ it('AP増減だけなら通常・非開戦の不足判定だけを更新し、�
   });
 });
 
-it('盤面の連続更新では150msで再見積を送り、最新の応答まで表示を保持して操作を止める', () => {
+it('実行可能な複数塗りは連続再見積の予約中・応答待ちも実行操作を受け付ける', () => {
+  withLargeBoard(false, ({ current, requests, addToast, setSupport }) => {
+    const blocked = current().multiSelectPlan!;
+    const plan = {
+      ...blocked, skipped: [], totalCostAp: 1, totalActionCount: 1,
+      executable: [{
+        x: 1, y: 1, key: 1001, kind: 'claim' as const, colorId: null, costAp: 1,
+        isEnclave: false, coreDistance: 0, coreDistanceAddedAp: 0, targetFactionId: 0,
+        needsWarConfirm: false, order: 0,
+      }],
+    };
+    const refresh = () => act(() => current().scheduleMultiSelectPlanRef.current());
+    refresh();
+    vi.advanceTimersByTime(50);
+    act(() => { current().applyMultiSelectPlanResult(requests[1], plan); });
+    for (let i = 0; i < 4; i++) {
+      refresh();
+      expect(current().multiSelectPlanPending).toBe(false);
+      vi.advanceTimersByTime(40);
+    }
+    expect(requests).toHaveLength(3);
+    expect(current().multiSelectPlanPendingRef.current).toBe(false);
+    current().handleRequestExecuteMultiSelect();
+    // クリックが握りつぶされず、一括実行の接続チェックまで進む。
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('接続されていません'), 'error');
+    act(() => { current().applyMultiSelectPlanResult(requests[2], blocked); });
+    expect(current().multiSelectPlan).toBe(blocked);
+    refresh();
+    vi.advanceTimersByTime(50);
+    act(() => { current().applyMultiSelectPlanResult(requests[3], plan); });
+    expect(current().multiSelectPlanPending).toBe(false);
+    setSupport(false);
+    expect(current().multiSelectPlanPending).toBe(true);
+    current().handleRequestExecuteMultiSelect();
+    expect(addToast).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('塗れないマスがある場合は150msで再見積を送り、最新の応答まで表示を保持して操作を止める', () => {
   vi.useFakeTimers();
   const doc = new FakeDocument();
   vi.stubGlobal('document', doc);
