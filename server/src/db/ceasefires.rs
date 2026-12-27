@@ -78,9 +78,16 @@ pub(crate) async fn due_schedules<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>, season: i64, tick: i64,
 ) -> Result<Vec<(i64, i64, i64, String, Option<String>, bool)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT war_id,rep1,rep2,terms_json,signed_pairs,
+        "SELECT war_id,rep1,rep2,terms_json,
+          CASE WHEN war_id>0 THEN (
+            SELECT json_group_array(json_array(j.faction_a,j.faction_b))
+            FROM joint_fronts j WHERE j.war_id=s.war_id
+              AND j.rep_a IN (s.rep1,s.rep2) AND j.rep_b IN (s.rep1,s.rep2)
+              AND (s.signed_pairs IS NULL OR (j.faction_a,j.faction_b) IN
+                (SELECT value->>0,value->>1 FROM json_each(s.signed_pairs)))
+          ) END,
           sender=rep1 AND recipient=rep2 AND count(*) OVER (PARTITION BY war_id,sender,recipient)=1
-         FROM resolved_schedules WHERE season_id=? AND effective_tick<=?
+         FROM resolved_schedules s WHERE season_id=? AND effective_tick<=?
            AND rep1 IS NOT NULL AND rep2 IS NOT NULL
          ORDER BY effective_tick,war_id,rep1,rep2",
     ).bind(season).bind(tick).fetch_all(db).await
@@ -122,6 +129,16 @@ pub async fn advance_at_tick_with_plans(
     let due = due_schedules(&mut **tx, season, tick).await?;
     sqlx::query("DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?")
         .bind(season).bind(tick).execute(&mut **tx).await?;
+    // 計画で反映済みの割譲を、発効対象のないままコミットさせない。
+    for plan in plans {
+        if let super::ceasefire_terms::PlannedConditionalCeasefire::Execute { war_id, sender, recipient, .. } = plan {
+            if *war_id > 0 && !due.iter().any(|(w,a,b,raw,pairs,same)|
+                w == war_id && a == sender && b == recipient && *same && raw != "[]" &&
+                pairs.as_deref().is_some_and(|p| p != "[]")) {
+                return Err(sqlx::Error::Protocol("一括停戦の発効計画が変わりました".into()));
+            }
+        }
+    }
     let mut notices = Vec::new();
     for (active, (war, a, b, terms_raw), signed_pairs, unchanged) in expired
         .into_iter()

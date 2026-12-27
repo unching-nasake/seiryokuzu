@@ -710,7 +710,7 @@ impl AppState {
 
         let planned_conditional_ceasefires = self
             .simulate_due_conditional_ceasefires(
-                season_id,
+                season_id, &plan, &newly_extinct_logs, will_settle, is_manual,
                 board_width,
                 board_height,
                 &rules,

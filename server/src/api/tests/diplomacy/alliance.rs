@@ -1787,3 +1787,68 @@ async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
         assert_eq!(balances[1] - balances[2], paid);
     }
 }
+
+#[tokio::test]
+async fn joint_terms_require_a_surviving_signed_front_after_tick_extinction() {
+    use crate::db::ceasefire_terms::CeasefireTermInput::*;
+    for survives in [false, true] {
+        let (state, addr, _) = alliance_fixture().await;
+        insert_test_user(&state.pool, "tok_d", "tok_d").await;
+        let created = create_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_d"),
+            Json(CreateFactionPayload { name: "D".into(), color_id: 4, x: Some(1), y: Some(4), expected_ap_cost: None })).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let mut board = Board::from_terrain(250,250,&vec![1;62500]);
+        for (x,y,fid) in [(1,1,1),(2,1,1),(3,1,2),(1,3,3),(1,4,4)] {
+            let idx = board.idx(x,y);
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].color_id = fid as u8;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(x != 2);
+        }
+        let mut tx = state.pool.begin().await.unwrap();
+        board.mark_index_dirty_ids(&(0..board.total_chunks).collect::<Vec<_>>());
+        crate::db::persist_board_in_tx(&mut tx,1,&MapGenParams::default_with_seed(1),&board).await.unwrap();
+        tx.commit().await.unwrap();
+        *state.board.write() = board;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,1,4)")
+            .execute(&state.pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+        let run = |token: &str, action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
+        assert_eq!(run("tok_d",WarAction::Join { expected_immediate:Some(vec![2]), expected_waiting:Some(vec![]) }).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_x",WarAction::ProposeTo { recipient:2, terms:vec![
+            Cession { from_faction_id:1,to_faction_id:2,spans:vec![[1,2,2]] },
+            PointTransfer { from_faction_id:1,to_faction_id:2,amount:7 },
+        ] }).await.status(),StatusCode::OK);
+        let raw: String = sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(run("tok_y",WarAction::Respond { offer_id:1,accept:true,
+            expected_terms_version:Some(crate::db::ceasefire_terms::terms_version_token(&raw)) }).await.status(),StatusCode::OK);
+        sqlx::raw_sql("DELETE FROM alliance_members WHERE faction_id=4;
+            UPDATE membership_clock SET ticks=29;
+            UPDATE factions SET points=50, territory_count=1+(id=1), core_count=1;").execute(&state.pool).await.unwrap();
+        if !survives {
+            let mut board = state.board.write();
+            let idx = board.idx(1,3);
+            board.cells[idx].faction_id = 0;
+            board.cells[idx].set_core(false);
+            board.mark_index_dirty_ids(&[0]);
+        }
+        state.execute_hourly_tick(true).await.unwrap();
+        let expected = if survives { 2 } else { 1 };
+        assert_eq!(state.board.read().cells[252].faction_id,expected);
+        let path = std::env::temp_dir().join(format!("joint-{}.db",rand::random::<u64>()));
+        sqlx::query("VACUUM INTO ?").bind(path.to_str().unwrap()).execute(&state.pool).await.unwrap();
+        let db = crate::db::init_db(&path).await.unwrap();
+        let (saved,_) = crate::db::load_or_init_board(&db,1,None).await.unwrap();
+        assert_eq!(saved.cells[252].faction_id,expected);
+        let row: (i64,i64,i64,i64,i64) = sqlx::query_as("SELECT territory_count,points,
+            (SELECT count(*) FROM timelapse_events WHERE kind='cession'),
+            (SELECT count(*) FROM user_notifications WHERE title='条件付き一括停戦発効' AND user_id=1),
+            (SELECT count(*) FROM diplomacy_truces WHERE faction_a=2 AND faction_b=3)
+            FROM factions WHERE id=1").fetch_one(&db).await.unwrap();
+        assert_eq!(row,if survives {(1,43,1,1,1)} else {(2,50,0,0,0)});
+        assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT faction_a,faction_b FROM diplomacy_wars")
+            .fetch_all(&db).await.unwrap(),vec![(2,4)]);
+        db.close().await;
+        std::fs::remove_file(path).unwrap();
+    }
+}

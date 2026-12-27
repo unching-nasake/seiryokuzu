@@ -6,6 +6,9 @@ impl AppState {
     pub(super) async fn simulate_due_conditional_ceasefires(
         &self,
         season_id: i64,
+        plan: &super::pipeline::TickPlan,
+        extinct_logs: &[(i64, String, u16, &'static str)],
+        will_settle: bool, is_manual: bool,
         board_width: usize,
         board_height: usize,
         rules: &crate::board::GameRulesConfig,
@@ -38,13 +41,23 @@ impl AppState {
         ).bind(season_id).bind(next_clock_tick).fetch_one(&self.pool).await
             .map_err(|e| format!("条件付き停戦予定の確認失敗: {e}"))?;
         if !has_terms { return Ok(Vec::new()); }
-        let due_conditional_rows = crate::db::ceasefires::due_schedules(&self.pool, season_id, next_clock_tick)
+        // 確定と同じ解散・待機再開を一時TXで実行し、現役の署名戦線と外交を一緒に読む。
+        // 盤面走査より前にロールバックし、通知や履歴は確定TXだけで保存する。
+        let mut projection = crate::db::begin_immediate(&self.pool).await.map_err(|e| e.to_string())?;
+        Self::dissolve_extinct_factions_in_tx(&mut projection, season_id, extinct_logs,
+            faction_names, i64::from(plan.next_tick_num)).await?;
+        Self::advance_tick_cooldowns_and_logs_in_tx(&mut projection, season_id, faction_names,
+            &plan.ap_cfg, plan.was_boost, plan.next_boost, report.promoted_cores,
+            report.expired_old_cores, report.encircled_captures, report.supply_cut_abandons,
+            will_settle, is_manual, plan.next_tick_num).await?;
+        let due_conditional_rows = crate::db::ceasefires::due_schedules(&mut *projection, season_id, next_clock_tick)
             .await.map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
         let has_conditional_terms = due_conditional_rows.iter().any(|row| row.3 != "[]");
-        let mut planned_conditional_ceasefires: Vec<
+        let planned_conditional_ceasefires: Vec<
             crate::db::ceasefire_terms::PlannedConditionalCeasefire,
-        > = Vec::new();
-        if has_conditional_terms {
+        >;
+        if !has_conditional_terms { projection.rollback().await.map_err(|e| e.to_string())?; return Ok(Vec::new()); }
+        {
             // Step 1/2/5 反映後の投影残高をそのまま使用する（自動塗り変更分は次回決算）
             let mut projected_points = projected_points.clone();
             projected_points.retain(|fid, _| !extinct_fid_set.contains(fid));
@@ -63,7 +76,7 @@ impl AppState {
             let color_rows: Vec<(i64, i64)> =
                 sqlx::query_as("SELECT id, color_id FROM factions WHERE season_id = ?")
                     .bind(season_id)
-                    .fetch_all(&self.pool)
+                    .fetch_all(&mut *projection)
                     .await
                     .map_err(|e| format!("条件付き停戦用の勢力色取得失敗: {e}"))?;
             let faction_color_map: HashMap<u16, u8> = color_rows
@@ -79,7 +92,7 @@ impl AppState {
                 "SELECT faction_id, alliance_id FROM alliance_members WHERE season_id = ?",
             )
             .bind(season_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用の同盟取得失敗: {e}"))?;
             let mut alliance_of = HashMap::with_capacity(alliance_rows.len());
@@ -95,7 +108,7 @@ impl AppState {
                  WHERE p.season_id = ?",
             )
             .bind(season_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用の保護国取得失敗: {e}"))?;
             let mut protectorates = HashSet::with_capacity(prot_rows.len());
@@ -110,59 +123,23 @@ impl AppState {
                 "SELECT faction_a, faction_b FROM diplomacy_wars WHERE season_id = ?",
             )
             .bind(season_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用の戦争取得失敗: {e}"))?;
-            let mut active_wars: HashSet<(i64, i64)> = war_pairs_db
+            let active_wars: HashSet<(i64, i64)> = war_pairs_db
                 .into_iter()
                 .filter(|(a, b)| !extinct_fid_set.contains(a) && !extinct_fid_set.contains(b))
                 .map(|(a, b)| (a.min(b), a.max(b)))
                 .collect();
-            // 同一Tickで不可侵満了により再開され得る防衛戦も wars::resume_at_tick と同じ条件で加味する
-            let resumed_wait_sql = format!(
-                "SELECT ww.attacker, ww.defender, dw.faction_a, dw.faction_b
-                 FROM war_wait ww
-                 JOIN campaigns c ON c.id = ww.war_id
-                 JOIN diplomacy_truces t ON t.season_id = c.season_id
-                   AND t.faction_a = min(ww.attacker, ww.defender)
-                   AND t.faction_b = max(ww.attacker, ww.defender)
-                 JOIN war_roster d ON d.war_id = ww.war_id AND d.fid = ww.defender
-                 JOIN war_roster x ON x.war_id = ww.war_id AND x.fid = ww.attacker
-                 JOIN diplomacy_wars dw ON dw.war_id = ww.war_id AND dw.attacker_faction_id = ww.attacker
-                 WHERE c.season_id = ?1 AND t.remaining_ticks <= 1
-                   AND d.attacking = 0 AND d.alive
-                   AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
-                   AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?1 AND ef.id=d.fid AND ef.is_extinct=0)
-                   AND x.alive AND x.joined
-                   AND EXISTS(SELECT 1 FROM factions exf WHERE exf.season_id=?1 AND exf.id=x.fid AND exf.is_extinct=0)
-                   AND NOT EXISTS(SELECT 1 FROM alliance_members am1
-                     JOIN alliance_members am2 ON am2.season_id=am1.season_id AND am2.alliance_id=am1.alliance_id
-                     WHERE am1.season_id=?1 AND am1.faction_id=d.fid AND am2.faction_id=x.fid)
-                   AND NOT {}",
-                crate::db::wars::prot_non_aggression_exists_sql("?1", "ww.attacker", "ww.defender")
-            );
-            let resumed_wait_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(resumed_wait_sql))
-                .bind(season_id)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| format!("条件付き停戦用の再開予定戦争取得失敗: {e}"))?;
-            for (a, b, dw_a, dw_b) in resumed_wait_rows {
-                if !extinct_fid_set.contains(&a)
-                    && !extinct_fid_set.contains(&b)
-                    && !extinct_fid_set.contains(&dw_a)
-                    && !extinct_fid_set.contains(&dw_b)
-                {
-                    active_wars.insert((a.min(b), a.max(b)));
-                }
-            }
             let cd_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT faction_id, remaining_ticks - 1 FROM protectorate_cooldowns
-                 WHERE season_id = ? AND remaining_ticks > 1",
+                "SELECT faction_id, remaining_ticks FROM protectorate_cooldowns
+                 WHERE season_id = ? AND remaining_ticks > 0",
             )
             .bind(season_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用のクールダウン取得失敗: {e}"))?;
+            projection.rollback().await.map_err(|e| e.to_string())?;
             let mut cooldowns = HashMap::with_capacity(cd_rows.len());
             for (fid, rem) in cd_rows {
                 if !extinct_fid_set.contains(&fid) && rem > 0 {
