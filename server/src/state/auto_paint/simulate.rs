@@ -1317,12 +1317,12 @@ pub(super) mod connectivity_scheduling_tests {
 
     #[test]
     fn auto_paint_default_splits_remaining_ap_at_first_contact() {
-        for (enemy, claims, layers) in [(565, 7, 3), (568, 9, 1), (561, 7, 3)] {
+        for (enemy, claims, layers) in [(565, 6, 4), (568, 8, 2), (561, 3, 7)] {
             check_contact(enemy, claims, layers);
         }
     }
 
-    // 一本道で4歩目・7歩目・開始時から斜めに接する。国境は最大3マスで、各1回だけ強化できる。
+    // 一本道で4歩目・7歩目・開始時から斜めに接する。接触時の残りAPの25%を切り上げて拡張する。
     fn check_contact(enemy: usize, claims: usize, layers: i32) {
         let mut terrain = vec![0; 50 * 50];
         terrain[510..=524].fill(1);
@@ -1336,13 +1336,14 @@ pub(super) mod connectivity_scheduling_tests {
         let (mut cfg, mut world, mut candidates) = make_world_and_cfg(
             board, HashSet::from([1]), HashSet::from([1]), HashSet::new(), HashMap::new(),
         );
+        cfg.rules_cfg.max_layers = 10;
         cfg.cost_cfg.claim_cost = 1;
         cfg.cost_cfg.reinforce_cost = 1;
         cfg.cost_cfg.core_distance_rate = 0.0;
         let user = make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, None, 10);
         let mut turn = UserTurnState::new(10, 10);
         run_all_mode_for_user(
-            &cfg, &mut world, &mut SimCaches::default(), &user, 2, AutoPaintStrategy::Default,
+            &cfg, &mut world, &mut SimCaches::default(), &user, 10, AutoPaintStrategy::Default,
             None, candidates.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
         );
         assert_eq!(turn.acquired_cells[&1].len(), claims);

@@ -9,6 +9,12 @@ use super::sim_context::{
     UserTurnState,
 };
 
+/// 国境接触時の拡張枠。平時は25%、戦時は50%で、端数は拡張側へ切り上げる。
+fn expansion_budget(budget: i64, at_war: bool) -> i64 {
+    let divisor = if at_war { 2 } else { 4 };
+    budget / divisor + i64::from(budget % divisor != 0)
+}
+
 /// 全体モード（`AutoPaintMode::All`）の1ユーザー分シミュレーションを実行する
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_all_mode_for_user(
@@ -78,12 +84,6 @@ pub(super) fn run_all_mode_for_user(
     let h = world.board.height;
     let mut is_invade = effective_strategy == AutoPaintStrategy::Invade;
     let balanced_default = !is_invade && user_reinforce_limit > 1;
-    let initial_budget = turn.budget;
-    let expand_budget_cap = if balanced_default {
-        initial_budget - (initial_budget / 2)
-    } else {
-        initial_budget
-    };
     let mut seed_tried = false;
     // 基本枠で拡張後、他勢力と接していなければ防衛を残りの拡張後まで保留する。
     let mut defense_pending = balanced_default;
@@ -99,7 +99,13 @@ pub(super) fn run_all_mode_for_user(
     let total_passes = if balanced_default { 3 } else { 1 };
     for pass in 0..total_passes {
         let (phase_budget_limit, allow_first_over_cap) = if balanced_default && pass == 0 {
-            (expand_budget_cap, true)
+            // 未接触時は従来の前半枠で開始し、初接触した時点で残りAPを再配分する。
+            let cap = if watching_contact {
+                turn.budget - turn.budget / 2
+            } else {
+                expansion_budget(turn.budget, cfg.has_live_war(user.fid, &world.extinct_set))
+            };
+            (cap, true)
         } else {
             (turn.budget, false)
         };
@@ -572,7 +578,9 @@ pub(super) fn run_all_mode_for_user(
                 && caches.borders.has_contact(user.fid)
             {
                 watching_contact = false;
-                phase_budget_rem = turn.budget - turn.budget / 2;
+                phase_budget_rem = expansion_budget(
+                    turn.budget, cfg.has_live_war(user.fid, &world.extinct_set),
+                );
             }
         }
 
