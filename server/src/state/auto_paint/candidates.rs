@@ -1076,6 +1076,12 @@ pub(super) fn overseas_scan_offset(len: usize, round: usize) -> usize {
     (round % blocks) * MAX_OVERSEAS_EVAL_TOTAL
 }
 
+#[derive(Debug)]
+pub(super) enum OverseasStop {
+    Incomplete,
+    Unaffordable,
+}
+
 /// 通常モード用：同一海域の対岸沿岸マス（空き地または交戦中敵地）から、必要AP最小・自勢力沿岸近距離優先で1マスを選ぶ
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pick_best_overseas_candidate<R, F>(
@@ -1093,20 +1099,21 @@ pub(super) fn pick_best_overseas_candidate<R, F>(
     enemy_only: bool,
     effective_target_fid: Option<u16>,
     deferred_set: &HashSet<(usize, usize)>,
-    max_cost_for_step: i64,
-    remaining_ap: i64,
+    cap_ap: i64,
+    check_unaffordable: bool,
     cost_cfg: &CostConfig,
     max_normal_discount_pct: u8,
     discount_state: AutoPaintAttackDiscountState,
     sim_started: std::time::Instant,
     mut eval_cost_fn: F,
     rng: &mut R,
-) -> Result<Option<(usize, usize)>, ()>
+) -> Result<Option<(usize, usize)>, OverseasStop>
 where
     R: Rng,
     F: FnMut(usize, usize) -> Option<i64>,
 {
-    let cap_ap = max_cost_for_step.min(remaining_ap);
+    // 予算超過は防衛を見送る根拠にだけ使い、取得候補の順位・探索枠には含めない。
+    let mut unaffordable = false;
     if cap_ap < 0 || (owned_cells.is_empty() && !board.support.contains_key(&(fid, 0))) {
         return Ok(None);
     }
@@ -1114,7 +1121,7 @@ where
     let use_allied_ports = !board.disable_alliance_support && board.support.contains_key(&(fid, 0));
     let query_key = (fid, is_invade, enemy_only, effective_target_fid, use_allied_ports);
     // 割引の累積状態に依存する探索結果は他のユーザーと共有しない。
-    let cacheable = deferred_set.is_empty() && discount_state.is_empty();
+    let cacheable = !check_unaffordable && deferred_set.is_empty() && discount_state.is_empty();
     if cacheable {
         if let Some(&(cached_rev, failed_cap)) = port_cache.none_cap_by_query.get(&query_key) {
             if cached_rev == board_mut_rev && cap_ap <= failed_cap {
@@ -1126,7 +1133,7 @@ where
     if !sea_index.has_sea {
         return Ok(None);
     }
-    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started).ok_or(())?;
+    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started).ok_or(OverseasStop::Incomplete)?;
     let mut all_seas = Vec::new();
     let own_seas = &port_cache.ports_by_faction[&fid].1;
     // 距離索引には孤立沿岸も含む。隣接補給は正式評価と同じ中核連結港で判定する。
@@ -1205,7 +1212,7 @@ where
             // 安価なAP下限による枝刈りを、補給BFSより先に行う
             let lower_bound =
                 overseas_cell_cost_lower_bound(c, discount_state, cost_cfg, max_normal_discount_pct);
-            if lower_bound > cap_ap {
+            if lower_bound > cap_ap && (!check_unaffordable || unaffordable || best_pos.is_some()) {
                 continue;
             }
             if let Some((best_cost, _)) = best_key {
@@ -1263,6 +1270,7 @@ where
                 continue;
             };
             if eff_cost > cap_ap {
+                unaffordable = true;
                 continue;
             }
             let key = (eff_cost, sea_dist);
@@ -1301,9 +1309,12 @@ where
             .or_insert((board_mut_rev, cap_ap));
     }
 
-    // 探索の打ち切りを「拡張先なし」と誤認して防衛に切り替えない。
+    // 探索の打ち切りや合法な予算超過候補を「拡張先なし」と誤認して防衛に切り替えない。
     if best_pos.is_none() && (timed_out || truncated_by_eval_cap) {
-        return Err(());
+        return Err(OverseasStop::Incomplete);
+    }
+    if best_pos.is_none() && check_unaffordable && unaffordable {
+        return Err(OverseasStop::Unaffordable);
     }
     Ok(best_pos)
 }

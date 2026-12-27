@@ -227,8 +227,8 @@ pub(super) fn run_all_mode_for_user(
                 let overseas_port_cache = &mut caches.overseas_port_cache;
                 if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
                 let discount_state = turn.attack_discount_state;
-                // AP不足の対岸候補も検出し、実際の支払い可否は通常の予算判定に任せる。
-                let search_cap = if check_fallback { i64::MAX } else { max_cost_for_step.min(turn.remaining_ap) };
+                let cap = max_cost_for_step.min(turn.remaining_ap);
+                let check_unaffordable = check_fallback && deferred_set.is_empty();
                 let picked_overseas = pick_best_overseas_candidate(
                     board_ref,
                     sea_coastal_index,
@@ -244,13 +244,15 @@ pub(super) fn run_all_mode_for_user(
                     enemy_only,
                     effective_target_fid,
                     &deferred_set,
-                    search_cap,
-                    search_cap,
+                    cap,
+                    check_unaffordable,
                     &cfg.cost_cfg,
                     cfg.max_normal_discount_pct,
                     discount_state,
                     cfg.sim_started,
                     |cx, cy| {
+                        #[cfg(test)]
+                        { caches.overseas_evaluations += 1; }
                         let Ok(mut ev) = board_ref.evaluate_action_with_all_and_ports(
                             cx,
                             cy,
@@ -266,8 +268,7 @@ pub(super) fn run_all_mode_for_user(
                         if ev.target_faction == user.fid {
                             return None;
                         }
-                        if discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct)
-                            > search_cap
+                        if !check_unaffordable && discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct) > cap
                         {
                             return None;
                         }
@@ -463,10 +464,6 @@ pub(super) fn run_all_mode_for_user(
             }
             let cost_i64 = eval.cost as i64;
             if cost_i64 > max_cost_for_step || cost_i64 > turn.remaining_ap {
-                if from_overseas && check_fallback {
-                    // 最安の対岸候補でも予算を超える。次回のためにAPを残す。
-                    break;
-                }
                 if deferred_set.insert((tx, ty)) {
                     deferred_candidates.push((tx, ty));
                 }

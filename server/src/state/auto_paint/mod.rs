@@ -165,6 +165,8 @@ mod candidates;
 mod commit;
 mod defense;
 mod mode_all;
+#[cfg(test)]
+mod fallback_tests;
 mod mode_targeted;
 mod preprocess;
 mod sim_context;
