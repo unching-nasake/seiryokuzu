@@ -31,20 +31,16 @@ impl AppState {
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|e| format!("Tickカウンタ取得失敗: {e}"))?;
-        // db::ceasefires の発効順 (effective_tick, war_id=0, sender, recipient) と揃えて無条件分も取得する
-        let due_conditional_rows: Vec<(i64, i64, String)> = sqlx::query_as(
-            "SELECT sender, recipient, terms_json
-             FROM ceasefire_schedules
-             WHERE season_id = ? AND war_id = 0 AND effective_tick <= ?
-             ORDER BY effective_tick ASC, sender ASC, recipient ASC",
-        )
-        .bind(season_id)
-        .bind(next_clock_tick)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
-
-        let has_conditional_terms = due_conditional_rows.iter().any(|(_, _, t)| t != "[]");
+        // 通常の Tick では署名済み戦線の展開や並べ替えを避ける。
+        let has_terms: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ceasefire_schedules
+             WHERE season_id=? AND effective_tick<=? AND terms_json!='[]')",
+        ).bind(season_id).bind(next_clock_tick).fetch_one(&self.pool).await
+            .map_err(|e| format!("条件付き停戦予定の確認失敗: {e}"))?;
+        if !has_terms { return Ok(Vec::new()); }
+        let due_conditional_rows = crate::db::ceasefires::due_schedules(&self.pool, season_id, next_clock_tick)
+            .await.map_err(|e| format!("条件付き停戦予定の取得失敗: {e}"))?;
+        let has_conditional_terms = due_conditional_rows.iter().any(|row| row.3 != "[]");
         let mut planned_conditional_ceasefires: Vec<
             crate::db::ceasefire_terms::PlannedConditionalCeasefire,
         > = Vec::new();
@@ -247,12 +243,20 @@ impl AppState {
                         })
                         .collect();
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
-                for (sender, recipient, raw_terms) in due_conditional_rows {
+                for (war_id, sender, recipient, raw_terms, signed_pairs, unchanged) in due_conditional_rows {
+                    if !unchanged && raw_terms != "[]" { continue; }
+                    let pairs = if war_id == 0 {
+                        vec![(sender.min(recipient), sender.max(recipient))]
+                    } else {
+                        signed_pairs.as_deref().and_then(|s| serde_json::from_str::<Vec<(i64, i64)>>(s).ok())
+                            .unwrap_or_default()
+                    };
                     let parsed = match crate::db::ceasefire_terms::parse_terms_json_strict(&raw_terms) {
                         Ok(terms) => terms,
                         Err(reason) => {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    war_id,
                                     sender,
                                     recipient,
                                     reason,
@@ -262,13 +266,18 @@ impl AppState {
                         }
                     };
                     if parsed.is_empty() {
-                        sim_state
-                            .active_wars
-                            .remove(&(sender.min(recipient), sender.max(recipient)));
+                        for pair in &pairs { sim_state.active_wars.remove(pair); }
                         continue;
                     }
-                    let pair = (sender.min(recipient), sender.max(recipient));
-                    if !sim_state.active_wars.contains(&pair) {
+                    if war_id == 0 && !sim_state.active_wars.contains(&pairs[0]) {
+                        continue;
+                    }
+                    if war_id > 0 && (!sim_state.alive_factions.contains(&sender)
+                        || !sim_state.alive_factions.contains(&recipient)
+                        || !pairs.iter().any(|(a,b)| sim_state.alive_factions.contains(a) && sim_state.alive_factions.contains(b))) {
+                        plans_out.push(crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                            war_id, sender, recipient, reason: "署名した勢力または対象戦線が消滅しました".into(),
+                        });
                         continue;
                     }
                     let mut cessions_spec = Vec::new();
@@ -313,6 +322,7 @@ impl AppState {
                         {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    war_id,
                                     sender,
                                     recipient,
                                     reason: "ポイント移譲の当事勢力がすでに存在しません".into(),
@@ -324,6 +334,7 @@ impl AppState {
                         if avail < pt_amt {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    war_id,
                                     sender,
                                     recipient,
                                     reason: format!(
@@ -384,6 +395,7 @@ impl AppState {
                     if let Some(reason) = cession_fail {
                         plans_out.push(
                             crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                war_id,
                                 sender,
                                 recipient,
                                 reason,
@@ -425,6 +437,7 @@ impl AppState {
                         Err(reason) => {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                    war_id,
                                     sender,
                                     recipient,
                                     reason,
@@ -457,6 +470,7 @@ impl AppState {
                             {
                                 plans_out.push(
                                     crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                        war_id,
                                         sender,
                                         recipient,
                                         reason,
@@ -522,8 +536,7 @@ impl AppState {
                     }
                     // 周辺・遠隔の包囲経過は停戦発効後の確定TXで照合する。
                     sim_state.apply_committed_terms(
-                        sender,
-                        recipient,
+                        &pairs,
                         &applied_releases,
                         formed_spec,
                         rejoin_cd,
@@ -541,6 +554,7 @@ impl AppState {
                     });
                     plans_out.push(
                         crate::db::ceasefire_terms::PlannedConditionalCeasefire::Execute {
+                            war_id,
                             sender,
                             recipient,
                             cessions: applied_cessions,

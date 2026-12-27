@@ -105,6 +105,10 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
             get(api::get_scheduled_ceasefire),
         )
         .route(
+            "/api/diplomacy/ceasefire/joint/{war}/{kind}/{id}",
+            get(api::get_joint_ceasefire),
+        )
+        .route(
             "/api/diplomacy/ceasefire/{id}",
             get(api::get_ceasefire_proposal),
         )

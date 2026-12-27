@@ -98,9 +98,10 @@ export interface FactionModalProps {
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
   onCancelCession?: (proposalId: number, direction?: CessionDirection) => void;
-  onOpenCeasefireModal?: (targetFactionId: number) => void;
+  onOpenCeasefireModal?: (targetFactionId: number, jointWarId?: number) => void;
   onCounterCeasefire?: (proposal: CeasefireProposal) => void;
   cancelPendingDetail?: () => void;
+  onInspectJointCeasefire?: (war: number, partner: number, offerId?: number) => void;
   onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
@@ -162,6 +163,7 @@ export function FactionModal({
   onOpenCeasefireModal,
   onCounterCeasefire,
   cancelPendingDetail,
+  onInspectJointCeasefire,
   onInspectCeasefire,
   onInspectScheduledCeasefire,
   onCeasefireAcceptStart,
@@ -1028,7 +1030,7 @@ export function FactionModal({
                 新しい停戦提案の回答期限は {ceasefireProposalTicks} Tick 後です。承認すると提案から
                 {ceasefireProposalTicks + ceasefireGraceTicks} Tick 後に発効します。承認後は取り消せず、発効まで交戦が続きます。
               </p>
-              <Campaigns diplomacy={diplomacy} actor={user} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
+              <Campaigns onInspectJointCeasefire={onInspectJointCeasefire} onPropose={onOpenCeasefireModal} diplomacy={diplomacy} actor={user} locked={busy || isPhaseLocked} onRefresh={onRefresh} onToast={onToast} />
               <FactionWarTab
                 actor={user}
                 myFactionId={myFactionId}

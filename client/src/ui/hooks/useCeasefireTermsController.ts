@@ -36,6 +36,7 @@ export type CeasefirePointTransferChoice = 'none' | 'demand' | 'offer';
 export interface CeasefireTermsModalDraft {
   targetFactionId: number;
   counterProposalId: number | null;
+  jointWarId?: number;
   expectedWar?: [number | null, string];
   returnModal: GameModalKind;
   offerCession: CeasefireCessionDraft | null;
@@ -160,11 +161,12 @@ export function useCeasefireTermsController({
     origin: typeof modal;
     owner: Pick<UserProfile, 'id' | 'faction_id' | 'logout_id'>;
     proposalId?: number;
+    jointWarId?: number;
     partner: number;
   } | null>(null);
   const cancelPendingDetail = useCallback((proposalId?: number, from?: number, to?: number) => {
     const p = pendingDetail.current;
-    if (!p || (proposalId && proposalId !== p.proposalId)) return;
+    if (!p || (p.jointWarId && (proposalId || from || to)) || (proposalId && proposalId !== p.proposalId)) return;
     if (from && to && !((from === p.partner && to === p.owner.faction_id) ||
         (to === p.partner && from === p.owner.faction_id))) return;
     pendingDetail.current = null;
@@ -177,6 +179,12 @@ export function useCeasefireTermsController({
     if (!p || p.origin !== screen.current || !sameViewer(p.owner, viewer)) return false;
     const pair = (a: number, b: number) =>
       (a === p.partner && b === p.owner.faction_id) || (b === p.partner && a === p.owner.faction_id);
+    if (p.jointWarId != null) {
+      const c = d.campaigns?.find(c => c.id === p.jointWarId);
+      return p.proposalId == null
+        ? c?.schedules?.some(q => pair(q.from, q.to))
+        : c?.offers.some(q => q.id === p.proposalId && pair(q.from, q.to));
+    }
     return p.proposalId !== undefined
       ? d.ceasefire_proposals.some(q => q.id === p.proposalId && pair(q.from_faction_id, q.to_faction_id))
       : d.ceasefire_schedules?.some(q => pair(q.sender, q.recipient));
@@ -287,6 +295,14 @@ export function useCeasefireTermsController({
   useEffect(() => {
     const preview = ceasefirePreviewRef.current;
     if (!preview) return;
+    if (preview.jointWarId != null) {
+      const c = diplomacy.campaigns?.find(c => c.id === preview.jointWarId);
+      const exists = preview.is_scheduled
+        ? c?.schedules?.some(q => q.from === preview.from_faction_id && q.to === preview.to_faction_id)
+        : c?.offers.some(q => q.id === preview.id);
+      if (!exists) closeCeasefirePreview();
+      return;
+    }
     if (preview.is_scheduled) {
       const stillExists = (diplomacy.ceasefire_schedules ?? []).some(
         (s) =>
@@ -302,7 +318,7 @@ export function useCeasefireTermsController({
         closeCeasefirePreview();
       }
     }
-  }, [closeCeasefirePreview, diplomacy.ceasefire_proposals, diplomacy.ceasefire_schedules, diplomacy.wars]);
+  }, [closeCeasefirePreview, diplomacy.campaigns, diplomacy.ceasefire_proposals, diplomacy.ceasefire_schedules, diplomacy.wars]);
 
   // 表示中の詳細を盤面や外交状態に合わせて再取得し、古い応答で上書きしない
   const previewRefreshKey = ceasefirePreview
@@ -340,7 +356,9 @@ export function useCeasefireTermsController({
         ? preview.to_faction_id
         : preview.from_faction_id;
     const gen = ++fetchGenRef.current;
-    const fetcher = preview.is_scheduled
+    const fetcher = preview.jointWarId != null
+      ? () => api.getJointCeasefire(preview.jointWarId!, partnerFid, preview.id ?? undefined)
+      : preview.is_scheduled
       ? () => api.getScheduledCeasefire(partnerFid)
       : preview.id != null
         ? () => api.getCeasefireProposal(preview.id!)
@@ -382,7 +400,7 @@ export function useCeasefireTermsController({
   }
 
   const openProposeModal = useCallback(
-    (targetFactionId: number, returnModal: GameModalKind = 'faction') => {
+    (targetFactionId: number, returnModal: GameModalKind = 'faction', jointWarId?: number) => {
       const curUser = stateRef.current.user;
       if (!curUser || curUser.faction_id <= 0 || !curUser.permissions.can_ceasefire) {
         addToast('停戦権限がありません', 'error');
@@ -400,13 +418,14 @@ export function useCeasefireTermsController({
         logout_id: curUser.logout_id,
       };
       const war = currentWar(stateRef.current.diplomacy, curUser.faction_id, targetFactionId);
-      if (!war?.started_at) {
+      if (jointWarId == null && !war?.started_at) {
         addToast('交戦情報を更新してから再確認してください', 'error');
         return;
       }
       const draft: CeasefireTermsModalDraft = {
         targetFactionId,
-        expectedWar: [war.war_id ?? null, war.started_at],
+        jointWarId,
+        expectedWar: war?.started_at ? [war.war_id ?? null, war.started_at] : undefined,
         counterProposalId: null,
         returnModal,
         offerCession: null,
@@ -646,7 +665,7 @@ export function useCeasefireTermsController({
   );
 
   const inspectDetail = useCallback(
-    async (fetcher: () => Promise<CeasefireProposalDetail>, focusFallbackFactionId: number, proposalId?: number) => {
+    async (fetcher: () => Promise<CeasefireProposalDetail>, focusFallbackFactionId: number, proposalId?: number, jointWarId?: number) => {
       if (ceasefireTermsBusyRef.current) return;
       const curUser = stateRef.current.user;
       if (timelapseModeRef.current) {
@@ -661,11 +680,11 @@ export function useCeasefireTermsController({
       };
       const gen = ++fetchGenRef.current;
       const operation = beginOperation();
-      const proposal = stateRef.current.diplomacy.ceasefire_proposals.find(p => p.id === proposalId);
+      const proposal = jointWarId == null && stateRef.current.diplomacy.ceasefire_proposals.find(p => p.id === proposalId);
       const partner = proposal
         ? (proposal.from_faction_id === owner.faction_id ? proposal.to_faction_id : proposal.from_faction_id)
         : focusFallbackFactionId;
-      pendingDetail.current = { operation, origin: screen.current, owner, partner, proposalId };
+      pendingDetail.current = { operation, origin: screen.current, owner, partner, proposalId, jointWarId };
       const valid = () => !unmountedRef.current && !timelapseModeRef.current &&
         gen === fetchGenRef.current && pendingDetail.current?.operation === operation &&
         isPendingValid(stateRef.current.diplomacy, stateRef.current.user);
@@ -734,6 +753,12 @@ export function useCeasefireTermsController({
     [inspectDetail]
   );
 
+  const inspectJointCeasefire = useCallback(
+    (war: number, partner: number, offerId?: number) =>
+      inspectDetail(() => api.getJointCeasefire(war, partner, offerId), partner, offerId, war),
+    [inspectDetail]
+  );
+
   const inspectScheduledCeasefire = useCallback(
     (targetFactionId: number) =>
       inspectDetail(() => api.getScheduledCeasefire(targetFactionId), targetFactionId),
@@ -752,7 +777,7 @@ export function useCeasefireTermsController({
 
     const myFid = curUser.faction_id;
     const targetFid = draft.targetFactionId;
-    if (draft.counterProposalId == null) {
+    if (draft.jointWarId == null && draft.counterProposalId == null) {
       const war = currentWar(stateRef.current.diplomacy, myFid, targetFid);
       if (!war || !draft.expectedWar || (war.war_id ?? null) !== draft.expectedWar[0] ||
           war.started_at !== draft.expectedWar[1]) {
@@ -825,7 +850,11 @@ export function useCeasefireTermsController({
     const submitGen = draftGenRef.current;
     const operation = beginOperation();
     try {
-      await api.proposeCeasefire(targetFid, curUser, {
+      if (draft.jointWarId != null) {
+        await api.changeCampaign(draft.jointWarId, terms.length
+          ? { action: 'propose_with_terms', recipient: targetFid, terms }
+          : { action: 'propose_to', recipient: targetFid }, curUser);
+      } else await api.proposeCeasefire(targetFid, curUser, {
         ...(draft.expectedWar ? { expected_war: draft.expectedWar } : {}),
         ...(terms.length > 0 ? { terms } : {}),
         ...(isCounter ? { counter_proposal_id: draft.counterProposalId! } : {}),
@@ -838,7 +867,9 @@ export function useCeasefireTermsController({
         return;
       }
       addToast(
-        isCounter
+        draft.jointWarId
+          ? `「${targetName}」へ${terms.length ? '条件付き' : ''}一括停戦を提案しました`
+          : isCounter
           ? `「${targetName}」へ停戦の逆提案を送信しました`
           : terms.length > 0
             ? `「${targetName}」へ条件付き停戦を提案しました`
@@ -901,6 +932,7 @@ export function useCeasefireTermsController({
     cancelPendingDetail,
     inspectCeasefireProposal,
     inspectScheduledCeasefire,
+    inspectJointCeasefire,
     handleFocusCeasefirePreview,
     submitDraft,
     extractCeasefireDetailCessions,

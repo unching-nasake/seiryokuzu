@@ -1095,6 +1095,7 @@ export type CeasefireTermDetail =
 export const CEASEFIRE_TERMS_DISPLAY_VERSION = 2;
 
 export interface CeasefireProposalDetail {
+  jointWarId?: number;
   id: number | null;
   from_faction_id: number;
   to_faction_id: number;
@@ -1244,15 +1245,16 @@ export interface Campaign {
   waiting: [number, number][];
   effective_in?: number | null;
   closed?: [number, number][];
-  schedules?: {from:number; to:number; effective_in:number; pairs?: [number, number][] | null}[];
-  offers: (CeasefireTiming & { id: number; from: number; to: number })[];
+  schedules?: {changed?: 0 | 1; conditional?: 0 | 1; from:number; to:number; effective_in:number; pairs?: [number, number][] | null}[];
+  offers: (CeasefireTiming & { conditional?: 0 | 1; id: number; from: number; to: number })[];
 }
 export type WarAction =
   | { action: 'join'; expected_immediate?: number[]; expected_waiting?: number[] }
   | { action: 'propose' }
   | { action: 'request_join'; recipient: number }
   | { action: 'propose_to'; recipient: number }
-  | { action: 'respond'; offer_id: number; accept: boolean }
+  | { action: 'propose_with_terms'; recipient: number; terms: CeasefireTermInput[] }
+  | { action: 'respond'; offer_id: number; accept: boolean; expected_terms_version?: string }
   | { action: 'cancel'; offer_id: number };
 export interface ProtectorateRelation {
   id: number;

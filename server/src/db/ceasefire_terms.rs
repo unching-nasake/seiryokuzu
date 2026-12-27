@@ -286,6 +286,7 @@ pub struct AppliedCeasefirePointTransfer {
 #[derive(Debug, Clone)]
 pub enum PlannedConditionalCeasefire {
     Execute {
+        war_id: i64,
         sender: i64,
         recipient: i64,
         cessions: Vec<AppliedCeasefireCession>,
@@ -294,6 +295,7 @@ pub enum PlannedConditionalCeasefire {
         point_transfer: Option<AppliedCeasefirePointTransfer>,
     },
     Failed {
+        war_id: i64,
         sender: i64,
         recipient: i64,
         reason: String,
@@ -301,6 +303,12 @@ pub enum PlannedConditionalCeasefire {
 }
 
 impl PlannedConditionalCeasefire {
+    pub fn war_id(&self) -> i64 {
+        match self {
+            Self::Execute { war_id, .. } | Self::Failed { war_id, .. } => *war_id,
+        }
+    }
+
     pub fn sender(&self) -> i64 {
         match self {
             Self::Execute { sender, .. } | Self::Failed { sender, .. } => *sender,
@@ -1201,14 +1209,12 @@ impl ProtectorateSimState {
     /// 確定した 1 条約分の外交状態変化を作業状態へ反映する（同一 Tick の後続条約が参照する）
     pub fn apply_committed_terms(
         &mut self,
-        sender: i64,
-        recipient: i64,
+        pairs: &[(i64, i64)],
         releases: &[AppliedCeasefireRelease],
         formed: Option<(i64, i64)>,
         rejoin_cooldown_ticks: u16,
     ) {
-        let pair = (sender.min(recipient), sender.max(recipient));
-        self.active_wars.remove(&pair);
+        for pair in pairs { self.active_wars.remove(pair); }
         let mut released_suzerains = Vec::new();
         for rel in releases {
             if self

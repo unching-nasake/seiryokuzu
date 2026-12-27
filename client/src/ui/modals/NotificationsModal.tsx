@@ -63,6 +63,8 @@ export interface NotificationsModalProps {
   onBusyChange?: (busy: boolean) => void;
   onClearHistory: () => void;
   onCounterCeasefire?: (proposal: CeasefireProposal) => void;
+  onProposeJointCeasefire?: (partner: number, war: number) => void;
+  onInspectJointCeasefire?: (war: number, partner: number, offerId?: number) => void;
   onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onCeasefireAcceptStart?: (fromFactionId: number) => number | null;
   onCeasefireAcceptCancel?: (token: number | null) => void;
@@ -110,6 +112,8 @@ export function NotificationsModal({
   onBusyChange,
   onClearHistory,
   onCounterCeasefire,
+  onProposeJointCeasefire,
+  onInspectJointCeasefire,
   onInspectCeasefire,
   onCeasefireAcceptStart,
   onCeasefireAcceptCancel,
@@ -630,7 +634,7 @@ export function NotificationsModal({
               ポイント支払い要求{incomingPointRequests.length}件を勢力ポイントで確認
             </button>
           )}
-          {pendingCampaigns.length > 0 && <Campaigns diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} actor={user} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
+          {pendingCampaigns.length > 0 && <Campaigns onPropose={onProposeJointCeasefire} onInspectJointCeasefire={onInspectJointCeasefire} diplomacy={{ ...diplomacy, campaigns: pendingCampaigns }} actor={user} locked={busy} onRefresh={onRefresh} onToast={onToast} />}
           {canManageCeasefire && <AlliancePanel invitesOnly diplomacy={diplomacy} factions={factions}
             fid={myFid} logoutId={user?.logout_id} manage locked={busy} onRefresh={refreshAlliance ?? onRefresh} onToast={onToast} />}
           {incomingProtectorates.length > 0 && user && (

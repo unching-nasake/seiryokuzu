@@ -461,3 +461,46 @@ async fn read_scheduled_ceasefire(state: Arc<AppState>, headers: &HeaderMap, tar
     )
     .await
 }
+
+/// 一括停戦の座標・金額は署名する両勢力だけが取得できる。予定は戦役と相手で特定する。
+pub async fn get_joint_ceasefire(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>, State(state): State<Arc<AppState>>,
+    headers: HeaderMap, Path((war, kind, id)): Path<(i64, String, i64)>,
+) -> Response {
+    let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+    if let Err(r) = check_read_rate_limit(&state, &ip) { return r; }
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let scheduled = match kind.as_str() {
+        "scheduled" => true,
+        "offer" => false,
+        _ => return api_err(StatusCode::BAD_REQUEST, "停戦種別が不正です"),
+    };
+    consistent_detail(&state, || async {
+        let season = state.current_season_id();
+        let (uid, mut tx) = match faction_read_session(&state, &headers).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let query = if scheduled {
+            "SELECT sender,recipient,NULL,effective_tick-ticks,terms_json
+             FROM resolved_schedules CROSS JOIN membership_clock JOIN users u ON u.id=?1
+             WHERE season_id=?2 AND war_id=?3 AND sender=rep1 AND recipient=rep2
+             AND ((sender=u.faction_id AND recipient=?4) OR (recipient=u.faction_id AND sender=?4))"
+        } else {
+            "SELECT sender,recipient,expires_tick-ticks,effective_tick-ticks,terms_json
+             FROM war_offers o JOIN campaigns c ON c.id=o.war_id CROSS JOIN membership_clock
+             JOIN users u ON u.id=?1 WHERE c.season_id=?2 AND o.war_id=?3 AND o.id=?4
+             AND expires_tick>ticks AND u.faction_id IN (sender,recipient)"
+        };
+        let row: Option<(i64, i64, Option<i64>, i64, String)> = match sqlx::query_as(query)
+            .bind(uid).bind(season).bind(war).bind(id).fetch_optional(&mut *tx).await {
+                Ok(v) => v,
+                Err(e) => return api_internal_err("一括停戦詳細取得失敗", e),
+            };
+        let Some((from, to, expiry, effective, raw)) = row else {
+            return api_err(StatusCode::NOT_FOUND, "一括停戦が見つかりません");
+        };
+        build_ceasefire_detail_response(state.clone(), season, (!scheduled).then_some(id),
+            from, to, expiry, effective, None, raw, scheduled, tx).await
+    }).await
+}

@@ -60,7 +60,8 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v40: 要対応通知に提案ごとの識別子を保存する。旧通知の識別子は推測しない。
 // v41: 参戦要請の最終送信時刻を戦役名簿に保存する。
 // v42: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 42;
+// v43: 一括停戦提案に条件を保存する。従来の提案は無条件。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 43;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -147,6 +148,15 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
     }
     if version < 42 {
         migrations::migrate_schema_v41(conn).await?;
+    }
+    if version < 43 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('war_offers') WHERE name='terms_json')",
+        ).fetch_one(&mut *conn).await?;
+        if !exists {
+            sqlx::query("ALTER TABLE war_offers ADD COLUMN terms_json TEXT NOT NULL DEFAULT '[]'")
+                .execute(&mut *conn).await?;
+        }
     }
     if version < SCHEMA_VERSION {
         sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))

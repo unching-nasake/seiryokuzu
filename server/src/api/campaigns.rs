@@ -11,8 +11,14 @@ pub enum WarAction {
     },
     RequestJoin { recipient: i64 },
     Propose,
-    ProposeTo { recipient: i64 },
-    Respond { offer_id: i64, accept: bool },
+    // 未対応サーバーで条件が無視されないよう、条件付き送信は専用の操作名も受け付ける。
+    #[serde(alias = "propose_with_terms")]
+    ProposeTo {
+        recipient: i64,
+        #[serde(default)]
+        terms: Vec<crate::db::ceasefire_terms::CeasefireTermInput>,
+    },
+    Respond { offer_id: i64, accept: bool, expected_terms_version: Option<String> },
     Cancel { offer_id: i64 },
 }
 
@@ -52,6 +58,16 @@ pub(super) async fn change(
             StatusCode::CONFLICT,
             "参戦資格がないか、戦争の状態が変わりました",
         )
+    };
+    let prepared = match &action {
+        WarAction::ProposeTo { recipient, terms } if !terms.is_empty() => {
+            let role = fetch_user_faction_role_ex(&state.pool, season, uid).await?;
+            verify_confirmed_actor(headers, uid, role.faction_id)?;
+            if !role.is_leader && !role.is_vice_leader { return Err(stale()); }
+            let inputs = super::diplomacy::prepare_terms(state, role.faction_id, *recipient, terms).await?;
+            Some((role.faction_id, inputs))
+        }
+        _ => None,
     };
     let mut tx = crate::db::begin_immediate(&state.pool).await.map_err(db)?;
     verify_write_session(&mut tx, headers, uid).await?;
@@ -176,7 +192,7 @@ pub(super) async fn change(
     } else { Vec::new() };
     // 旧形式では相手が一意のときだけ提案できる。回答・取消は保存済みの相手に固定する。
     let target = match action {
-        WarAction::ProposeTo { recipient } => Some(recipient),
+        WarAction::ProposeTo { recipient, .. } => Some(recipient),
         WarAction::Respond { offer_id, .. } | WarAction::Cancel { offer_id } => Some(
             sqlx::query_scalar::<_, i64>("SELECT CASE WHEN sender=?1 THEN recipient ELSE sender END
                 FROM war_offers WHERE id=?2 AND war_id=?3 AND ?1 IN (sender,recipient)")
@@ -246,20 +262,28 @@ pub(super) async fn change(
                 let (expiry, effective) = super::diplomacy::proposal_window(
                     &mut tx, state, season, war, fid, other,
                 ).await?;
+                let raw = if let Some((owner, inputs)) = prepared {
+                    if owner != fid { return Err(stale()); }
+                    let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
+                        .fetch_one(&mut *tx).await.map_err(db)?;
+                    let terms = super::diplomacy::finish_terms(state, &mut tx, season, effective - tick, inputs).await?;
+                    crate::db::ceasefire_terms::serialize_terms(&terms)
+                        .map_err(|e| api_internal_err("一括停戦条件の保存失敗", e))?
+                } else { "[]".into() };
                 let res = sqlx::query(
-                    "INSERT OR IGNORE INTO war_offers(war_id,sender,recipient,expires_tick,effective_tick) VALUES(?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO war_offers(war_id,sender,recipient,expires_tick,effective_tick,terms_json) VALUES(?,?,?,?,?,?)",
                 )
                 .bind(war)
                 .bind(fid)
                 .bind(other)
-                .bind(expiry).bind(effective)
+                .bind(expiry).bind(effective).bind(&raw)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
                 if res.rows_affected() == 0 {
                     return Err(stale());
                 }
-                "一括停戦提案"
+                if raw == "[]" { "一括停戦提案" } else { "条件付き一括停戦提案" }
             }
             WarAction::Cancel { offer_id } => {
                 if sqlx::query("DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=?")
@@ -276,11 +300,14 @@ pub(super) async fn change(
                 }
                 "一括停戦取消"
             }
-            WarAction::Respond { offer_id, accept } => {
-                let effective:i64 = sqlx::query_scalar(
-                    "DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=? AND recipient=? AND expires_tick>(SELECT ticks FROM membership_clock) RETURNING effective_tick")
+            WarAction::Respond { offer_id, accept, ref expected_terms_version } => {
+                let (effective, raw): (i64, String) = sqlx::query_as(
+                    "DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=? AND recipient=? AND expires_tick>(SELECT ticks FROM membership_clock) RETURNING effective_tick,terms_json")
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
                 if accept {
+                    super::diplomacy::validate_joint_acceptance(
+                        state, &mut tx, season, effective, &raw, expected_terms_version.as_deref(),
+                    ).await?;
                     sqlx::query("DELETE FROM war_offers WHERE war_id=? AND sender=? AND recipient=?").bind(war).bind(fid).bind(other).execute(&mut *tx).await.map_err(db)?;
                     // 署名時の代表が同じでも、全署名席が失効した予約は一意制約の対象から外す。
                     // 別代表に継承された有効な予約や旧形式の予約は上書きしない。
@@ -291,12 +318,12 @@ pub(super) async fn change(
                           AND NOT EXISTS(SELECT 1 FROM resolved_schedules r WHERE r.war_id=s.war_id
                             AND r.sender=s.sender AND r.recipient=s.recipient)")
                         .bind(season).bind(war).bind(other).bind(fid).execute(&mut *tx).await.map_err(db)?;
-                    let inserted = sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick)
-                        SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(
+                    let inserted = sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
+                        SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS(
                           SELECT 1 FROM resolved_schedules WHERE season_id=?1 AND war_id=?2
                             AND rep1 IN (?3,?4) AND rep2 IN (?3,?4))
                         ON CONFLICT DO NOTHING")
-                        .bind(season).bind(war).bind(other).bind(fid).bind(effective).execute(&mut *tx).await.map_err(db)?;
+                        .bind(season).bind(war).bind(other).bind(fid).bind(effective).bind(&raw).execute(&mut *tx).await.map_err(db)?;
                     if inserted.rows_affected() != 1 { return Err(stale()); }
                     "一括停戦承認（発効待ち）"
                 } else {

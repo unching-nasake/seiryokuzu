@@ -198,9 +198,11 @@ function CampaignTimeline({ campaign, sources, pairs }: {
 }
 
 interface Props {
+  onPropose?: (partner: number, war: number) => void;
   diplomacy: DiplomacyState;
   actor?: (ConfirmedActor & Pick<UserProfile, 'season_id' | 'map_generation'>) | null;
   locked?: boolean;
+  onInspectJointCeasefire?: (war: number, partner: number, offerId?: number) => void;
   onRefresh?: () => Promise<void>;
   onToast?: (message: string, kind: 'error' | 'success') => void;
 }
@@ -291,7 +293,7 @@ export function ceasefireScope(
     '対象外の交戦・待機は続きます。';
 }
 
-export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props) {
+export function Campaigns({diplomacy, actor, locked, onRefresh, onToast, onPropose, onInspectJointCeasefire}: Props) {
   const [busy, setBusy] = useState(false);
   const fid = actor?.faction_id;
   const disabled = busy || locked;
@@ -439,19 +441,25 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
         )}>参戦する</button>}
       {sources.map(s => s.schedules?.map(p => <strong key={s.id+'-'+p.from+'-'+p.to}>
         {name(p.from)}・{name(p.to)} 一括停戦発効まであと {p.effective_in} Tick
+        {!!p.changed && <span>（代表が変わったため、このままでは不成立）</span>}
+        {!!p.conditional && !p.changed && (fid === p.from || fid === p.to) && <button class="btn" disabled={disabled}
+          onClick={() => onInspectJointCeasefire?.(s.id, fid === p.from ? p.to : p.from)}>一括停戦の条件を確認</button>}
         <br />{ceasefireScope(p.pairs, fid, name, s.waiting)}
       </strong>) ?? (s.effective_in != null && <strong key={s.id}>一括停戦発効まであと {s.effective_in} Tick</strong>))}
       {leader && (c.schedules || c.effective_in == null) && <>
         {outgoing.map(o => <div key={o.id}>{name(o.to)} に一括停戦提案中{ceasefireTiming(o)}
+          {!!o.conditional && <button class="btn" disabled={disabled} onClick={() => onInspectJointCeasefire?.(c.id, o.to, o.id)}>条件を確認</button>}
           <button class="btn" disabled={disabled} onClick={() => act({action:'cancel',offer_id:o.id})}>一括停戦の提案を取消</button></div>)}
         {incoming.map(offer => <div key={offer.id}>{name(offer.from)} から一括停戦の提案が届いています。{ceasefireTiming(offer)}{' '}
-          <button class="btn btn-primary" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:true},name(offer.from)+" との停戦です。"+cease)}>承認</button>{' '}
+          {offer.conditional ? <button class="btn btn-primary" disabled={disabled || !onInspectJointCeasefire}
+            onClick={() => onInspectJointCeasefire?.(c.id, offer.from, offer.id)}>条件を確認して回答</button> :
+          <button class="btn btn-primary" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:true},name(offer.from)+" との停戦です。"+cease)}>承認</button>}{' '}
           <button class="btn" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:false})}>拒否</button>
         </div>)}
         {[...(representatives.get(fid!) ?? [])].filter(id => !incoming.some(o => o.from === id)
           && !outgoing.some(o => o.to === id)
           && !c.schedules?.some(p => (p.from === fid && p.to === id) || (p.to === fid && p.from === id))).map(id =>
-            <button key={id} class="btn" disabled={disabled} onClick={() => act({action:'propose_to',recipient:id},name(id)+' との停戦です。'+cease+' 提案しますか？')}>{name(id)} に一括停戦を提案</button>)}
+            <button key={id} class="btn" disabled={disabled} onClick={() => onPropose ? onPropose(id, c.id) : act({action:'propose_to',recipient:id},name(id)+' との停戦です。'+cease+' 提案しますか？')}>{name(id)} に一括停戦を提案</button>)}
       </>}
     </section>;
   })}</>;

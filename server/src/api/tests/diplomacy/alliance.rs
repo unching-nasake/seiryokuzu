@@ -78,7 +78,7 @@ async fn campaign_rejection_limits_only_sender_and_allows_reverse_offer() {
     );
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: false }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: false, expected_terms_version: None }).await.status(), StatusCode::OK);
     let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM war_offers")
         .fetch_one(&state.pool).await.unwrap();
     assert_eq!(offers, 0);
@@ -99,7 +99,7 @@ async fn recovered_extinct_leader_cannot_negotiate_for_the_surviving_seat() {
     );
     assert_eq!(run("tok_x", WarAction::Propose).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(run("tok_y", WarAction::Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_z", WarAction::Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_z", WarAction::Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(advance_ceasefires(&state, 30).await.len(), 1);
 }
 
@@ -119,7 +119,7 @@ async fn signed_wait_survives_loss_of_last_joint_battle_until_due() {
         ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
     );
     assert_eq!(run("tok_y", WarAction::Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_x", WarAction::Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", WarAction::Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
         alliance_id: 1, expected_member_id: Some(2),
     }).await.status(), StatusCode::OK);
@@ -150,7 +150,7 @@ async fn unsigned_late_wait_survives_until_truce_expiry() {
     );
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_z", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![4]) }).await.status(), StatusCode::OK);
     let waits = || sqlx::query_as::<_,(i64,i64)>("SELECT attacker,defender FROM war_wait").fetch_all(&state.pool);
     assert_eq!(waits().await.unwrap(), vec![(3,4)]);
@@ -174,7 +174,7 @@ async fn campaign_countdown_lists_only_signed_fronts() {
     );
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_z", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
     let wars = crate::db::wars::list(&state.pool, 1).await.unwrap();
     assert!(wars[0]["effective_in"].is_null());
@@ -195,15 +195,15 @@ async fn replacement_front_needs_a_new_signature_and_effective_tick() {
     );
     use WarAction::*;
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_x", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
     assert_eq!(alliance_op(&state, addr, &generation, "tok_z", AllianceAction::Leave {
         alliance_id: 1, expected_member_id: Some(2),
     }).await.status(), StatusCode::OK);
     assert!(advance_ceasefires(&state, 1).await.is_empty());
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 2, accept: true, expected_terms_version: None }).await.status(), StatusCode::CONFLICT);
     assert!(advance_ceasefires(&state, 29).await.is_empty());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(), 2);
     assert_eq!(advance_ceasefires(&state, 1).await.len(), 1);
@@ -244,7 +244,7 @@ async fn join_request_push_is_independent_of_ceasefire_for_unjoined_representati
                 ("tok_z", WarAction::RequestJoin { recipient: 1 }, "参戦要請", "war",
                     format!("campaign-join-1-{war}-1"))
             } else {
-                ("tok_y", WarAction::ProposeTo { recipient: 1 }, "一括停戦提案", "ceasefire",
+                ("tok_y", WarAction::ProposeTo { recipient: 1, terms: vec![] }, "一括停戦提案", "ceasefire",
                     format!("campaign-{war}"))
             };
             let result = change_campaign(ConnectInfo(addr), State(state.clone()), auth_headers(token),
@@ -399,7 +399,7 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
     assert_eq!(run("tok_x", request()).await.status(), StatusCode::CONFLICT);
     assert_eq!(run("tok_z", Propose).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(crate::db::wars::list(&state.pool,1).await.unwrap()[0]["effective_in"],30);
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::CONFLICT);
     advance_ceasefires(&state, 30).await;
@@ -780,10 +780,10 @@ async fn late_allies_wait_invalidates_only_unsigned_offer() {
     let run = |t, action| alliance_op(&state, addr, &generation, t, action);
     assert_eq!(run("tok_y", AllianceAction::Apply { alliance_id:1 }).await.status(), StatusCode::OK);
     assert_eq!(run("tok_x", AllianceAction::Review { request_id:1, approve:true }).await.status(), StatusCode::OK);
-    assert_eq!(op("tok_x", Respond { offer_id:1, accept:true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(op("tok_x", Respond { offer_id:1, accept:true, expected_terms_version: None }).await.status(), StatusCode::CONFLICT);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_wait").fetch_one(&state.pool).await.unwrap(),1);
     assert_eq!(op("tok_z", Propose).await.status(), StatusCode::OK);
-    assert_eq!(op("tok_x", Respond { offer_id:2, accept:true }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", Respond { offer_id:2, accept:true, expected_terms_version: None }).await.status(), StatusCode::OK);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM signed_schedule_pairs").fetch_one(&state.pool).await.unwrap(),2);
 }
 
@@ -1289,8 +1289,8 @@ async fn campaign_ceasefire_only_ends_consenting_representatives() {
         ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
     );
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::CONFLICT);
-    assert_eq!(run("tok_x", ProposeTo { recipient: 2 }).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", ProposeTo { recipient: 2, terms: vec![] }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
     sqlx::query("UPDATE diplomacy_wars SET faction_a_captures=7 WHERE faction_b=3").execute(&state.pool).await.unwrap();
     sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
     state.execute_hourly_tick(true).await.unwrap();
@@ -1373,7 +1373,7 @@ async fn campaign_ceasefire_independent_offers_and_schedules() {
         assert_eq!(run(token,Propose).await.status(),StatusCode::OK);
     }
     for offer_id in 1..=2 {
-        assert_eq!(run("tok_x",Respond{offer_id,accept:true}).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_x",Respond{offer_id,accept:true, expected_terms_version: None }).await.status(),StatusCode::OK);
         let list=crate::db::wars::list(&state.pool,1).await.unwrap();
         assert_eq!(list[0]["schedules"].as_array().unwrap().len(),offer_id as usize);
         assert_eq!(list[0]["offers"].as_array().unwrap().len(),2-offer_id as usize);
@@ -1395,7 +1395,7 @@ async fn campaign_ceasefire_new_leader_signature_survives_transfer() {
     ] { assert_eq!(op(token,action).await.status(),StatusCode::OK); }
     let run=|token:&str,action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
     assert_eq!(run("tok_z",WarAction::Propose).await.status(),StatusCode::OK);
-    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true}).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true, expected_terms_version: None }).await.status(),StatusCode::OK);
     assert_eq!(op("tok_z",AllianceAction::Transfer{alliance_id:1,faction_id:1,expected_member_id:None,expected_target_member_id:None}).await.status(),StatusCode::OK);
     assert_eq!(run("tok_x",WarAction::Propose).await.status(),StatusCode::CONFLICT);
     sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
@@ -1611,7 +1611,7 @@ async fn campaign_ceasefire_fixed_per_schedule_when_signer_switches_alliance() {
     assert_eq!(run("tok_n", WarAction::Propose).await.status(), StatusCode::OK);
     let offer_t1: i64 = sqlx::query_scalar("SELECT id FROM war_offers WHERE war_id=? AND sender=6 AND recipient=1")
         .bind(war).fetch_one(&state.pool).await.unwrap();
-    assert_eq!(run("tok_x", WarAction::Respond { offer_id: offer_t1, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", WarAction::Respond { offer_id: offer_t1, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
 
     // N が Y の盟主を S(5) へ委譲し、Y から除名されて X(同盟1) へ加盟・盟主就任
     state.ip_limiter.clear();
@@ -1628,10 +1628,10 @@ async fn campaign_ceasefire_fixed_per_schedule_when_signer_switches_alliance() {
     state.ip_limiter.clear();
     state.alliance_mutation_limiter.clear();
     sqlx::query("UPDATE membership_clock SET ticks=3").execute(&state.pool).await.unwrap();
-    assert_eq!(run("tok_n", WarAction::ProposeTo { recipient: 4 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_n", WarAction::ProposeTo { recipient: 4, terms: vec![] }).await.status(), StatusCode::OK);
     let offer_t2: i64 = sqlx::query_scalar("SELECT id FROM war_offers WHERE war_id=? AND sender=6 AND recipient=4")
         .bind(war).fetch_one(&state.pool).await.unwrap();
-    assert_eq!(run("tok_p", WarAction::Respond { offer_id: offer_t2, accept: true }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_p", WarAction::Respond { offer_id: offer_t2, accept: true, expected_terms_version: None }).await.status(), StatusCode::OK);
 
     // T1 発効: (X=1, S=5) のペアだけが終了し、(X=1, P=4) はまだ交戦中
     sqlx::query("UPDATE membership_clock SET ticks=9").execute(&state.pool).await.unwrap();
@@ -1677,8 +1677,8 @@ async fn joint_schedule_honors_solo_and_alliance_seats_after_transfer() {
         ("tok_z",transfer(2)),
     ] { assert_eq!(op(token,action).await.status(),StatusCode::OK, "{token}"); }
     let run = |token:&str,action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
-    assert_eq!(run("tok_x",WarAction::ProposeTo{recipient:2}).await.status(),StatusCode::OK);
-    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true}).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_x",WarAction::ProposeTo{recipient:2, terms: vec![] }).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true, expected_terms_version: None }).await.status(),StatusCode::OK);
     assert_eq!(op("tok_y",transfer(3)).await.status(),StatusCode::OK);
     let reps: Vec<i64> = sqlx::query_scalar("SELECT rep2 FROM resolved_schedules ORDER BY rep2")
         .fetch_all(&state.pool).await.unwrap();
@@ -1736,4 +1736,54 @@ async fn peaceful_exit_ignores_unrelated_campaign_and_history() {
     assert_eq!(alliance_op(&state, addr, &generation, "tok_z", action).await.status(), StatusCode::OK);
     crate::board::PROGRESS_READS.with(|n| assert_eq!(n.get(), 0));
     assert_eq!(state.board.read().cell_encirclement.len(), 50000);
+}
+
+#[tokio::test]
+async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
+    use crate::db::ceasefire_terms::CeasefireTermInput;
+    for (amount, transfer) in [(7, false), (100_000, false), (7, true)] {
+        let (state, addr, _) = alliance_fixture().await;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&state.pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+        let run = |token: &str, action| change_campaign(
+            ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+        );
+        assert_eq!(run("tok_z", WarAction::Join {
+            expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]),
+        }).await.status(), StatusCode::OK);
+        let offer = |from| WarAction::ProposeTo { recipient: 2, terms: vec![
+            CeasefireTermInput::PointTransfer { from_faction_id: from, to_faction_id: 2, amount },
+        ] };
+        assert_eq!(run("tok_x", offer(3)).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(run("tok_x", offer(1)).await.status(), StatusCode::OK);
+        let detail = |token: &str, kind: &str| get_joint_ceasefire(
+            ConnectInfo(addr), State(state.clone()), auth_headers(token), Path((war, kind.into(), 1)),
+        );
+        assert_eq!(detail("tok_z","offer").await.status(), StatusCode::NOT_FOUND);
+        let response = detail("tok_y","offer").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body["terms"][0]["amount"], amount);
+        let accept = |expected_terms_version| WarAction::Respond { offer_id: 1, accept: true, expected_terms_version };
+        assert_eq!(run("tok_y", accept(None)).await.status(), StatusCode::CONFLICT);
+        assert_eq!(run("tok_y", accept(Some(body["terms_version"].as_str().unwrap().into()))).await.status(), StatusCode::OK);
+        assert_eq!(detail("tok_y","scheduled").await.status(), StatusCode::OK);
+        if transfer {
+            sqlx::query("UPDATE alliance_members SET designated=(faction_id=3) WHERE alliance_id=1")
+                .execute(&state.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE factions SET points=50").execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM diplomacy_wars WHERE war_id=?")
+            .bind(war).fetch_one(&state.pool).await.unwrap();
+        let balances: Vec<i64> = sqlx::query_scalar("SELECT points FROM factions ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        let paid = if amount == 7 && !transfer { 7 } else { 0 };
+        assert_eq!(remaining, if paid == 0 { 2 } else { 0 });
+        assert_eq!(balances[2] - balances[0], paid);
+        assert_eq!(balances[1] - balances[2], paid);
+    }
 }

@@ -968,6 +968,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     cancelPendingDetail,
     inspectCeasefireProposal,
     inspectScheduledCeasefire,
+    inspectJointCeasefire,
     handleFocusCeasefirePreview,
     submitDraft: submitCeasefireDraft,
   } = ceasefireTermsController;
@@ -987,6 +988,34 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   }, []);
   const [, redrawPreviewBusy] = useState(0);
   const setCeasefirePreviewActionBusy = (_busy: boolean) => redrawPreviewBusy(n => n + 1);
+  const answerJointCeasefire = async (choice: 'accept' | 'reject' | 'cancel') => {
+    const detail = ceasefirePreview;
+    if (!user || !detail?.jointWarId || !detail.id || detail.is_scheduled ||
+        previewSession.current.current || season.phase !== 'active') return;
+    const action = capturePreviewAction(detail.id);
+    if (!action.current()) return;
+    if (choice === 'accept' && (!detail.can_accept || !detail.terms_version ||
+        !window.confirm('この条件で一括停戦を承認しますか？承認後は取り消せません。承認時の交戦・待機のうち発効時も有効な組が対象です。条件が不成立なら交戦を継続します。'))) return;
+    action.busyRef.current = true;
+    setCeasefirePreviewActionBusy(true);
+    try {
+      await api.changeCampaign(detail.jointWarId, choice === 'cancel'
+        ? { action: 'cancel', offer_id: detail.id }
+        : { action: 'respond', offer_id: detail.id, accept: choice === 'accept', expected_terms_version: detail.terms_version }, user);
+      if (action.current()) {
+        addToast(choice === 'accept' ? '一括停戦を承認しました。発効まで交戦は続きます' :
+          choice === 'reject' ? '一括停戦を拒否しました' : '一括停戦を取り下げました', 'success');
+        action.close();
+      }
+    } catch (err) {
+      if (action.current()) addToast((err as Error).message, 'error');
+    } finally {
+      action.busyRef.current = false;
+      if (action.current()) setCeasefirePreviewActionBusy(false);
+      await forceRefreshMetadata().catch(() => addToast('戦況の再取得に失敗しました', 'error'));
+    }
+  };
+
 
   const canPollCampaignWar = useMemo(() => {
     const fid = user?.faction_id ?? 0;
@@ -2444,6 +2473,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           busy: ceasefireTermsBusy || previewSession.current.current,
           onFocusRange: handleFocusCeasefirePreview,
           onAccept: () => {
+            if (ceasefirePreview?.jointWarId) return void answerJointCeasefire('accept');
             if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
             const fromName = factionMap.get(ceasefirePreview.from_faction_id)?.name ?? `勢力 #${ceasefirePreview.from_faction_id}`;
             if (
@@ -2483,6 +2513,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             });
           },
           onCounter: () => {
+            if (ceasefirePreview?.jointWarId) return;
             if (!ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
             void openCeasefireCounterModal(
               {
@@ -2494,6 +2525,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             );
           },
           onReject: () => {
+            if (ceasefirePreview?.jointWarId) return void answerJointCeasefire('reject');
             if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
             const targetId = ceasefirePreview.id;
             const action = capturePreviewAction(targetId);
@@ -2521,6 +2553,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             });
           },
           onCancel: () => {
+            if (ceasefirePreview?.jointWarId) return void answerJointCeasefire('cancel');
             if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled || previewSession.current.current) return;
             const targetId = ceasefirePreview.id;
             const action = capturePreviewAction(targetId);
@@ -2756,6 +2789,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onInspectCeasefire={(proposalId, partnerId) =>
           void inspectCeasefireProposal(proposalId, partnerId)
         }
+        onInspectJointCeasefire={inspectJointCeasefire}
         onInspectScheduledCeasefire={(targetFid) => void inspectScheduledCeasefire(targetFid)}
         onUpdateCeasefireDraft={updateCeasefireDraft}
         onPickCeasefireCession={startPickCeasefireCession}

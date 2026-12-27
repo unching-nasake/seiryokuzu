@@ -204,6 +204,7 @@ async fn migrate_pending_ceasefires_from_v3() {
             sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
         }
     }
+    sqlx::query("ALTER TABLE war_offers DROP COLUMN terms_json").execute(&pool).await.unwrap();
     sqlx::query("ALTER TABLE ceasefire_proposals DROP COLUMN terms_json")
         .execute(&pool)
         .await

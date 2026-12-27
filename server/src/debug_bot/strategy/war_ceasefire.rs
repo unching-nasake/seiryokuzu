@@ -990,8 +990,8 @@ pub(super) async fn step_ceasefires(
 
         let mut pending_war_ids: HashSet<(i64,(i64,i64))> = HashSet::new();
         let mut handled_war_ids: HashSet<(i64,(i64,i64))> = HashSet::new();
-        let offer_rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT o.id, o.war_id, o.sender, o.recipient, o.effective_tick
+        let offer_rows: Vec<(i64, i64, i64, i64, i64, bool)> = sqlx::query_as(
+            "SELECT o.id, o.war_id, o.sender, o.recipient, o.effective_tick, o.terms_json != '[]'
              FROM war_offers o
              JOIN campaigns c ON c.id = o.war_id AND c.season_id = ?
              WHERE o.expires_tick > ?
@@ -1001,8 +1001,12 @@ pub(super) async fn step_ceasefires(
         .bind(ctx.cur_tick)
         .fetch_all(&mut **tx)
         .await?;
-        for (offer_id, wid, sender_rep, recv_rep, effective_tick) in offer_rows {
+        for (offer_id, wid, sender_rep, recv_rep, effective_tick, conditional) in offer_rows {
             let key=(wid,war_pair(sender_rep,recv_rep));
+            if conditional {
+                pending_war_ids.insert(key);
+                continue;
+            }
             if scheduled_war_ids.contains(&key) || ctx.human_fids.contains(&recv_rep) {
                 continue;
             }

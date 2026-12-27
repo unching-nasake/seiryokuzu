@@ -742,6 +742,12 @@ export const api = {
       }
     );
   },
+  getJointCeasefire: async (jointWarId: number, partner: number, offerId?: number) => ({
+    ...await request<CeasefireProposalDetail>(
+      `/api/diplomacy/ceasefire/joint/${jointWarId}/${offerId == null ? 'scheduled' : 'offer'}/${offerId ?? partner}`
+    ),
+    jointWarId,
+  }),
   getCeasefireProposal: (proposalId: number) =>
     request<CeasefireProposalDetail>(`/api/diplomacy/ceasefire/${proposalId}`),
   getScheduledCeasefire: (targetFactionId: number) =>

@@ -871,11 +871,11 @@ pub async fn list<'e>(
              OR (s.signed_pairs IS NOT NULL AND (j.faction_a,j.faction_b) NOT IN
                 (SELECT value->>0,value->>1 FROM json_each(s.signed_pairs)))))),
         'schedules',json((SELECT json_group_array(json_object('from',rep1,'to',rep2,
-          'effective_in',effective_tick-ticks,'pairs',json(s.signed_pairs)))
+          'effective_in',effective_tick-ticks,'conditional',s.terms_json!='[]','changed',s.terms_json!='[]' AND (s.sender!=rep1 OR s.recipient!=rep2),'pairs',json(s.signed_pairs)))
           FROM resolved_schedules s CROSS JOIN membership_clock WHERE s.war_id=c.id
             AND rep1 IS NOT NULL AND rep2 IS NOT NULL AND (s.signed_pairs IS NOT NULL OR EXISTS(
             SELECT 1 FROM war_joint j WHERE j.war_id=c.id AND j.rep_a IN (rep1,rep2) AND j.rep_b IN (rep1,rep2))))),
-        'offers',json((SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
+        'offers',json((SELECT json_group_array(json_object('id',war_offers.id,'conditional',war_offers.terms_json!='[]','from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id)))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
           WHERE c.season_id=?1 AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL

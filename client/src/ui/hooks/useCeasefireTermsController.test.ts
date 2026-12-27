@@ -47,6 +47,8 @@ vi.mock('preact/hooks', () => ({
 }));
 
 const apiMock = vi.hoisted(() => ({
+  changeCampaign: vi.fn(),
+  getJointCeasefire: vi.fn(),
   getCeasefireProposal: vi.fn(),
   getScheduledCeasefire: vi.fn(),
   proposeCeasefire: vi.fn(),
@@ -57,6 +59,8 @@ vi.mock('../../shared/api', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
+      changeCampaign: apiMock.changeCampaign,
+      getJointCeasefire: apiMock.getJointCeasefire,
       getCeasefireProposal: apiMock.getCeasefireProposal,
       getScheduledCeasefire: apiMock.getScheduledCeasefire,
       proposeCeasefire: apiMock.proposeCeasefire,
@@ -145,6 +149,8 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     apiMock.getCeasefireProposal.mockReset();
     apiMock.getScheduledCeasefire.mockReset();
     apiMock.proposeCeasefire.mockReset();
+    apiMock.changeCampaign.mockReset();
+    apiMock.getJointCeasefire.mockReset();
   });
 
   function renderHook(user: UserProfile | null, diplomacy: DiplomacyState, boardSyncSeq: number) {
@@ -184,6 +190,29 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     }
     return result;
   }
+
+  it('直接交戦していない代表でも一括停戦の相手と賠償方向を維持する', async () => {
+    const user = makeUser();
+    const h = renderHook(user, makeDiplomacy({ wars: [] }), 1);
+    h.openProposeModal(2, 'faction', 77);
+    h.updateDraft(d => ({ ...d, pointTransferChoice: 'demand', pointTransferAmount: '35' }));
+    await h.submitDraft();
+    expect(apiMock.changeCampaign).toHaveBeenCalledWith(77, {
+      action: 'propose_with_terms', recipient: 2,
+      terms: [{ kind: 'point_transfer', from_faction_id: 2, to_faction_id: 1, amount: 35 }],
+    }, user);
+    expect(apiMock.proposeCeasefire).not.toHaveBeenCalled();
+  });
+
+  it('個別停戦と同じ提案番号でも一括停戦の消滅に合わせてプレビューを閉じる', async () => {
+    const d = makeDiplomacy({ campaigns: [{ id: 77, offers: [{ id: 10, from: 2, to: 1 }] }] as DiplomacyState['campaigns'] });
+    const h = renderHook(makeUser(), d, 1);
+    apiMock.getJointCeasefire.mockResolvedValueOnce(makeDetail({ jointWarId: 77 }));
+    await h.inspectJointCeasefire(77, 2, 10);
+    expect(h.ceasefirePreviewRef.current?.jointWarId).toBe(77);
+    renderHook(makeUser(), { ...d, campaigns: [] }, 1);
+    expect(h.ceasefirePreviewRef.current).toBeNull();
+  });
 
   it('起草後の終戦・同じ相手との再戦に草稿を送信しない', async () => {
     const d = makeDiplomacy();

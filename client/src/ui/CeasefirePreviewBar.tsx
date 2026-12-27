@@ -51,7 +51,7 @@ export function CeasefirePreviewBar({
       <div class="auto-paint-editor-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span class="mini-badge badge-ceasefire">
-            {detail.is_scheduled ? '発効待ち停戦' : '停戦条件確認'}
+            {detail.jointWarId ? '一括停戦' : '停戦'}{detail.is_scheduled ? '・発効待ち' : '条件確認'}
           </span>
           <strong style={{ fontSize: '13px' }}>
             {fromFac?.name ?? `勢力 #${detail.from_faction_id}`} ⇄{' '}
@@ -105,7 +105,7 @@ export function CeasefirePreviewBar({
           {detail.is_scheduled
             ? '発効時点で1つでも条件が不成立なら停戦自体が不成立となり交戦を継続します。'
             : isIncoming
-              ? '条件を確認して承認・逆提案・却下を選択してください。'
+              ? detail.jointWarId ? '条件は両代表勢力間で一度だけ適用されます。代表交代・陣営分裂で合意は失効します。' : '条件を確認して承認・逆提案・却下を選択してください。'
               : isOutgoing
                 ? '相手勢力の回答待ちです。'
                 : '閲覧専用プレビューです。'}
@@ -123,14 +123,14 @@ export function CeasefirePreviewBar({
               >
                 承認
               </button>
-              <button
+              {!detail.jointWarId && <button
                 type="button"
                 class="btn btn-sm"
                 disabled={!canAct}
                 onClick={onCounter}
               >
                 条件を変えて逆提案
-              </button>
+              </button>}
               <button
                 type="button"
                 class="btn btn-sm btn-danger"

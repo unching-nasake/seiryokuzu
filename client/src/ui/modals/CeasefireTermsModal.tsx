@@ -239,7 +239,7 @@ export function CeasefireTermsModal({
       >
         <div class="modal-header">
           <h2 id="ceasefire-terms-modal-title">
-            {isCounter ? '停戦の逆提案（条件変更）' : '停戦の条件提示'}
+            {draft.jointWarId ? '一括停戦の条件提示' : isCounter ? '停戦の逆提案（条件変更）' : '停戦の条件提示'}
           </h2>
           <button type="button" class="btn btn-sm btn-exit" disabled={busy} onClick={onClose}>
             閉じる
@@ -248,6 +248,7 @@ export function CeasefireTermsModal({
 
         <div class="modal-body" style={{ fontSize: '12.5px', lineHeight: 1.6 }}>
           <div style={{ marginBottom: '10px' }}>
+            {draft.jointWarId && <p>条件は両代表勢力の間で一度だけ適用されます。承認時の交戦・待機のうち、発効時も資格が有効な組が対象です。条件付きの場合、代表交代や陣営分裂で合意は失効します。</p>}
             相手勢力:{' '}
             <strong>
               {targetFaction && (

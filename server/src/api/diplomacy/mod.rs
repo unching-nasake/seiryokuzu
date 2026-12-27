@@ -59,7 +59,7 @@ fn term_version(state: &AppState) -> (u64, i64, u64) {
 
 /// ひとつの盤面読取で詳細・順位差分・保護国接続を評価する。
 async fn evaluate_terms(
-    state: &Arc<AppState>, terms: &[crate::db::ceasefire_terms::CeasefireTerm],
+    state: &AppState, terms: &[crate::db::ceasefire_terms::CeasefireTerm],
     detail: bool, scheduled: bool,
 ) -> Result<TermSnapshot, Response> {
     use crate::db::ceasefire_terms::{self as ct, CeasefireTerm as Term};
@@ -70,12 +70,13 @@ async fn evaluate_terms(
     let permit = state.encirclement_diag_sem.clone().try_acquire_owned().map_err(|_| {
         api_err(StatusCode::SERVICE_UNAVAILABLE, "盤面評価処理が混雑しています。少し待ってから再試行してください")
     })?;
-    let state = state.clone();
+    let live_board = state.board.clone();
+    let version = term_version(state);
     let terms = terms.to_vec();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let board = state.board.read();
-        let mut out = TermSnapshot { version: term_version(&state), ..Default::default() };
+        let board = live_board.read();
+        let mut out = TermSnapshot { version, ..Default::default() };
         for (i, term) in terms.iter().enumerate() {
             if let Term::Cession { from_faction_id: from, to_faction_id: to, spans, .. } = term {
                 let (a, b) = (u16::try_from(*from).unwrap_or(0), u16::try_from(*to).unwrap_or(0));
@@ -110,14 +111,14 @@ async fn evaluate_terms(
 }
 mod ceasefire_write;
 
-pub use ceasefire_detail::{get_ceasefire_proposal, get_scheduled_ceasefire};
+pub use ceasefire_detail::{get_joint_ceasefire, get_ceasefire_proposal, get_scheduled_ceasefire};
 pub use ceasefire_write::{cancel_ceasefire, propose_ceasefire, respond_ceasefire};
 #[cfg(test)]
 pub use ceasefire_write::{
     CeasefireProposePayload, CeasefireRespondPayload,
     CEASEFIRE_TERMS_DISPLAY_VERSION_POINT_TRANSFER,
 };
-pub(in crate::api) use ceasefire_write::proposal_window;
+pub(in crate::api) use ceasefire_write::{proposal_window, prepare_terms, finish_terms};
 
 // ============================================================
 // 外交（戦争・停戦提案・停戦承認）API
@@ -656,4 +657,34 @@ mod tests {
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+pub(super) async fn validate_joint_acceptance(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season: i64, effective: i64, raw: &str, expected: Option<&str>,
+) -> Result<(), Response> {
+    use crate::db::ceasefire_terms as ct;
+    if raw == "[]" && expected.is_none() { return Ok(()); }
+    if expected != Some(ct::terms_version_token(raw).as_str()) {
+        return Err(api_err(StatusCode::CONFLICT, "一括停戦の条件を再確認してください"));
+    }
+    let terms = ct::parse_terms_json_strict(raw).map_err(|msg| api_err(StatusCode::CONFLICT, msg))?;
+    let evaluated = evaluate_terms(state, &terms, false, false).await?;
+    if let Some(reason) = evaluated.cessions.values().find_map(|v| v.block_reason.clone()) {
+        return Err(api_err(StatusCode::CONFLICT, reason));
+    }
+    let rules = state.current_game_rules();
+    let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
+        .fetch_one(&mut **tx).await.map_err(|e| api_internal_err("期限確認失敗", e))?;
+    ct::validate_protectorate_terms_for_schedule_with_deltas(
+        tx, season, &terms, rules.protectorate_max_subjects,
+        rules.protectorate_suzerain_rank_limit, (effective - tick).max(0), Some(&evaluated.deltas),
+    ).await.map_err(|e| match e {
+        Ok(msg) => api_err(StatusCode::CONFLICT, msg),
+        Err(e) => api_internal_err("停戦条件のDB検証失敗", e),
+    })?;
+    for result in evaluated.connectivity.into_values() {
+        result.map_err(|msg| api_err(StatusCode::CONFLICT, msg))?;
+    }
+    Ok(())
 }

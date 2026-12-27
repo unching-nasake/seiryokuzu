@@ -202,9 +202,10 @@ export interface GameModalsHostProps {
   ceasefireModalDraft?: import('./hooks/useCeasefireTermsController').CeasefireTermsModalDraft | null;
   pickingCessionForDraft?: boolean;
   ceasefireTermsBusy?: boolean;
-  onOpenCeasefireModal?: (targetFactionId: number, returnModal?: GameModalKind) => void;
+  onOpenCeasefireModal?: (targetFactionId: number, returnModal?: GameModalKind, jointWarId?: number) => void;
   onCounterCeasefire?: (proposal: CeasefireProposal, returnModal?: GameModalKind) => void;
   cancelPendingDetail?: () => void;
+  onInspectJointCeasefire?: (war: number, partner: number, offerId?: number) => void;
   onInspectCeasefire?: (proposalId: number, fallbackPartnerId?: number) => void;
   onInspectScheduledCeasefire?: (targetFactionId: number) => void;
   onUpdateCeasefireDraft?: (
@@ -405,6 +406,7 @@ export function GameModalsHost({
   onOpenCeasefireModal,
   onCounterCeasefire,
   cancelPendingDetail,
+  onInspectJointCeasefire,
   onInspectCeasefire,
   onInspectScheduledCeasefire,
   onUpdateCeasefireDraft,
@@ -596,14 +598,14 @@ export function GameModalsHost({
             onCancelCession={(proposalId, dir) => void handleCancelCession(proposalId, dir)}
             onOpenCeasefireModal={
               onOpenCeasefireModal
-                ? (targetFid) => onOpenCeasefireModal(targetFid, 'faction')
+                ? (targetFid, war) => onOpenCeasefireModal(targetFid, 'faction', war)
                 : undefined
             }
             onCounterCeasefire={
               onCounterCeasefire ? (p) => onCounterCeasefire(p, 'faction') : undefined
             }
             cancelPendingDetail={cancelPendingDetail}
-            onInspectCeasefire={onInspectCeasefire}
+            onInspectJointCeasefire={onInspectJointCeasefire} onInspectCeasefire={onInspectCeasefire}
             onInspectScheduledCeasefire={onInspectScheduledCeasefire}
             onCeasefireAcceptStart={beginSelfAcceptCeasefire}
             onCeasefireAcceptCancel={cancelSelfAcceptCeasefire}
@@ -813,6 +815,8 @@ export function GameModalsHost({
           onCounterCeasefire={
             onCounterCeasefire ? (p) => onCounterCeasefire(p, 'notifications') : undefined
           }
+          onProposeJointCeasefire={onOpenCeasefireModal && ((partner, war) => onOpenCeasefireModal(partner, 'notifications', war))}
+          onInspectJointCeasefire={onInspectJointCeasefire}
           onInspectCeasefire={onInspectCeasefire}
           onCeasefireAcceptStart={beginSelfAcceptCeasefire}
           onCeasefireAcceptCancel={cancelSelfAcceptCeasefire}

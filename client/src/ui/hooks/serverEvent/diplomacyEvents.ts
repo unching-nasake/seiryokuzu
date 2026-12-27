@@ -258,7 +258,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const curCfPreview = deps.ceasefirePreviewRef?.current;
     if (
       curCfPreview &&
-      !curCfPreview.is_scheduled &&
+      !curCfPreview.jointWarId && !curCfPreview.is_scheduled &&
       ((curCfPreview.from_faction_id === fromFid && curCfPreview.to_faction_id === toFid) ||
         (curCfPreview.from_faction_id === toFid && curCfPreview.to_faction_id === fromFid))
     ) {
@@ -329,7 +329,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const curCfPreview = deps.ceasefirePreviewRef?.current;
     if (
       curCfPreview &&
-      !curCfPreview.is_scheduled &&
+      !curCfPreview.jointWarId && !curCfPreview.is_scheduled &&
       curCfPreview.from_faction_id === fromFid &&
       curCfPreview.to_faction_id === toFid
     ) {
@@ -368,7 +368,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     if (
       replacedId > 0 &&
       deps.ceasefirePreviewRef?.current &&
-      deps.ceasefirePreviewRef.current.id === replacedId
+      !deps.ceasefirePreviewRef.current.jointWarId && deps.ceasefirePreviewRef.current.id === replacedId
     ) {
       deps.closeCeasefirePreview?.();
     }

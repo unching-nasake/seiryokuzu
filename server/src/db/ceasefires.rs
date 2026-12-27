@@ -73,6 +73,19 @@ pub async fn advance_at_tick(
     advance_at_tick_with_plans(tx, season, rules, ev_tick, &[], &Default::default()).await
 }
 
+// 事前計画と確定処理で順序と当事者の判定を共有する。条件付き合意は代表の交代・分裂時に移転しない。
+pub(crate) async fn due_schedules<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>, season: i64, tick: i64,
+) -> Result<Vec<(i64, i64, i64, String, Option<String>, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT war_id,rep1,rep2,terms_json,signed_pairs,
+          sender=rep1 AND recipient=rep2 AND count(*) OVER (PARTITION BY war_id,sender,recipient)=1
+         FROM resolved_schedules WHERE season_id=? AND effective_tick<=?
+           AND rep1 IS NOT NULL AND rep2 IS NOT NULL
+         ORDER BY effective_tick,war_id,rep1,rep2",
+    ).bind(season).bind(tick).fetch_all(db).await
+}
+
 pub async fn advance_at_tick_with_plans(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season: i64,
@@ -106,19 +119,14 @@ pub async fn advance_at_tick_with_plans(
     .fetch_all(&mut **tx)
     .await?;
     expired.extend(joint);
-    let mut due: Vec<(i64, i64, i64, i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT effective_tick,war_id,rep1,rep2,terms_json,signed_pairs FROM resolved_schedules
-         WHERE season_id=? AND effective_tick<=? AND rep1 IS NOT NULL AND rep2 IS NOT NULL",
-    ).bind(season).bind(tick).fetch_all(&mut **tx).await?;
+    let due = due_schedules(&mut **tx, season, tick).await?;
     sqlx::query("DELETE FROM ceasefire_schedules WHERE season_id=? AND effective_tick<=?")
         .bind(season).bind(tick).execute(&mut **tx).await?;
-    // pipeline.rs の事前計画と同じ発効順 (effective_tick, war_id, sender, recipient) に統一する
-    due.sort_by_key(|&(eff, war, sender, recipient, _, _)| (eff, war, sender, recipient));
     let mut notices = Vec::new();
-    for (active, (war, a, b, terms_raw), signed_pairs) in expired
+    for (active, (war, a, b, terms_raw), signed_pairs, unchanged) in expired
         .into_iter()
-        .map(|x| (false, x, None))
-        .chain(due.into_iter().map(|(_, war, a, b, raw, pairs)| (true, (war, a, b, raw), pairs)))
+        .map(|x| (false, x, None, true))
+        .chain(due.into_iter().map(|(war, a, b, raw, pairs, same)| (true, (war, a, b, raw), pairs, same)))
     {
         let mut log_a = a;
         let mut log_b = b;
@@ -170,7 +178,7 @@ pub async fn advance_at_tick_with_plans(
             .fetch_all(&mut **tx)
             .await?
         };
-        if active && war == 0 {
+        if active && terms_raw != "[]" {
             let parsed_terms = match super::ceasefire_terms::parse_terms_json_strict(&terms_raw) {
                 Ok(terms) => terms,
                 Err(reason) => {
@@ -215,9 +223,13 @@ pub async fn advance_at_tick_with_plans(
 
                 let matched_plan = plans
                     .iter()
-                    .find(|p| p.sender() == a && p.recipient() == b)
+                    .find(|p| p.war_id() == war && p.sender() == a && p.recipient() == b)
                     .cloned();
                 let resolved_plan = match matched_plan {
+                    _ if !unchanged => super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                        war_id: war, sender: a, recipient: b,
+                        reason: "署名時の代表または陣営が変わりました".into(),
+                    },
                     Some(p) => p,
                     None => {
                         // 盤面シミュレーション無しの直接呼び出し時、割譲なし・保護国条件のみなら DB 上で解決する
@@ -226,6 +238,7 @@ pub async fn advance_at_tick_with_plans(
                         });
                         if has_cession {
                             super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                war_id: war,
                                 sender: a,
                                 recipient: b,
                                 reason: "盤面条件の評価情報が存在しないため停戦条件を履行できませんでした".into(),
@@ -349,6 +362,7 @@ pub async fn advance_at_tick_with_plans(
                             match (prot_check, pt_check) {
                                 (Ok(()), Ok(point_transfer)) => {
                                     super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
+                                        war_id: war,
                                         sender: a,
                                         recipient: b,
                                         cessions: Vec::new(),
@@ -359,6 +373,7 @@ pub async fn advance_at_tick_with_plans(
                                 }
                                 (Err(Ok(reason)), _) | (_, Err(Ok(reason))) => {
                                     super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                        war_id: war,
                                         sender: a,
                                         recipient: b,
                                         reason,
@@ -402,54 +417,61 @@ pub async fn advance_at_tick_with_plans(
                         ..
                     } => {
                         let (fa, fb) = (a.min(b), a.max(b));
-                        let ended_row: Option<(i64, i64, Option<i64>, i64, i64, Option<i64>)> =
-                            sqlx::query_as(
-                                "DELETE FROM diplomacy_wars WHERE season_id=? AND faction_a=? AND faction_b=?
-                                 RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
+                        if war > 0 {
+                            if !end_joint_scope(tx, season, war, duration, &now, ev_tick,
+                                Some((log_a, log_b)), signed_pairs.as_deref(), provisional).await? {
+                                return Err(sqlx::Error::Protocol("一括停戦の発効対象が変わりました".into()));
+                            }
+                        } else {
+                            let ended_row: Option<(i64, i64, Option<i64>, i64, i64, Option<i64>)> =
+                                sqlx::query_as(
+                                    "DELETE FROM diplomacy_wars WHERE season_id=? AND faction_a=? AND faction_b=?
+                                     RETURNING faction_a, faction_b, attacker_faction_id, faction_a_captures, faction_b_captures, war_id",
+                                )
+                                .bind(season)
+                                .bind(fa)
+                                .bind(fb)
+                                .fetch_optional(&mut **tx)
+                                .await?;
+                            let Some((ea, eb, attacker, a_cap, b_cap, wid)) = ended_row else {
+                                continue;
+                            };
+                            let war_payload = serde_json::json!({
+                                "a": ea,
+                                "b": eb,
+                                "attacker": attacker,
+                                "war_id": wid,
+                                "a_captures": a_cap,
+                                "b_captures": b_cap,
+                                "reason": "ceasefire",
+                                "has_terms": true,
+                            });
+                            super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                                &mut **tx,
+                                season,
+                                ev_tick,
+                                "war_ended",
+                                Some(ea),
+                                Some(eb),
+                                &war_payload,
+                                &now,
                             )
-                            .bind(season)
-                            .bind(fa)
-                            .bind(fb)
-                            .fetch_optional(&mut **tx)
                             .await?;
-                        let Some((ea, eb, attacker, a_cap, b_cap, wid)) = ended_row else {
-                            continue;
-                        };
-                        let war_payload = serde_json::json!({
-                            "a": ea,
-                            "b": eb,
-                            "attacker": attacker,
-                            "war_id": wid,
-                            "a_captures": a_cap,
-                            "b_captures": b_cap,
-                            "reason": "ceasefire",
-                            "has_terms": true,
-                        });
-                        super::timelapse_diplomacy::record_timelapse_event_in_tx(
-                            &mut **tx,
-                            season,
-                            ev_tick,
-                            "war_ended",
-                            Some(ea),
-                            Some(eb),
-                            &war_payload,
-                            &now,
-                        )
-                        .await?;
-                        super::reconcile_auto_paint_after_war_end_in_tx(tx, season, fa, fb).await?;
-                        if duration > 0 {
-                            sqlx::query(
-                                "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
-                                 VALUES(?,?,?,?,?) ON CONFLICT(season_id,faction_a,faction_b) DO UPDATE SET
-                                 remaining_ticks=excluded.remaining_ticks,started_at=excluded.started_at",
-                            )
-                            .bind(season)
-                            .bind(fa)
-                            .bind(fb)
-                            .bind(duration)
-                            .bind(&now)
-                            .execute(&mut **tx)
-                            .await?;
+                            super::reconcile_auto_paint_after_war_end_in_tx(tx, season, fa, fb).await?;
+                            if duration > 0 {
+                                sqlx::query(
+                                    "INSERT INTO diplomacy_truces(season_id,faction_a,faction_b,remaining_ticks,started_at)
+                                     VALUES(?,?,?,?,?) ON CONFLICT(season_id,faction_a,faction_b) DO UPDATE SET
+                                     remaining_ticks=excluded.remaining_ticks,started_at=excluded.started_at",
+                                )
+                                .bind(season)
+                                .bind(fa)
+                                .bind(fb)
+                                .bind(duration)
+                                .bind(&now)
+                                .execute(&mut **tx)
+                                .await?;
+                            }
                         }
 
                         let fname_of = |fid: i64| -> String {
@@ -776,9 +798,9 @@ pub async fn advance_at_tick_with_plans(
                         notices.push(Notice {
                             war_ended: true,
                             users,
-                            title: "条件付き停戦発効",
+                            title: if war > 0 { "条件付き一括停戦発効" } else { "条件付き停戦発効" },
                             body,
-                            pair: Some((fa, fb)),
+                            pair: (war == 0).then_some((fa, fb)),
                             expired_offer: None,
                             protectorate_changed: prot_changed,
                         });

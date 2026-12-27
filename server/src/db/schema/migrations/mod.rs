@@ -12,7 +12,7 @@ pub(super) use v32::migrate_schema_v32;
 pub(super) async fn migrate_schema_v33(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
     for sql in [
         "CREATE TEMP TABLE offer_seq AS SELECT seq FROM sqlite_sequence WHERE name='war_offers'",
-        "CREATE TEMP TABLE saved_offers AS SELECT * FROM war_offers",
+        "CREATE TEMP TABLE saved_offers AS SELECT id,war_id,sender,recipient,expires_tick,effective_tick FROM war_offers",
         "DROP TABLE war_offers",
         "CREATE TABLE war_offers(id INTEGER PRIMARY KEY AUTOINCREMENT,war_id INTEGER NOT NULL,
           sender INTEGER NOT NULL, recipient INTEGER NOT NULL, expires_tick INTEGER NOT NULL DEFAULT 0,

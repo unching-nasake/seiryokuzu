@@ -2183,7 +2183,7 @@ async fn migrate_schema_v33_preserves_offer_ids_and_parallel_pairs() {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
     create_schema(&pool).await.unwrap();
-    sqlx::query("INSERT INTO war_offers VALUES(9,1,1,3,20,30)").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO war_offers VALUES(9,1,1,3,20,30,'[]')").execute(&pool).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT id FROM war_offers ORDER BY id").fetch_all(&pool).await.unwrap(),vec![8,9]);
 }
 
@@ -2368,4 +2368,20 @@ async fn migrate_schema_v41_preserves_old_defense_invites() {
         "SELECT defense_protectorate_id,defense_suzerain_fid,defense_suzerain_seat FROM war_members WHERE fid=4")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(row,(8,3,None));
+}
+
+#[tokio::test]
+async fn migrate_schema_v43_preserves_unconditional_war_offers() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE war_offers DROP COLUMN terms_json",
+        "INSERT INTO war_offers VALUES(8,1,1,2,20,30)",
+        "PRAGMA user_version=42",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let row: (i64, String) = sqlx::query_as("SELECT effective_tick, terms_json FROM war_offers WHERE id=8")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (30, "[]".into()));
 }
