@@ -231,6 +231,16 @@ export function computeMultiSelectPlanDelayMs(
   return Math.min(debounceMs, Math.max(0, maxWaitMs - elapsed));
 }
 
+// Worker に渡す費用・ルールを値で固定し、再描画前の設定変更も開始時に検出する。
+function planRulesKey(season: UseMultiSelectControllerDeps['stateRef']['current']['season']) {
+  const rules = season.game_rules;
+  return JSON.stringify([
+    season.season_id, season.map_generation, season.phase, season.cost_config, rules?.max_layers,
+    rules?.max_development, rules?.initial_core_quota, rules?.old_core_ttl_ticks,
+    rules?.encirclement_capture_ticks, rules?.supply_cut_abandon_ticks,
+  ]);
+}
+
 /** 複数マス選択状態・プラン計算・レート制御付き一括実行を管理するフック */
 export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const {
@@ -333,7 +343,11 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const multiSelectPlanVersionRef = useRef<number>(-1);
   const multiSelectPlanTimerRef = useRef<number | null>(null);
 
+  const rulesKey = planRulesKey(stateRef.current.season);
+  const requestedRulesRef = useRef(rulesKey);
+  const approvedRulesRef = useRef(rulesKey);
   const planInputs = {
+    rulesKey,
     actionMode,
     selectedColorId,
     targetLayers: multiSelectTargetLayers,
@@ -346,6 +360,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   const prevRenderPlanInputsRef = useRef(planInputs);
   const prevInputs = prevRenderPlanInputsRef.current;
   if (
+    prevInputs.rulesKey !== rulesKey ||
     prevInputs.actionMode !== actionMode ||
     prevInputs.selectedColorId !== selectedColorId ||
     prevInputs.targetLayers !== multiSelectTargetLayers ||
@@ -857,6 +872,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         debtState.known && debtState.debtX100 > 0 && debtState.expiresAtMs > nowDebtMs
           ? debtState.debtX100
           : 0;
+      requestedRulesRef.current = planRulesKey(cur.season);
       worker.postMessage({
         type: 'planMultiSelect',
         requestId: reqId,
@@ -901,6 +917,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       if (multiSelectPlanReqInputVersionRef.current !== multiSelectInputVersionRef.current) {
         return false;
       }
+      approvedRulesRef.current = requestedRulesRef.current;
       multiSelectPlanRef.current = plan;
       multiSelectPlanVersionRef.current = multiSelectPlanReqInputVersionRef.current;
       setMultiSelectPlan(plan);
@@ -949,6 +966,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     diplomacyTruces,
     seasonPhase,
     seasonCostConfig,
+    rulesKey,
     maxLayers,
     oldCoreTtlTicks,
     encirclementCaptureTicks,
@@ -1329,6 +1347,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       ) {
         return Promise.resolve();
       }
+      if (approvedRulesRef.current !== planRulesKey(stateRef.current.season)) {
+        invalidateMultiSelectPlan(false);
+        scheduleMultiSelectPlan();
+        addToast('設定が変更されました。新しい見積もりを確認してください', 'info');
+        return Promise.resolve();
+      }
       return executeMultiSelectBatch(
         {
           buffersRef,
@@ -1405,6 +1429,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       removeMultiSelectCells,
       requestOverlayRedraw,
       scheduleMultiSelectPlan,
+      invalidateMultiSelectPlan,
       scheduleBatchEndRecovery,
       sentActionQueueRef,
       stateRef,

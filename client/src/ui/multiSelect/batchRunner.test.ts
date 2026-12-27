@@ -1559,6 +1559,7 @@ describe('batchRunner helpers', () => {
       Object.assign(item, { kind: 'capture', targetFactionId: 2, supportOwner: 3 });
     }
     Object.assign(plan.executable[1], { costAp: 3, baseCostAp: 6, costBeforeDiscount: 6, encirclementBonusPct: 50 });
+    plan.totalCostAp = plan.executable.reduce((sum, item) => sum + item.costAp, 0);
     const run = executeMultiSelectBatch(ctx, plan, {
       mode: 0, colorId: 0, approvedWarFactionIds: new Set(),
     });
@@ -2209,4 +2210,25 @@ describe('batchRunner helpers', () => {
     expect(removedCoords).toContain('2,0'); // B: 開発成功 -> 解除
     expect(removedCoords).not.toContain('3,0'); // C: 中核喪失 -> 達成扱いしない
   });
+});
+
+it('取得1＋重ね塗り2の承認後に単価が10へ上がったら取得も送信しない', async () => {
+  const postMessage = vi.fn();
+  const scheduleMultiSelectPlan = vi.fn();
+  const ctx = {
+    multiSelectRunningRef: { current: false }, wsConnectedRef: { current: true },
+    netWorkerRef: { current: { postMessage } }, addToast: vi.fn(), scheduleMultiSelectPlan,
+    stateRef: { current: {
+      user: { faction_id: 1, ap: 100 },
+      season: { phase: 'active', cost_config: { ...DEFAULT_COST_CONFIG, reinforce_cost: 10 } },
+    } },
+  } as unknown as Parameters<typeof executeMultiSelectBatch>[0];
+  const plan = {
+    executable: [{ x: 0, y: 0, key: 0, kind: 'claim', costAp: 3, firstStepCostAp: 1,
+      startLayers: 0, targetLayers: 3, actionCount: 3 }],
+    targetLayers: 3, totalCostAp: 3, skipped: [],
+  } as unknown as MultiSelectPlan;
+  await executeMultiSelectBatch(ctx, plan, { mode: 0, colorId: 1, approvedWarFactionIds: new Set() });
+  expect(postMessage).not.toHaveBeenCalled();
+  expect(scheduleMultiSelectPlan).toHaveBeenCalledOnce();
 });
