@@ -1784,14 +1784,15 @@ export class BoardGLRenderer {
         const uploadOnly = !this.needsRender && this.restorePhase === 'idle' && !this.boardRenderedWaiters.length;
         this.needsRender = false;
         const elapsedSec = Math.max(0, (now - this.startTime) * 0.001);
-        this.render(elapsedSec, uploadOnly);
+        const drawn = this.render(elapsedSec, uploadOnly);
+        const revision = this.boardRevision;
         if (!this.contextLost && !this.disposed) {
           this.onAfterRender?.();
-          if (!this.hasPendingBoardUpload && !this.contextLost && !this.disposed && this.boardRenderedWaiters.length) {
+          if (drawn && revision === this.boardRevision && !this.hasPendingBoardUpload && !this.contextLost && !this.disposed && this.boardRenderedWaiters.length) {
             const waiters = this.boardRenderedWaiters.splice(0);
             for (const cb of waiters) cb();
           }
-          if (this.restorePhase === 'awaiting_render' && !this.hasPendingBoardUpload) {
+          if (drawn && revision === this.boardRevision && this.restorePhase === 'awaiting_render' && !this.hasPendingBoardUpload) {
             this.restorePhase = 'idle';
             notifyRestoreRendered = true;
           }
@@ -1817,7 +1818,7 @@ export class BoardGLRenderer {
     this.scheduleNextFrame();
   };
 
-  private render(elapsedSec: number, uploadOnly: boolean): void {
+  private render(elapsedSec: number, uploadOnly: boolean): true | undefined {
     if (this._overlayMode === 7 && this.lastDevCells && !document.hidden) {
       const gen = this.lastDevBufferGen ?? undefined;
       if (this.pendingDevFull || this.pendingDevRects.length) uploadOnly = false;
@@ -1855,6 +1856,7 @@ export class BoardGLRenderer {
     }
     if (this.contextLost || this.disposed) return;
     this.drawBoard(elapsedSec);
+    return true;
   }
 
   /** 表示中のカメラや描画バッファを変更せず、確定済みのテクスチャから全景を取得する。 */

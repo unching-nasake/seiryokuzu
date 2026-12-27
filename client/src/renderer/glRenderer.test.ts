@@ -1297,6 +1297,33 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('開発度書込中の復旧は実描画まで待機する', () => {
+    const { gl } = createMockGl();
+    const { canvas, emit } = createMockCanvas(gl);
+    const renderer = new BoardGLRenderer(canvas, 8, 8);
+    renderer.overlayMode = 7;
+    const dev = new Uint8Array(new SharedArrayBuffer(68), 0, 64);
+    const seq = new Int32Array(dev.buffer, 64);
+    renderer.uploadDevFull(dev, 8, 8, 1);
+    renderer.onContextRestored = () => { renderer.uploadFullBoard(new Uint8Array(256), 8, undefined, 8); };
+    const done = renderer.onContextRestoreRendered = vi.fn();
+    emit('webglcontextlost');
+    Atomics.store(seq, 0, 1);
+    emit('webglcontextrestored');
+    flushFrames(16);
+    expect(gl.drawArrays).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    Atomics.store(seq, 0, 2);
+    renderer.uploadDevFull(dev, 8, 8, 1);
+    renderer.requestRender();
+    flushFrames(32);
+    renderer.requestRender();
+    flushFrames(48);
+    expect(gl.drawArrays).toHaveBeenCalled();
+    expect(done).toHaveBeenCalledTimes(1);
+    renderer.dispose();
+  });
+
   it('コンテキスト復元時は最新盤面の全量転送と初回描画の完了後にのみ onContextRestoreRendered を呼ぶ', () => {
     const mock = createMockGl();
     const { canvas, emit } = createMockCanvas(mock.gl);
