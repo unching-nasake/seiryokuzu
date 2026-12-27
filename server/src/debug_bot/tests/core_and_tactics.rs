@@ -1,6 +1,76 @@
 use super::*;
 
 #[tokio::test]
+async fn frontline_reinforce_requires_current_joint_port_seat() {
+    let state = setup_n_faction_state(3).await;
+    // Aの内陸中核、飛び地P、Bの中核港、Pに接するC最後の中核。
+    let mut terrain = vec![1; 10000];
+    terrain[..100].fill(0);
+    let mut board = Board::from_terrain(100, 100, &terrain);
+    for (idx, id) in [(5050, 1), (110, 1), (180, 2), (111, 3)] {
+        let cell = &mut board.cells[idx];
+        cell.faction_id = id;
+        cell.layers = 1;
+        cell.color_id = id as u8;
+        cell.set_core(idx != 110);
+        board.mark_chunk_dirty(idx % 100, idx / 100);
+    }
+    assert!(board.has_any_core(1));
+    // 中核開発は上限にして、前線補強以外のAP消費をなくす。
+    state.game_rules.write().max_development = 1;
+    *state.board.write() = board;
+    let summary = strategy::BoardSummary::from_board(&state.board.read());
+    let cfg = DebugBotConfig {
+        mode: DebugBotMode::Tactical,
+        max_tactical_actions_per_step: 1,
+        step_budget_ms: 1000,
+        ..Default::default()
+    };
+    for sql in [
+        "UPDATE users SET ap=0 WHERE id<>1",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'AB',1)",
+        "INSERT INTO alliance_members(id,season_id,alliance_id,faction_id)
+         VALUES(10,1,1,1),(20,1,1,2)",
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+         VALUES(1,1,3,'2026',1),(1,2,3,'2026',1)",
+        "INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+         VALUES(1,1,'A',10,1,1),(1,2,'B',20,1,1),(1,3,'C',NULL,0,1)",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    for (change, valid) in [
+        ("UPDATE diplomacy_wars SET war_id=2 WHERE faction_a=2", false),
+        ("UPDATE war_members SET seat=99 WHERE fid=2", false),
+        ("SELECT 1", true),
+    ] {
+        let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+        sqlx::query(change).execute(&mut *tx).await.unwrap();
+        let plan = tactics::run_tactical_step(
+            &state, &mut tx, 1, &summary, &HashSet::from([(1, 3), (2, 3)]),
+            &HashMap::new(), &HashMap::new(), &HashMap::from([(1, -1)]),
+            &HashMap::new(), &HashSet::new(), &cfg, &HashMap::new(),
+            &mut profile::BotRng::new(931),
+        ).await.unwrap();
+        assert!(!plan.report.budget_exhausted);
+        assert_eq!(plan.report.frontline_reinforces, usize::from(valid));
+        assert_eq!(plan.report.actions_applied, usize::from(valid));
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1")
+            .fetch_one(&mut *tx).await.unwrap();
+        if valid {
+            assert_eq!(ap, 100 - i64::from(state.current_cost_config().reinforce_cost));
+            assert_eq!(plan.updated_user_aps, [(1, ap)]);
+            let (x, y, cell) = plan.cell_diffs[0];
+            assert_eq!((x, y, cell.layers), (10, 1, 2));
+            tx.commit().await.unwrap();
+        } else {
+            assert_eq!(ap, 100);
+            assert!(plan.cell_diffs.is_empty());
+            tx.rollback().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn debug_bot_strategy_updates_auto_paint_and_declares_war() {
     let state = setup_test_state().await;
     let season_id = state.current_season_id();
