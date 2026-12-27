@@ -295,3 +295,53 @@ fn unaffordable_frontier_preserves_candidates_for_the_next_member() {
     assert_eq!(next.acquired_cells[&1].len(), 1);
     assert_eq!(calls, 4);
 }
+
+#[test]
+fn friendly_fallback_matches_explicit_outer_defense() {
+    // 友好国の環の内側に5×5の自領を配置。16APなら外周だけをちょうど1層強化できる。
+    let run = |strategy, support: bool| {
+        let mut terrain = vec![0; 50 * 50];
+        for y in 9..=15 {
+            terrain[50 * y + 9..=50 * y + 15].fill(1);
+        }
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        for y in 9..=15 {
+            for x in 9..=15 {
+                let friend = x == 9 || x == 15 || y == 9 || y == 15;
+                own(
+                    &mut board,
+                    x,
+                    y,
+                    if friend { 2 } else { 1 },
+                    friend || (x, y) == (12, 12),
+                );
+            }
+        }
+        let (cfg, mut world, mut candidates) = setup(board);
+        world.board.disable_alliance_support = !support;
+        let mut caches = SimCaches::default();
+        let turn = play(&cfg, &mut world, &mut candidates, &mut caches, 16, strategy);
+        assert!(turn.acquired_cells.is_empty());
+        let mut layers = Vec::new();
+        for y in 10..=14 {
+            for x in 10..=14 {
+                let cell = world.board.cells[world.board.idx(x, y)];
+                assert_eq!(cell.faction_id, 1);
+                layers.push(cell.layers);
+            }
+        }
+        (layers, turn.reinforced, 16 - turn.remaining_ap)
+    };
+    let defense = run(AutoPaintStrategy::Defend, false);
+    let fallback = run(AutoPaintStrategy::Default, false);
+    assert_eq!(fallback, defense);
+    assert_eq!(
+        fallback,
+        (
+            vec![2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2,],
+            16,
+            16
+        )
+    );
+    assert_eq!(run(AutoPaintStrategy::Default, true), (vec![1; 25], 0, 0));
+}
