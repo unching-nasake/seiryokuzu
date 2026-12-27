@@ -523,6 +523,34 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
 }
 
 #[tokio::test]
+async fn late_allies_solo_support_keeps_original_representative() {
+    use crate::db::support;
+    let (state, addr, generation) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,2,3,"2026").await.unwrap();
+    let run = |t, action| alliance_op(&state, addr, &generation, t, action);
+    assert!(support::for_action(&state.pool,1,2,3).await.unwrap().is_none());
+    assert_eq!(run("tok_y", AllianceAction::Apply { alliance_id:1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", AllianceAction::Review { request_id:1, approve:true }).await.status(), StatusCode::OK);
+    assert!(support::for_action(&state.pool,1,2,3).await.unwrap().is_none());
+    let res = change_campaign(ConnectInfo("192.0.2.33:3210".parse().unwrap()), State(state.clone()),
+        auth_headers("tok_x"), Path(war), Json(WarAction::Join {
+            expected_immediate:Some(vec![3]), expected_waiting:Some(vec![]),
+        })).await;
+    assert_eq!(res.status(),StatusCode::OK);
+    let all = support::load(&state.pool,1,&Default::default()).await.unwrap();
+    for fid in [1,2] {
+        assert!(support::for_action(&state.pool,1,fid,3).await.unwrap().unwrap().contains(&(3-fid)));
+        assert_eq!(&*all[&(fid,3)], &[1,2]);
+        let local = support::for_faction(&state.pool,1,fid).await.unwrap();
+        assert!(local[&(fid,3)].contains(&(3-fid)));
+    }
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT representative FROM war_roster WHERE fid=2")
+        .fetch_one(&state.pool).await.unwrap(),2);
+    sqlx::query("DELETE FROM alliance_members WHERE faction_id=1").execute(&state.pool).await.unwrap();
+    assert!(support::for_action(&state.pool,1,2,3).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn late_allies_wait_invalidates_only_unsigned_offer() {
     use WarAction::*;
     let (state, addr, generation) = alliance_fixture().await;

@@ -737,3 +737,23 @@ it('外交GETが完了するまで再確認は旧集合を保持し、取得前�
   expect(singleWarScopeVersion(shown, 1, 2)).toBe(computeWarScopeVersion([2,3], [4]));
   expect(singleWarScopeVersion({ ...fresh, wars: [{ faction_a: 1, faction_b: 2, started_at: '' }] }, 1, 2)).toBeUndefined();
 });
+
+it('元単独席は同じ戦役で同じ敵と交戦した場合のみ現同盟と補給・隣接支援を共有する', () => {
+  const d = {
+    alliances: [{ id: 7, name: 'X', color_id: 1, members: [1,2] }],
+    wars: [1,2].map(id => ({ faction_a:id, faction_b:3, war_id:1, started_at:'' })),
+    campaigns: [{ id:1, attacker:2, defender:3, started_at:'', attack_name:'X', defense_name:null,
+      waiting:[], offers:[], members:[1,2,3].map(id => ({id, name:String(id), attacking:Number(id!==3),
+        alive:1, joined:1, leader:id, seat_expired:false, alliance_id:id===1?7:null, captured:0, lost:0})) }],
+    truces:[], ceasefire_proposals:[],
+  };
+  for (const id of [1,2]) {
+    expect(resolveSeaSupplySupport(d)?.[id+':3']).toEqual([1,2]);
+    expect(resolveSupport(d,id)?.allies[3]).toEqual([3-id]);
+  }
+  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1]]})).toBeUndefined();
+  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1],{...d.wars[0],war_id:2}]})).toBeUndefined();
+  d.campaigns[0].members[0].seat_expired = true;
+  expect(resolveSeaSupplySupport({...d})).toBeUndefined();
+  expect(resolveSupport({...d},2)?.allies[3]).toBeUndefined();
+});
