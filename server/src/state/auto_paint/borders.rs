@@ -1,6 +1,6 @@
 use super::*;
 
-/// 自領から他勢力の陸地への有向辺を数える。交戦状態には依存しない。
+/// 自領からデフォルト方針で重ね塗り対象になる国境の有向辺を数える。交戦状態には依存しない。
 #[derive(Default)]
 pub(super) struct Borders {
     by_faction: HashMap<u16, usize>,
@@ -19,9 +19,16 @@ fn neighbors(board: &Board, x: usize, y: usize, mut visit: impl FnMut(u16)) {
     }
 }
 
-pub(super) fn touches_foreign_land(board: &Board, x: usize, y: usize, fid: u16) -> bool {
+// support::load の (勢力, 0) は同盟国・直接の宗主国・保護国を昇順で保持する。
+// 個人の同盟支援設定や共同参戦の有無にかかわらず、外交関係で判定する。
+fn eligible_neighbor(board: &Board, fid: u16, other: u16) -> bool {
+    other != 0 && other != fid
+        && !board.support.get(&(fid, 0)).is_some_and(|ids| ids.binary_search(&other).is_ok())
+}
+
+pub(super) fn touches_default_border(board: &Board, x: usize, y: usize, fid: u16) -> bool {
     let mut contact = false;
-    neighbors(board, x, y, |other| contact |= other != 0 && other != fid);
+    neighbors(board, x, y, |other| contact |= eligible_neighbor(board, fid, other));
     contact
 }
 
@@ -56,7 +63,7 @@ impl Borders {
                         continue;
                     }
                     neighbors(board, x, y, |other| {
-                        if other != 0 && other != fid {
+                        if eligible_neighbor(board, fid, other) {
                             count += 1;
                         }
                     });
@@ -79,7 +86,7 @@ impl Borders {
                 (new, other, true),
                 (other, new, true),
             ] {
-                if from == 0 || to == 0 || from == to {
+                if from == 0 || !eligible_neighbor(board, from, to) {
                     continue;
                 }
                 if let Some(count) = self.by_faction.get_mut(&from) {
@@ -172,4 +179,20 @@ fn auto_paint_default_last_neutral_and_extinction() {
     board.cells[2].faction_id = 3;
     cache.invalidate_extinction(&board, 2, (2, 0), &[(1, 0)]);
     assert_eq!(cache.no_contact(&board, 1, &owned, || false), Some(true));
+}
+
+#[test]
+fn default_border_ignores_friendly_acquisitions_until_another_neighbor_arrives() {
+    let mut board = Board::from_terrain(50, 50, &vec![1; 2500]);
+    board.support.insert((1, 0), std::sync::Arc::from([1, 2, 3]));
+    board.cells[0].faction_id = 1;
+    board.cells[1].faction_id = 2;
+    let mut cache = Borders::default();
+    assert_eq!(cache.no_contact(&board, 1, &[(0, 0)], || false), Some(true));
+    for (old, new, expected) in [(0, 3, false), (3, 4, true), (4, 2, false)] {
+        board.cells[51].faction_id = new;
+        cache.transfer(&board, 1, 1, old, new);
+        assert_eq!(cache.has_contact(1), expected);
+        assert_eq!(touches_default_border(&board, 0, 0, 1), expected);
+    }
 }

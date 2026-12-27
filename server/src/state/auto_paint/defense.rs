@@ -10,7 +10,7 @@ pub(in crate::state) enum DefenseBorderTarget {
     AllOuter,
     /// 特定勢力との国境を最優先（防衛方針の勢力指定）
     SingleFaction(u16),
-    /// 他勢力との国境のみ。交戦相手を優先（デフォルト方針）
+    /// 同盟国・宗主国・保護国を除く国境のみ。交戦相手を優先（デフォルト方針）
     DefaultBorders,
 }
 
@@ -468,7 +468,7 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 }
                 // 拡張・奪取で以前の国境が内陸になるため、増分キャッシュ利用時も現在の盤面で判定する。
                 if border_target == DefenseBorderTarget::DefaultBorders
-                    && !super::borders::touches_foreign_land(tmp_board, x, y, fid)
+                    && !super::borders::touches_default_border(tmp_board, x, y, fid)
                 {
                     continue;
                 }

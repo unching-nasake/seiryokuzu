@@ -1316,6 +1316,34 @@ pub(super) mod connectivity_scheduling_tests {
     }
 
     #[test]
+    fn auto_paint_default_skips_friendly_only_cells_even_without_support() {
+        // 自領2マスは両方とも同盟国に接し、右端のみ別の勢力にも接する。
+        let mut terrain = vec![0; 50 * 50];
+        for i in [510, 511, 512, 560] { terrain[i] = 1; }
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        for (idx, fid) in [(510, 1), (511, 1), (512, 3), (560, 2)] {
+            board.cells[idx].faction_id = fid;
+            board.cells[idx].layers = 1;
+            board.cells[idx].set_core(true);
+        }
+        board.support.insert((1, 0), std::sync::Arc::from([1, 2]));
+        board.disable_alliance_support = true;
+        let (mut cfg, mut world, mut candidates) = make_world_and_cfg(
+            board, HashSet::from([1]), HashSet::from([1]), HashSet::new(), HashMap::new(),
+        );
+        cfg.cost_cfg.reinforce_cost = 1;
+        let user = make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10);
+        let mut turn = UserTurnState::new(10, 10);
+        run_all_mode_for_user(
+            &cfg, &mut world, &mut SimCaches::default(), &user, 2, AutoPaintStrategy::Default,
+            None, candidates.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+        );
+        assert_eq!(world.board.cells[510].layers, 1);
+        assert_eq!(world.board.cells[511].layers, 2);
+        assert_eq!(turn.remaining_ap, 9);
+    }
+
+    #[test]
     fn auto_paint_default_splits_remaining_ap_at_first_contact() {
         for (enemy, claims, layers) in [(565, 6, 4), (568, 8, 2), (561, 3, 7)] {
             check_contact(enemy, claims, layers);
