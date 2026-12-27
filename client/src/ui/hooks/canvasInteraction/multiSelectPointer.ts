@@ -233,6 +233,7 @@ export function handleMultiSelectPointerDown(
   if (tool === 'rect' || tool === 'rect-remove') {
     const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
     deps.multiSelectRectDragRef.current = {
+      cameraVersion: renderer.cameraVersion,
       active: true,
       pointerId: e.pointerId,
       mode: tool === 'rect-remove' || (e.pointerType === 'mouse' && e.altKey) ? 'remove' : 'add',
@@ -325,6 +326,11 @@ export function handleMultiSelectPointerMove(
 ): boolean {
   const multiRectDrag = deps.multiSelectRectDragRef.current;
   if (multiRectDrag && multiRectDrag.active && multiRectDrag.pointerId === e.pointerId) {
+    if (multiRectDrag.cameraVersion !== undefined && multiRectDrag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      deps.multiSelectRectDragRef.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     if (
       multiRectDrag.selectionGen !== undefined &&
       deps.multiSelectSelectionGenRef !== undefined &&
@@ -429,6 +435,11 @@ function extendCellStroke(deps: MultiSelectPointerDeps, e: PointerEvent, rendere
 export function handleMultiSelectPointerUp(deps: MultiSelectPointerDeps, e: PointerEvent): boolean {
   const multiRectDrag = deps.multiSelectRectDragRef.current;
   if (multiRectDrag && multiRectDrag.active && multiRectDrag.pointerId === e.pointerId) {
+    if (multiRectDrag.cameraVersion !== undefined && multiRectDrag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      deps.multiSelectRectDragRef.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     if (
       multiRectDrag.selectionGen !== undefined &&
       deps.multiSelectSelectionGenRef !== undefined &&

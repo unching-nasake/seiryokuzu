@@ -1319,3 +1319,35 @@ describe('executeSingleCellAction', () => {
     expect(selectedKeysRef.current.size).toBe(0);
   });
 });
+
+it('矩形押下から移動なしで視点変更後に離しても新座標を採用しない', async () => {
+  const multi = await import('./multiSelectPointer');
+  const cession = await import('./cessionPointer');
+  const abandon = await import('./abandonPointer');
+  for (const [down, up, kind] of [
+    [multi.handleMultiSelectPointerDown, multi.handleMultiSelectPointerUp, 'multiSelect'],
+    [cession.handleCessionPointerDown, cession.handleCessionPointerUp, 'cession'],
+    [abandon.handleAbandonPointerDown, abandon.handleAbandonPointerUp, 'abandon'],
+  ] as const) {
+    const renderer = { cameraVersion: 1, screenToBoard: vi.fn(() => ({ x: 2, y: 2 })) };
+    const drag = { current: null };
+    const off = { current: false };
+    const deps = {
+      rendererRef: { current: renderer }, stateRef: { current: { boardWidth: 8, boardHeight: 8, user: { faction_id: 1 } } },
+      buffersRef: { current: {} }, timelapseModeRef: off, autoPaintEditActiveRef: off,
+      multiSelectActiveRef: { current: true }, multiSelectRunningRef: off, multiSelectSpacePanRef: off,
+      multiSelectToolRef: { current: 'rect' }, cessionEditActiveRef: { current: kind === 'cession' },
+      cessionEditDirectionRef: { current: 'give' }, cessionEditToolRef: { current: 'rect' },
+      cessionSpacePanRef: off, cessionTargetFactionIdRef: { current: 2 },
+      abandonEditActiveRef: { current: true }, abandonSelectedKeysRef: { current: new Set([1]) },
+      abandonCellStrokeRef: { current: null }, syncAbandonSelectedKeys: vi.fn(),
+      [kind + 'RectDragRef']: drag, requestOverlayRedraw: vi.fn(),
+    };
+    const event = { pointerId: 1, clientX: 10, clientY: 12 } as PointerEvent;
+    expect(down(deps as never, event, false)).toBe(true);
+    renderer.cameraVersion++;
+    expect(up(deps as never, event)).toBe(true);
+    expect(drag.current).toBeNull();
+    expect(renderer.screenToBoard).toHaveBeenCalledTimes(1);
+  }
+});

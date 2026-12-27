@@ -128,6 +128,7 @@ export interface MultiSelectControllerStateSnapshot {
 }
 
 export interface MultiSelectRectDragState {
+  cameraVersion?: number;
   active: boolean;
   pointerId: number;
   mode: 'add' | 'remove';

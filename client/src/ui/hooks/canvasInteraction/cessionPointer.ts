@@ -220,6 +220,7 @@ export function handleCessionPointerDown(
       }
     }
     deps.cessionRectDragRef.current = {
+      cameraVersion: renderer.cameraVersion,
       active: true,
       pointerId: e.pointerId,
       mode: e.altKey ? 'remove' : 'add',
@@ -311,6 +312,11 @@ export function handleCessionPointerMove(
   const curEpoch = deps.cessionEditEpochRef?.current;
   const cessionRectDrag = deps.cessionRectDragRef.current;
   if (cessionRectDrag && cessionRectDrag.active && cessionRectDrag.pointerId === e.pointerId) {
+    if (cessionRectDrag.cameraVersion !== undefined && cessionRectDrag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      deps.cessionRectDragRef.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     if (curEpoch !== undefined && cessionRectDrag.editEpoch !== curEpoch) {
       deps.cessionRectDragRef.current = null;
       deps.requestOverlayRedraw();
@@ -401,6 +407,11 @@ export function handleCessionPointerUp(deps: CessionPointerDeps, e: PointerEvent
   const curEpoch = deps.cessionEditEpochRef?.current;
   const cessionRectDrag = deps.cessionRectDragRef.current;
   if (cessionRectDrag && cessionRectDrag.active && cessionRectDrag.pointerId === e.pointerId) {
+    if (cessionRectDrag.cameraVersion !== undefined && cessionRectDrag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      deps.cessionRectDragRef.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     if (curEpoch !== undefined && cessionRectDrag.editEpoch !== curEpoch) {
       deps.cessionRectDragRef.current = null;
       deps.requestOverlayRedraw();

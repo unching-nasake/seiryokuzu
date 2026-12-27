@@ -123,6 +123,7 @@ export function handleAbandonPointerDown(
 
   if (tool === 'rect') {
     deps.abandonRectDragRef.current = {
+      cameraVersion: renderer.cameraVersion,
       active: true,
       pointerId: e.pointerId,
       mode: e.altKey ? 'remove' : 'add',
@@ -182,6 +183,11 @@ export function handleAbandonPointerMove(
   const curEpoch = deps.abandonEditEpochRef?.current;
   const rectDrag = deps.abandonRectDragRef?.current;
   if (rectDrag && rectDrag.active && rectDrag.pointerId === e.pointerId) {
+    if (rectDrag.cameraVersion !== undefined && rectDrag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      deps.abandonRectDragRef!.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     if (
       deps.abandonBusyRef?.current ||
       deps.abandonPreviewOpenRef?.current ||
@@ -259,6 +265,11 @@ export function handleAbandonPointerUp(deps: AbandonPointerDeps, e: PointerEvent
   const curEpoch = deps.abandonEditEpochRef?.current;
   const rectDrag = deps.abandonRectDragRef?.current;
   if (rectDrag && rectDrag.active && rectDrag.pointerId === e.pointerId) {
+    if (rectDrag.cameraVersion !== undefined && rectDrag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      deps.abandonRectDragRef!.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
     if (
       deps.abandonBusyRef?.current ||
       deps.abandonPreviewOpenRef?.current ||

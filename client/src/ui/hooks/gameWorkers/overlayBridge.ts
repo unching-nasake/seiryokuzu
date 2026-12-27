@@ -200,6 +200,11 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
     const labelDirty = deps.labelDirtyRef.current;
     deps.labelDirtyRef.current = false;
 
+    for (const ref of [deps.multiSelectRectDragRef, deps.cessionRectDragRef, deps.abandonRectDragRef]) {
+      if (ref?.current?.cameraVersion !== undefined && ref.current.cameraVersion !== renderer.cameraVersion) {
+        ref.current = null;
+      }
+    }
     let cessionOverlay: CessionOverlayState | null = null;
     if (!deps.timelapseModeRef.current) {
       if (deps.abandonEditActiveRef?.current) {

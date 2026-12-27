@@ -29,6 +29,7 @@ import { playSelectSound } from '../../shared/sound';
 import { AddToastFn, RefBox } from './useNotificationController';
 
 export interface CessionRectDragState {
+  cameraVersion?: number;
   active: boolean;
   pointerId: number;
   mode: 'add' | 'remove';

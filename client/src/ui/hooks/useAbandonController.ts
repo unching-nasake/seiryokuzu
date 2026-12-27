@@ -14,6 +14,7 @@ import { AddToastFn, RefBox } from './useNotificationController';
 export type AbandonEditTool = 'rect' | 'cell' | 'erase' | 'pan';
 
 export interface AbandonRectDragState {
+  cameraVersion?: number;
   active: boolean;
   pointerId: number;
   mode: 'add' | 'remove';
