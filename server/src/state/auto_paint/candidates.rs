@@ -1101,14 +1101,14 @@ pub(super) fn pick_best_overseas_candidate<R, F>(
     sim_started: std::time::Instant,
     mut eval_cost_fn: F,
     rng: &mut R,
-) -> Option<(usize, usize)>
+) -> Result<Option<(usize, usize)>, ()>
 where
     R: Rng,
     F: FnMut(usize, usize) -> Option<i64>,
 {
     let cap_ap = max_cost_for_step.min(remaining_ap);
     if cap_ap < 0 || (owned_cells.is_empty() && !board.support.contains_key(&(fid, 0))) {
-        return None;
+        return Ok(None);
     }
     // 同じ勢力でもユーザーごとに探索可能な港が異なる。
     let use_allied_ports = !board.disable_alliance_support && board.support.contains_key(&(fid, 0));
@@ -1118,15 +1118,15 @@ where
     if cacheable {
         if let Some(&(cached_rev, failed_cap)) = port_cache.none_cap_by_query.get(&query_key) {
             if cached_rev == board_mut_rev && cap_ap <= failed_cap {
-                return None;
+                return Ok(None);
             }
         }
     }
     sea_index.ensure_built(board);
     if !sea_index.has_sea {
-        return None;
+        return Ok(None);
     }
-    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started)?;
+    port_cache.get_or_build_ports(board, owned_cells, fid, fid_rev, sim_started).ok_or(())?;
     let mut all_seas = Vec::new();
     let own_seas = &port_cache.ports_by_faction[&fid].1;
     // 距離索引には孤立沿岸も含む。隣接補給は正式評価と同じ中核連結港で判定する。
@@ -1147,7 +1147,7 @@ where
         &all_seas
     } else { own_seas };
     if sea_ids.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let mut seen_pos: HashSet<(usize, usize)> = HashSet::new();
@@ -1301,7 +1301,11 @@ where
             .or_insert((board_mut_rev, cap_ap));
     }
 
-    best_pos
+    // 探索の打ち切りを「拡張先なし」と誤認して防衛に切り替えない。
+    if best_pos.is_none() && (timed_out || truncated_by_eval_cap) {
+        return Err(());
+    }
+    Ok(best_pos)
 }
 
 /// 範囲モード用：指定範囲内の非隣接な戦争中敵沿岸マスから、海越え奪取可能かつ必要AP最小の1マスを選ぶ

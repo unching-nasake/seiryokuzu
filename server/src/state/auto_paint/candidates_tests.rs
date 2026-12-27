@@ -186,7 +186,7 @@ fn shared_ports_follow_allied_ownership_revision() {
             revision, 0, &HashSet::from([war_pair(1, 2)]), true, true, None,
             &HashSet::new(), 100, 100, &CostConfig::default(), 0,
             AutoPaintAttackDiscountState::default(), std::time::Instant::now(),
-            |_, _| Some(1), &mut rand::thread_rng())
+            |_, _| Some(1), &mut rand::thread_rng()).unwrap()
     };
     assert_eq!(pick(&board, 0), Some((10, 5)));
     board.cells[255].faction_id = 0;
@@ -241,7 +241,7 @@ fn pick_best_overseas_candidate_prunes_farther_same_cost_cells_before_eval() {
             Some(1)
         },
         &mut rng,
-    );
+    ).unwrap();
 
     assert_eq!(picked, Some((8, 5)));
     assert_eq!(
@@ -310,7 +310,7 @@ fn pick_best_overseas_candidate_uses_shortest_sea_when_target_touches_multiple_s
         std::time::Instant::now(),
         |_cx, _cy| Some(1),
         &mut rng,
-    );
+    ).unwrap();
 
     assert_eq!(
         picked,
@@ -461,7 +461,7 @@ fn pick_best_overseas_candidate_short_circuits_unaffordable_cap_until_board_muta
             Some(10)
         },
         &mut rng,
-    );
+    ).unwrap();
     assert_eq!(res1, None);
     assert_eq!(eval_calls, 1);
 
@@ -492,7 +492,7 @@ fn pick_best_overseas_candidate_short_circuits_unaffordable_cap_until_board_muta
             Some(10)
         },
         &mut rng,
-    );
+    ).unwrap();
     assert_eq!(res2, None);
     assert_eq!(eval_calls, 1, "同一盤面リビジョン・低capの再探索はキャッシュで即スキップすべき");
 
@@ -523,7 +523,7 @@ fn pick_best_overseas_candidate_short_circuits_unaffordable_cap_until_board_muta
             Some(10)
         },
         &mut rng,
-    );
+    ).unwrap();
     assert_eq!(res3, Some((10, 5)));
     assert_eq!(eval_calls, 2);
 }

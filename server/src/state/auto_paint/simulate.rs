@@ -1316,6 +1316,47 @@ pub(super) mod connectivity_scheduling_tests {
     }
 
     #[test]
+    fn default_defends_friendly_borders_only_after_expansion_runs_out() {
+        // 同盟支援OFFで友好国だけと接する場合に限り、国境から離れた自領も防衛する。
+        for (support, neighbor, empty, claim_cost, expected) in [
+            (false, 2, None, 1, (0, 2, 2)),
+            (true, 2, None, 1, (0, 0, 4)),
+            (false, 0, None, 1, (0, 0, 4)),
+            (false, 2, Some(509), 1, (1, 3, 0)),
+            (false, 2, Some(509), 5, (0, 0, 4)),
+        ] {
+            let mut terrain = vec![0; 50 * 50];
+            terrain[510..=511].fill(1);
+            if neighbor != 0 { terrain[512] = 1; }
+            if let Some(i) = empty { terrain[i] = 1; }
+            let mut board = Board::from_terrain(50, 50, &terrain);
+            for (idx, fid) in [(510, 1), (511, 1), (512, neighbor)] {
+                if fid == 0 { continue; }
+                board.cells[idx].faction_id = fid;
+                board.cells[idx].layers = 1;
+                board.cells[idx].set_core(true);
+            }
+            board.support.insert((1, 0), std::sync::Arc::from([1, 2]));
+            board.disable_alliance_support = !support;
+            let (mut cfg, mut world, mut candidates) = make_world_and_cfg(
+                board, HashSet::from([1]), HashSet::from([1]), HashSet::new(), HashMap::new(),
+            );
+            cfg.cost_cfg.claim_cost = claim_cost;
+            cfg.cost_cfg.reinforce_cost = 1;
+            let user = make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(support), 4);
+            let mut turn = UserTurnState::new(4, 4);
+            run_all_mode_for_user(
+                &cfg, &mut world, &mut SimCaches::default(), &user, 2, AutoPaintStrategy::Default,
+                None, candidates.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+            );
+            assert_eq!(
+                (turn.painted - turn.reinforced, turn.reinforced, turn.remaining_ap), expected,
+                "support={support}, neighbor={neighbor}, empty={empty:?}, cost={claim_cost}",
+            );
+        }
+    }
+
+    #[test]
     fn auto_paint_default_skips_friendly_only_cells_even_without_support() {
         // 自領2マスは両方とも同盟国に接し、右端のみ別の勢力にも接する。
         let mut terrain = vec![0; 50 * 50];

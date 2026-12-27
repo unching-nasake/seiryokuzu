@@ -117,8 +117,13 @@ pub(super) fn run_all_mode_for_user(
         let mut deferred_set: HashSet<(usize, usize)> = HashSet::new();
         let include_support_only = !world.board.disable_alliance_support;
 
+        // 後半の拡張で候補を探し切った場合だけ、防衛方針と同じ全外周を対象にする。
+        let mut exhausted = false;
         let mut attempts = 0usize;
-        while {
+        loop {
+            let check_fallback = pass == 1 && defense_pending && !include_support_only
+                && turn.budget >= cfg.cost_cfg.reinforce_cost as i64
+                && caches.borders.friendly_only(user.fid);
             let step_min_adj_cost = turn.attack_discount_state.min_adj_cost(
                 is_invade,
                 cfg.cost_cfg.claim_cost as i64,
@@ -126,12 +131,13 @@ pub(super) fn run_all_mode_for_user(
                 cfg.max_normal_discount_pct,
                 cfg.min_enemy_core_raw,
             );
-            turn.budget >= step_min_adj_cost
+            let can_expand = turn.budget >= step_min_adj_cost
                 && turn.remaining_ap >= step_min_adj_cost
                 && (phase_budget_rem >= step_min_adj_cost
-                    || (allow_first_over_cap && expanded_in_phase == 0))
-                && adj_attempts.available()
-        } {
+                    || (allow_first_over_cap && expanded_in_phase == 0));
+            if (!can_expand && !check_fallback) || !adj_attempts.available() {
+                break;
+            }
             attempts += 1;
             if attempts % 64 == 0 && cfg.is_tick_budget_exceeded() {
                 break;
@@ -146,8 +152,7 @@ pub(super) fn run_all_mode_for_user(
             };
             // 空き地の最小コスト未満しか残っていない場合は敵候補のみを対象にし、空き地の空振りを防ぐ
             let enemy_only = is_invade
-                || max_cost_for_step < claim_cost_i64
-                || turn.remaining_ap < claim_cost_i64;
+                || (!check_fallback && max_cost_for_step.min(turn.remaining_ap) < claim_cost_i64);
             let mut from_overseas = false;
             let popped = if enemy_only {
                 if candidates.has_enemy_for(effective_target_fid, include_support_only) {
@@ -222,6 +227,8 @@ pub(super) fn run_all_mode_for_user(
                 let overseas_port_cache = &mut caches.overseas_port_cache;
                 if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
                 let discount_state = turn.attack_discount_state;
+                // AP不足の対岸候補も検出し、実際の支払い可否は通常の予算判定に任せる。
+                let search_cap = if check_fallback { i64::MAX } else { max_cost_for_step.min(turn.remaining_ap) };
                 let picked_overseas = pick_best_overseas_candidate(
                     board_ref,
                     sea_coastal_index,
@@ -237,8 +244,8 @@ pub(super) fn run_all_mode_for_user(
                     enemy_only,
                     effective_target_fid,
                     &deferred_set,
-                    max_cost_for_step,
-                    turn.remaining_ap,
+                    search_cap,
+                    search_cap,
                     &cfg.cost_cfg,
                     cfg.max_normal_discount_pct,
                     discount_state,
@@ -260,7 +267,7 @@ pub(super) fn run_all_mode_for_user(
                             return None;
                         }
                         if discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct)
-                            > max_cost_for_step.min(turn.remaining_ap)
+                            > search_cap
                         {
                             return None;
                         }
@@ -282,10 +289,11 @@ pub(super) fn run_all_mode_for_user(
                     },
                     rng,
                 );
-                if let Some(pos) = picked_overseas {
+                if let Ok(Some(pos)) = picked_overseas {
                     from_overseas = true;
                     (pos, 3, 0)
                 } else {
+                    exhausted = check_fallback && picked_overseas.is_ok() && deferred_set.is_empty();
                     break;
                 }
             } else {
@@ -455,6 +463,10 @@ pub(super) fn run_all_mode_for_user(
             }
             let cost_i64 = eval.cost as i64;
             if cost_i64 > max_cost_for_step || cost_i64 > turn.remaining_ap {
+                if from_overseas && check_fallback {
+                    // 最安の対岸候補でも予算を超える。次回のためにAPを残す。
+                    break;
+                }
                 if deferred_set.insert((tx, ty)) {
                     deferred_candidates.push((tx, ty));
                 }
@@ -600,6 +612,12 @@ pub(super) fn run_all_mode_for_user(
             break;
         }
         if turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+            if exhausted && !cfg.is_tick_budget_exceeded() {
+                world.run_defense_reinforce_for_user(
+                    cfg, caches, user, user_reinforce_limit, DefenseBorderTarget::AllOuter, turn, rng,
+                );
+                break;
+            }
             if pass != 0 && expanded_in_phase == 0 {
                 break;
             }
