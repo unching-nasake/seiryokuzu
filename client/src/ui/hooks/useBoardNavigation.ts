@@ -163,10 +163,11 @@ export function useBoardNavigation({
       const cssW = cssSize && cssSize.width > 0 ? cssSize.width : window.innerWidth;
       const cssH = cssSize && cssSize.height > 0 ? cssSize.height : window.innerHeight;
       const { cx, cy, targetZoom } = computeFocusBoundsView(minX, minY, maxX, maxY, cssW, cssH);
+      pendingFocusFactionRef.current = null;
       rendererRef.current?.focusOn(cx, cy, targetZoom);
       refreshHoverFromLastMouseRef.current();
     },
-    [refreshHoverFromLastMouseRef, rendererRef]
+    [pendingFocusFactionRef, refreshHoverFromLastMouseRef, rendererRef]
   );
 
   const focusLogAreaCells = useCallback(

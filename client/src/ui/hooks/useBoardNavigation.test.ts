@@ -1,5 +1,27 @@
-import { describe, expect, it } from 'vitest';
-import { computeFocusBoundsView } from './useBoardNavigation';
+import { describe, expect, it, vi } from 'vitest';
+import { computeFocusBoundsView, useBoardNavigation } from './useBoardNavigation';
+
+vi.mock('preact/hooks', () => ({ useCallback: (fn: unknown) => fn }));
+
+it.each(['cells', 'spans'])('後発の範囲表示 %s は保留中の勢力ジャンプを失効する', kind => {
+  const pending = { current: null as number | null };
+  const focusOn = vi.fn();
+  const nav = useBoardNavigation({
+    rendererRef: { current: { focusOn, getCssSize: () => ({ width: 800, height: 600 }) } },
+    buffersRef: { current: { boardWidth: 50, boardHeight: 50 } },
+    pendingFocusFactionRef: pending, logicWorkerRef: { current: {} },
+    timelapseModeRef: { current: false }, labelsStaleRef: { current: false },
+    labelRecomputeInFlightRef: { current: true }, recomputeTimerRef: { current: null },
+    focusFactionAnchorRef: {}, focusFactionRef: {}, focusLogAreaSpansRef: {},
+    refreshHoverFromLastMouseRef: { current: vi.fn() },
+  } as never);
+  nav.focusFaction(1);
+  expect(pending.current).toBe(1);
+  if (kind === 'cells') nav.focusLogAreaCells([[3, 4]]);
+  else nav.focusLogAreaSpans([[4, 3, 3]]);
+  expect(pending.current).toBeNull();
+  expect(focusOn).toHaveBeenCalledExactlyOnceWith(3.5, 4.5, 18);
+});
 
 describe('computeFocusBoundsView', () => {
   it('小さい矩形や単一マスでは中心に合わせつつ上限ズーム18にクランプする', () => {
