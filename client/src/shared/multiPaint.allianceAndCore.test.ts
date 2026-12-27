@@ -616,3 +616,20 @@ it('共同敵との最後の接触を失うと共同港だけでは内陸に進�
     }
   }
 });
+
+it.each([false, true])('初中核成立後は孤立した既存領の追加層を除く（逆順 %s）', reverse => {
+  for (const [slots, port] of [[1, false], [0, false], [1, true]] as const) {
+    const raw = createLandBoard(12);
+    if (port) for (let x = 0; x < 12; x++) setCell(raw, 12, x, 2, { land: false });
+    for (const x of [1, 8]) setCell(raw, 12, x, 3, { factionId: 1, layers: 1 });
+    const cells = [1, 9].map(x => ({ x, y: 3 }));
+    const plan = planMultiSelectExecution(raw, 12, reverse ? cells.reverse() : cells,
+      baseParams({ initialCoreRemaining: slots, targetLayers: 2 }), () => 1, () => -1);
+    const supplied = !slots || port;
+    expect(plan.executable.map(item => item.x).sort()).toEqual(supplied ? [1, 9] : [9]);
+    expect(plan.totalActionCount).toBe(supplied ? 3 : 2);
+    expect(plan.totalCostAp).toBe(DEFAULT_COST_CONFIG.claim_cost +
+      (supplied ? 2 : 1) * DEFAULT_COST_CONFIG.reinforce_cost);
+    if (!supplied) expect(plan.skipped).toMatchObject([{ x: 1, reason: expect.stringContaining('補給') }]);
+  }
+});
