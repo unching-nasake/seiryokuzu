@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="286" viewBox="0 0 640 286"
+<svg xmlns="http://www.w3.org/2000/svg" lang="ja" width="640" height="350" viewBox="0 0 640 350"
      font-family="Noto Sans JP, Meiryo, sans-serif" font-size="20" fill="#eef6ff" text-anchor="middle">
   <title>同盟戦争で攻撃側と防衛側の同盟国が参戦する条件</title>
-  <rect width="640" height="286" rx="12" fill="#0b1729"/>
+  <rect width="640" height="350" rx="12" fill="#0b1729"/>
   <g font-weight="bold" font-size="23">
     <text x="151" y="38" fill="#f6a895">攻撃側</text>
     <text x="489" y="38" fill="#90ebd6">防衛側</text>
@@ -21,6 +21,10 @@
     <text x="151" y="201" fill="#ffe38a">任意参戦</text>
     <text x="489" y="201" fill="#90ebd6">自動参戦</text>
   </g>
-  <text x="151" y="257">途中加盟でも参戦可</text>
+  <text x="151" y="257">途中加盟も対象</text>
   <text x="489" y="257">途中加盟も対象</text>
+  <g font-size="16">
+    <text x="320" y="286">防衛側は停戦満了まで待機。脱退で失った資格は再加盟しても戻りません。</text>
+    <text x="320" y="316">保護国の防衛では、宗主国の同盟国は任意参戦です。</text>
+  </g>
 </svg>
