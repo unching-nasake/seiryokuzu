@@ -67,7 +67,7 @@ export function AdminTickSettings({
   const applyIntervalChange = (nextInterval: number) => {
     if (Object.is(nextInterval, interval)) return;
     if (maxTicksMode === 'datetime') return editDate(endDateTimeInput, nextInterval);
-    setGameRules(prev => ({ ...prev, tick_interval_minutes: nextInterval, max_ticks_auto: false }));
+    setGameRules(prev => ({ ...prev, tick_interval_minutes: nextInterval }));
   };
 
   const switchMode = (mode: MaxTicksMode) => {

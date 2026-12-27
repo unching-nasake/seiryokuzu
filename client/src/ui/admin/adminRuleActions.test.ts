@@ -594,13 +594,13 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       };
     };
 
-    // 1) 同じ固定値のまま保存 -> explicitMaxTicks=true, resetMaxTicksAuto なし
+    // 1) 同じ固定値のまま保存 -> explicitMaxTicks=false, resetMaxTicksAuto なし
     const fixedCase = mkActions(fixedBase, fixedBase);
     await fixedCase.actions.handleSaveRulesConfig({ preventDefault: vi.fn() } as unknown as Event, 'tick');
     expect(updateRulesSpy).toHaveBeenLastCalledWith(
       { changes: {}, base: {} },
       [],
-      true,
+      false,
       expect.not.objectContaining({ resetMaxTicksAuto: true })
     );
 
@@ -625,6 +625,14 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       expect.objectContaining({ resetMaxTicksAuto: true })
     );
     expect(allReset.rulesBaseRef.current.max_ticks_auto).toBe(true);
+
+    const fixedPatch = {
+      changes: { max_ticks_auto: false }, base: { max_ticks: 696, max_ticks_auto: true },
+    };
+    await mkActions(fixedBase, resetDraft).actions.handleSaveRulesConfig({ preventDefault: vi.fn() } as unknown as Event, 'tick');
+    expect(updateRulesSpy.mock.lastCall?.[0]).toEqual(fixedPatch);
+    await mkActions(fixedBase, resetDraft).actions.handleSaveAllRules();
+    expect(updateAllSpy.mock.lastCall?.[0].game_rules_patch).toEqual(fixedPatch);
   });
 
   it('一括保存では未編集の旧コスト設定をクライアントで拒否せず空パッチで送信し、編集時のみ検証する', async () => {
@@ -690,7 +698,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
         cost_config_patch: { changes: {}, base: {} },
       }),
       [],
-      true,
+      false,
       expect.anything()
     );
 
@@ -777,7 +785,7 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
         expected_point_unit: '💰️',
       }),
       [],
-      true,
+      false,
       expect.anything()
     );
     expect(pointUnitBaseRef.current).toBe('PT');

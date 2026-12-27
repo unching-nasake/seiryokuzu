@@ -319,6 +319,7 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             tick_schedule_changed,
             explicit_max_ticks,
             reset_max_ticks_auto,
+            payload.game_rules_patch.as_ref().is_some_and(|p| p.changes.contains_key("max_ticks_auto")),
         );
         let new_offset = if (tick_schedule_changed && current_ov.is_none())
             || current_ov == Some(SeasonPhase::Preparation)

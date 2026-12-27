@@ -222,11 +222,14 @@ pub(super) fn resolve_max_ticks_and_auto(
     tick_schedule_changed: bool,
     explicit_max_ticks: bool,
     reset_max_ticks_auto: bool,
+    fixed: bool,
 ) -> bool {
     let was_calendar_max = cur_rules.is_max_ticks_auto_for_cycle(current_cycle_id);
     let next_calendar_max = next_schedule.max_ticks(effective_cycle_id);
     // Tick設定で明示した値は変更前の標準値と同じでも優先し、固定か暦追従かを値と別に永続化する。
-    if reset_max_ticks_auto {
+    if fixed {
+        next_rules.max_ticks_auto = Some(false);
+    } else if reset_max_ticks_auto {
         // 「標準設定に戻す」操作は現在値が今期の標準値と同じでもサーバーで標準値を確定し、暦追従を永続化する。
         next_rules.max_ticks = next_calendar_max;
         next_rules.max_ticks_auto = Some(true);
@@ -351,6 +354,7 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
     super::run_uncancellable_result(async move {
     let _action_guard = state.action_mutex.lock().await;
     let cur_rules = state.current_game_rules();
+    let fixed = matches!(&request, AdminRulesConfigRequest::Patch(p) if p.changes.contains_key("max_ticks_auto"));
     let mut payload = match request {
         AdminRulesConfigRequest::Patch(patch) => {
             merge_rules_patch_with_conflict_check(&cur_rules, &patch, reset_max_ticks_auto, state.current_cycle_id())?
@@ -413,6 +417,7 @@ async fn apply_confirmed_rules_change_with_clock_and_preserve(
         tick_schedule_changed,
         explicit_max_ticks,
         reset_max_ticks_auto,
+        fixed,
     );
     // 日程変更で旧期間の経過分を手動Tickとして持ち越さない。準備フェーズ中も0を基準とする。
     let new_offset = if (tick_schedule_changed && current_ov.is_none())
