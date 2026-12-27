@@ -229,9 +229,16 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
             .execute(&mut *db).await.unwrap();
         crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap()
     };
-    let run = |token: &str, action| change_campaign(
-        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
-    );
+    let run = |token: &str, action| {
+        let ip = match token {
+            "tok_x" => "192.0.2.31:3210",
+            "tok_y" => "192.0.2.32:3210",
+            "tok_z" => "192.0.2.33:3210",
+            _ => unreachable!(),
+        };
+        change_campaign(ConnectInfo(ip.parse().unwrap()), State(state.clone()),
+            auth_headers(token), Path(war), Json(action))
+    };
     use WarAction::*;
     let vice = insert_test_user(&state.pool, "ally_vice", "tok_ally_vice").await;
     let member = insert_test_user(&state.pool, "ally_member", "tok_ally_member").await;
@@ -241,10 +248,22 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
         sqlx::query("INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(3,?,?,'2026')")
             .bind(user).bind(officer).execute(&state.pool).await.unwrap();
     }
+    let snapshot = || sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+        "SELECT u.id,u.ap,f.protection_remaining_ticks,
+         (SELECT count(*) FROM diplomacy_wars),(SELECT count(*) FROM war_wait)
+         FROM users u JOIN factions f ON f.id=u.faction_id ORDER BY u.id",
+    ).fetch_all(&state.pool);
+    let before = snapshot().await.unwrap();
     let request = || RequestJoin { recipient: 3 };
     assert_eq!(run("tok_y", request()).await.status(), StatusCode::CONFLICT);
     assert_eq!(run("tok_x", request()).await.status(), StatusCode::OK);
-    assert_eq!(run("tok_x", request()).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry = run("tok_x", request()).await;
+    assert_eq!(retry.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(retry.into_body(), 4096).await.unwrap(),
+    ).unwrap();
+    assert!(body["error"].as_str().unwrap().contains("この同盟国には要請済み"));
+    assert_eq!(snapshot().await.unwrap(), before);
     let notified: Vec<i64> = sqlx::query_scalar(
         "SELECT user_id FROM user_notifications WHERE title='参戦要請' ORDER BY user_id",
     ).fetch_all(&state.pool).await.unwrap();
