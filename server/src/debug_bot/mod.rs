@@ -528,7 +528,8 @@ async fn run_step_checked_inner(
         }
         if alliance_changed {
             state.broadcast_event_frame(crate::protocol::encode_event_json(
-                r#"{"type":"alliance_changed"}"#,
+                &serde_json::json!({"type":"alliance_changed",
+                    "protection_broken_faction_ids":strategy_report.defense_broken}).to_string(),
             ));
         }
         if protectorate_changed {

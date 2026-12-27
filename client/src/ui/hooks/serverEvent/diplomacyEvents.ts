@@ -11,6 +11,30 @@ import {
 } from './helpers';
 import { ServerEventDeps } from './types';
 
+function clearBrokenProtection(deps: ServerEventDeps, ids: unknown, attackerFid = 0) {
+  const brokenIds = new Set<number>();
+  if (attackerFid > 0) brokenIds.add(attackerFid);
+  if (Array.isArray(ids)) {
+    for (const id of ids) {
+      const num = Number(id);
+      if (Number.isInteger(num) && num > 0) brokenIds.add(num);
+    }
+  }
+  if (brokenIds.size > 0) {
+    // 受信前に開始された旧勢力一覧応答が保護残Tickを巻き戻さないよう世代を進める
+    deps.listFactionsGenRef.current += 1;
+    const clearProt = (list: FactionSummary[]): FactionSummary[] =>
+      list.map((f) => (brokenIds.has(f.id) ? { ...f, protection_remaining_ticks: 0 } : f));
+    deps.stateRef.current = {
+      ...deps.stateRef.current,
+      factions: clearProt(deps.stateRef.current.factions),
+    };
+    deps.setFactions(clearProt);
+    deps.setFactionRefreshSeq((n) => n + 1);
+    deps.scheduleListFactions();
+  }
+}
+
 function formatCessionCells(cells: number): string {
   return `${cells} マス`;
 }
@@ -100,6 +124,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     return true;
   }
   if (e.type === 'alliance_changed') {
+    clearBrokenProtection(deps, e.protection_broken_faction_ids);
     clearCellMetaCache();
     deps.setPendingWar(null);
     deps.scheduleJitteredDiplomacyRefresh();
@@ -181,27 +206,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
       };
       deps.setDiplomacy(declare);
     }
-    const brokenIds = new Set<number>();
-    if (protectionBroken && attackerFid > 0) brokenIds.add(attackerFid);
-    if (Array.isArray(e.protection_broken_faction_ids)) {
-      for (const id of e.protection_broken_faction_ids) {
-        const num = Number(id);
-        if (Number.isInteger(num) && num > 0) brokenIds.add(num);
-      }
-    }
-    if (brokenIds.size > 0) {
-      // 受信前に開始された旧勢力一覧応答が保護残Tickを巻き戻さないよう世代を進める
-      deps.listFactionsGenRef.current += 1;
-      const clearProt = (list: FactionSummary[]): FactionSummary[] =>
-        list.map((f) => (brokenIds.has(f.id) ? { ...f, protection_remaining_ticks: 0 } : f));
-      deps.stateRef.current = {
-        ...deps.stateRef.current,
-        factions: clearProt(deps.stateRef.current.factions),
-      };
-      deps.setFactions(clearProt);
-      deps.setFactionRefreshSeq((n) => n + 1);
-      deps.scheduleListFactions();
-    }
+    clearBrokenProtection(deps, e.protection_broken_faction_ids, protectionBroken ? attackerFid : 0);
     const isMyFactionInvolved = Boolean(
       curUser &&
         curUser.faction_id > 0 &&

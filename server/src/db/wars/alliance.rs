@@ -7,7 +7,7 @@ pub(crate) async fn sync_alliance(
     alliance: Option<i64>,
     now: &str,
     tick: i64,
-) -> Result<bool, sqlx::Error> {
+) -> Result<(bool, Vec<i64>), sqlx::Error> {
     sync_scope(db, season, alliance, None, now, tick).await
 }
 
@@ -27,7 +27,7 @@ pub(super) async fn sync_front(
 async fn sync_scope(
     db: &mut SqliteConnection, season: i64, alliance: Option<i64>, war: Option<i64>,
     now: &str, tick: i64,
-) -> Result<bool, sqlx::Error> {
+) -> Result<(bool, Vec<i64>), sqlx::Error> {
     let rows = sqlx::query_as::<_, (i64, i64, bool, i64, String, String)>(
         "SELECT DISTINCT r.war_id, f.id, r.attacking, m.id, f.name, a.name
          FROM campaigns c
@@ -55,6 +55,7 @@ async fn sync_scope(
          ORDER BY r.war_id, r.attacking DESC, f.id",
     ).bind(season).bind(alliance).bind(war).fetch_all(&mut *db).await?;
     let mut changed = false;
+    let mut broken = Vec::new();
     for (war, fid, attacking, seat, name, alliance_name) in rows {
         // 開戦後に同盟を結成した場合だけ、未設定の陣営名を補う。
         sqlx::query("UPDATE campaigns SET
@@ -88,10 +89,12 @@ async fn sync_scope(
             continue;
         }
         if !attacking {
-            changed |= super::enter_war(db, season, war, fid, now, tick, true).await?;
+            let (started, ids) = super::enter_war(db, season, war, fid, now, tick, true).await?;
+            changed |= started;
+            broken.extend(ids);
         }
     }
-    Ok(changed)
+    Ok((changed, broken))
 }
 
 #[cfg(test)]
@@ -192,15 +195,16 @@ mod tests {
         for sql in [
             "INSERT INTO alliance_members(season_id,alliance_id,faction_id)
              VALUES(1,1,3),(1,2,4),(1,2,5),(1,2,6)",
+            "UPDATE factions SET protection_remaining_ticks=5 WHERE id IN (3,4,5)",
             "UPDATE factions SET is_extinct=1 WHERE id=6",
             "INSERT INTO diplomacy_truces VALUES(1,1,5,1,'2026')",
         ] {
             sqlx::query(sql).execute(&mut *db).await.unwrap();
         }
-        assert!(!sync_alliance(&mut db, 1, Some(1), "2027", 1).await.unwrap());
+        assert!(!sync_alliance(&mut db, 1, Some(1), "2027", 1).await.unwrap().0);
         assert!(wars::has_invitation(&mut *db, 1, 3, Some(war), Some(2)).await.unwrap());
-        assert!(sync_alliance(&mut db, 1, Some(2), "2027", 1).await.unwrap());
-        assert!(!sync_alliance(&mut db, 1, None, "2028", 2).await.unwrap());
+        assert_eq!(sync_alliance(&mut db, 1, Some(2), "2027", 1).await.unwrap(),(true, vec![4]));
+        assert!(!sync_alliance(&mut db, 1, None, "2028", 2).await.unwrap().0);
         let list = wars::list(&mut *db, 1).await.unwrap();
         let members = list[0]["members"].as_array().unwrap();
         assert_eq!(members.len(), 5);

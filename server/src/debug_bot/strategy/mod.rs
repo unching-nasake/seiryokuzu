@@ -41,6 +41,8 @@ pub struct StrategyStepReport {
     pub campaign_ceasefires_scheduled: usize,
     #[serde(skip)]
     pub defense_started: bool,
+    #[serde(skip)]
+    pub defense_broken: Vec<i64>,
     pub alliances_formed: usize,
     pub alliances_joined: usize,
     pub alliances_left: usize,

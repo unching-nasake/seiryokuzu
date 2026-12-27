@@ -612,7 +612,9 @@ pub(super) async fn step_alliance_formations(
                     .await?;
                     crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid))
                         .await?;
-                    if crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await? {
+                    let (started, broken) = crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await?;
+                    report.defense_broken.extend(broken);
+                    if started {
                         report.defense_started = true;
                         (ctx.active_wars, ctx.enemies_by_fid) = super::context::reload_active_wars(&mut **tx, season_id).await?;
                     }
@@ -822,7 +824,9 @@ pub(super) async fn step_alliance_joins(
             .execute(&mut **tx)
             .await?;
             crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid)).await?;
-            if crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await? {
+            let (started, broken) = crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await?;
+            report.defense_broken.extend(broken);
+            if started {
                 report.defense_started = true;
                 (ctx.active_wars, ctx.enemies_by_fid) = super::context::reload_active_wars(&mut **tx, season_id).await?;
             }

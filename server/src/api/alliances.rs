@@ -453,6 +453,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut recipient = None;
     let mut join = None;
     let mut defense_started = false;
+    let mut broken = Vec::new();
     let mut before = None;
     let private = matches!(
         action,
@@ -1021,7 +1022,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         }
     }
     if let Some((id, _)) = join {
-        defense_started = crate::db::wars::sync_alliance(&mut tx, season, Some(id), &ev_now, ev_tick)
+        (defense_started, broken) = crate::db::wars::sync_alliance(&mut tx, season, Some(id), &ev_now, ev_tick)
             .await.map_err(db_err)?;
     }
     let mut log = PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &summary);
@@ -1079,12 +1080,13 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
 
     }
 
+    let changed = json!({"type":"alliance_changed","protection_broken_faction_ids":broken}).to_string();
     let event = encode_event_json(if private && request_action {
         r#"{"type":"alliance_requests_changed"}"#
     } else if !scope_changed {
         r#"{"type":"alliance_changed","scope_changed":false}"#
     } else {
-        r#"{"type":"alliance_changed"}"#
+        &changed
     });
     if let Some(users) = audience {
         state.send_event_to_users(&users, event);
@@ -1113,7 +1115,7 @@ pub(crate) async fn reconcile_alliance_wars(
     state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
 ) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {
     if crate::db::wars::sync_alliance(tx, season, None, &crate::db::now_rfc3339(),
-        i64::from(state.current_tick_number())).await? {
+        i64::from(state.current_tick_number())).await?.0 {
         return plan_alliance_supply(state, tx, season).await;
     }
     Ok(None)

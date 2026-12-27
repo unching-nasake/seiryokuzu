@@ -432,7 +432,7 @@ pub async fn join_invited_at_tick(
     if !eligible {
         return Ok(false);
     }
-    let joined = enter_war(db, season, war, fid, now, tick, false).await?;
+    let (joined, _) = enter_war(db, season, war, fid, now, tick, false).await?;
     if joined {
         alliance::sync_front(db, season, war, fid, now, tick).await?;
     }
@@ -442,11 +442,11 @@ pub async fn join_invited_at_tick(
 async fn enter_war(
     db: &mut SqliteConnection, season: i64, war: i64, fid: i64,
     now: &str, tick: i64, auto_defense: bool,
-) -> Result<bool, sqlx::Error> {
+) -> Result<(bool, Vec<i64>), sqlx::Error> {
     let before = active_factions(db, war).await?;
-    let (joined_count, _) = join(db, war, fid, now, auto_defense).await?;
+    let (joined_count, broken) = join(db, war, fid, now, auto_defense).await?;
     if joined_count == 0 {
-        return Ok(false);
+        return Ok((false, broken));
     }
     let after = active_factions(db, war).await?;
     let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
@@ -481,7 +481,7 @@ async fn enter_war(
         now,
     )
     .await?;
-    Ok(true)
+    Ok((true, broken))
 }
 
 // 参戦操作と盤面の宣戦判定で同じ資格条件を使う（攻撃側同盟国・防衛側宗主国同盟国の双方に対応）。
