@@ -2352,3 +2352,20 @@ async fn migrate_schema_v40_keeps_legacy_notification_unidentified() {
     assert_eq!(rows[0].proposal_id, None);
     assert!(!rows[0].read);
 }
+
+#[tokio::test]
+async fn migrate_schema_v41_preserves_old_defense_invites() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP VIEW war_roster",
+        "CREATE VIEW war_roster AS SELECT p.*,NULL alliance_id,1 alive,fid representative,1 protectorate_active,1 defense_invite_active FROM war_members p",
+        "ALTER TABLE war_members DROP COLUMN defense_suzerain_seat",
+        "INSERT INTO war_members(war_id,fid,name,attacking,joined,defense_protectorate_id,defense_suzerain_fid) VALUES(1,4,'D',0,0,8,3)",
+        "PRAGMA user_version=40",
+    ] { sqlx::query(sql).execute(&pool).await.unwrap(); }
+    create_schema(&pool).await.unwrap();
+    let row: (i64,i64,Option<i64>) = sqlx::query_as(
+        "SELECT defense_protectorate_id,defense_suzerain_fid,defense_suzerain_seat FROM war_members WHERE fid=4")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row,(8,3,None));
+}

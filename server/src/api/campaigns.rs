@@ -528,6 +528,10 @@ mod tests {
             .await
             .unwrap();
         assert!(crate::db::wars::resume(&mut db, 1, 1, 4).await.unwrap());
+        let resumed_at: String = sqlx::query_scalar(
+            "SELECT started_at FROM diplomacy_wars WHERE faction_a=1 AND faction_b=4",
+        ).fetch_one(&mut *db).await.unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(&resumed_at).is_ok());
         assert!(crate::db::wars::join_invited(&mut db, 1, war, 2, "2026").await.unwrap());
         drop(db);
         let live = for_action(&pool, 1, 1, 3).await.unwrap().unwrap();
@@ -739,6 +743,19 @@ mod tests {
         users.sort_unstable();
         // 2(実参加), 3(未参戦の現盟主), 4(防衛側代表) に各1件。1(離脱済み旧代表)と5(無関係)は0件。
         assert_eq!(users, vec![2, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn campaign_start_preserves_declaration_timestamp() {
+        let pool = crate::db::init_memory_db().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        sqlx::query("INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+                     VALUES(2,1,'A',2,2,'2026'),(3,1,'B',3,3,'2026')")
+            .execute(&mut *db).await.unwrap();
+        let now = "2026-12-26T13:45:12.123456789Z";
+        crate::db::wars::declare(&mut db, 1, 2, 3, now).await.unwrap();
+        let list = crate::db::wars::list(&mut *db, 1).await.unwrap();
+        assert_eq!(list[0]["started_at"], now);
     }
 
     /// 課題6: wars::list が開戦時保存名 (name) を保持しつつ、生存勢力は現名称 (current_name)、

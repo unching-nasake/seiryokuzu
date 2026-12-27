@@ -10,6 +10,7 @@ tokio::task_local! {
     pub(crate) static SUPPORT_READS: std::cell::Cell<usize>;
 }
 
+// 元単独席（seat IS NULL）は支援のみ現所属を使い、代表は変えない。失効した非NULL席は復活させない。
 // 手動操作では対象との交戦記録を先に絞り、同じ戦争の加盟記録・有効な保護国関係だけを調べる。
 pub async fn for_action(
     pool: &SqlitePool,
@@ -40,10 +41,10 @@ pub async fn for_action(
         sqlx::query_scalar::<_, u16>(
             "SELECT p.fid
              FROM diplomacy_wars w JOIN war_members p ON p.war_id=w.war_id
-             JOIN alliance_members m ON p.seat=m.id
+             JOIN alliance_members m ON m.season_id=?1 AND m.faction_id=p.fid AND (p.seat=m.id OR p.seat IS NULL)
              JOIN diplomacy_wars t ON t.season_id=?1 AND t.faction_a=min(p.fid,?3) AND t.faction_b=max(p.fid,?3) AND t.war_id=w.war_id
              WHERE w.season_id=?1 AND w.faction_a=min(?2,?3) AND w.faction_b=max(?2,?3)
-               AND EXISTS(SELECT 1 FROM war_members me JOIN alliance_members am ON am.id=me.seat
+               AND EXISTS(SELECT 1 FROM war_members me JOIN alliance_members am ON (am.id=me.seat OR me.seat IS NULL)
                           WHERE me.war_id=w.war_id AND me.fid=?2 AND am.faction_id=?2
                             AND am.season_id=?1 AND am.alliance_id=m.alliance_id)
              UNION
@@ -162,11 +163,11 @@ pub(crate) async fn load_scoped_in_tx(
                  ), needed AS (
                    SELECT DISTINCT m.alliance_id aid, s.war, s.enemy FROM sides s
                    JOIN war_members me ON me.war_id=s.war AND me.fid=s.actor
-                   JOIN alliance_members m ON m.id=me.seat
+                   JOIN alliance_members m ON m.season_id=?1 AND m.faction_id=me.fid AND (m.id=me.seat OR me.seat IS NULL)
                  )
                  SELECT n.aid,n.war,p.fid,n.enemy FROM needed n
                  CROSS JOIN alliance_members m ON m.alliance_id=n.aid AND m.season_id=?1
-                 CROSS JOIN war_members p ON p.war_id=n.war AND p.fid=m.faction_id AND p.seat=m.id
+                 CROSS JOIN war_members p ON p.war_id=n.war AND p.fid=m.faction_id AND (p.seat=m.id OR p.seat IS NULL)
                  CROSS JOIN diplomacy_wars w ON w.season_id=?1 AND w.war_id=n.war
                    AND w.faction_a=min(p.fid,n.enemy) AND w.faction_b=max(p.fid,n.enemy)",
             ).bind(season).bind(ids).fetch_all(&mut *conn).await?
@@ -175,7 +176,7 @@ pub(crate) async fn load_scoped_in_tx(
                 "SELECT m.alliance_id,p.war_id,p.fid,
                  CASE WHEN w.faction_a=p.fid THEN w.faction_b ELSE w.faction_a END enemy
                  FROM diplomacy_wars w CROSS JOIN war_members p ON p.war_id=w.war_id AND p.fid IN(w.faction_a,w.faction_b)
-                 JOIN alliance_members m ON p.seat=m.id WHERE w.season_id=?1",
+                 JOIN alliance_members m ON m.season_id=?1 AND m.faction_id=p.fid AND (p.seat=m.id OR p.seat IS NULL) WHERE w.season_id=?1",
             ).bind(season).fetch_all(&mut *conn).await?
         };
         for (a, war, id, enemy) in rows {
@@ -281,9 +282,9 @@ pub async fn for_faction(
         "WITH war_allies AS MATERIALIZED (
             SELECT my_p.war_id, p.fid
             FROM alliance_members my_m
-            CROSS JOIN war_members my_p ON my_p.seat=my_m.id AND my_p.fid=?2
+            CROSS JOIN war_members my_p ON (my_p.seat=my_m.id OR my_p.seat IS NULL) AND my_p.fid=?2
             CROSS JOIN alliance_members m ON m.alliance_id=my_m.alliance_id
-            CROSS JOIN war_members p ON p.war_id=my_p.war_id AND p.fid=m.faction_id AND p.seat=m.id
+            CROSS JOIN war_members p ON p.war_id=my_p.war_id AND p.fid=m.faction_id AND (p.seat=m.id OR p.seat IS NULL)
             WHERE my_m.season_id=?1 AND my_m.faction_id=?2
               AND NOT EXISTS (
                   SELECT 1 FROM factions af
@@ -293,7 +294,7 @@ pub async fn for_faction(
         SELECT w.war_id, a.fid,
         CASE WHEN w.faction_a=?2 THEN w.faction_b ELSE w.faction_a END enemy
         FROM alliance_members my_m
-        CROSS JOIN war_members my_p ON my_p.seat=my_m.id AND my_p.fid=?2
+        CROSS JOIN war_members my_p ON (my_p.seat=my_m.id OR my_p.seat IS NULL) AND my_p.fid=?2
         CROSS JOIN diplomacy_wars w ON w.war_id=my_p.war_id AND w.season_id=?1 AND ?2 IN(w.faction_a,w.faction_b)
         CROSS JOIN war_allies a ON a.war_id=w.war_id
         CROSS JOIN diplomacy_wars t ON t.season_id=?1
@@ -398,7 +399,7 @@ pub async fn for_faction_and_enemies(
         SELECT m.alliance_id, mw.war_id, mw.enemy
         FROM my_wars mw
         JOIN alliance_members m ON m.season_id=?1 AND m.faction_id=mw.enemy
-        JOIN war_members p ON p.war_id=mw.war_id AND p.fid=mw.enemy AND p.seat=m.id",
+        JOIN war_members p ON p.war_id=mw.war_id AND p.fid=mw.enemy AND (p.seat=m.id OR p.seat IS NULL)",
     )
     .bind(season)
     .bind(fid)

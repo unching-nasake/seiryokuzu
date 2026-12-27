@@ -1070,3 +1070,35 @@ async fn end_joint_scope(
     crate::db::reconcile_auto_paint_for_factions_in_tx(db, season, &ids).await?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod late_alliance_tests {
+    use crate::db::wars::{self, sync_alliance};
+
+    #[tokio::test]
+    async fn late_ally_does_not_reopen_ex_member_front() {
+        let pool = crate::db::init_memory_db().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',1)",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+             SELECT value,1,value,value,value,'2026' FROM json_each('[1,2,3,4,5,6]')",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,4),(1,1,6)",
+            "INSERT INTO protectorates(season_id,suzerain_faction_id,protectorate_faction_id,created_at) VALUES(1,3,2,'2026')",
+        ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+        let war = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+        assert!(wars::join_invited(&mut db, 1, war, 4, "2026").await.unwrap());
+        sqlx::query("DELETE FROM alliance_members WHERE faction_id=4").execute(&mut *db).await.unwrap();
+        assert!(super::end_joint_scope(&mut db,1,war,0,"2027",1,Some((1,3)),
+            Some("[[1,3]]"),&Default::default()).await.unwrap());
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,5)")
+            .execute(&mut *db).await.unwrap();
+        sync_alliance(&mut db, 1, Some(1), "2027", 1).await.unwrap();
+        for fid in [5,6] {
+            assert_eq!(wars::preview_join_opponents(&mut db, 1, war, fid).await.unwrap(), (vec![2],vec![]));
+        }
+        assert!(wars::join_invited(&mut db, 1, war, 5, "2027").await.unwrap());
+        let pairs = wars::load_pairs(&mut *db, 1).await.unwrap();
+        assert!(pairs.contains(&(2,5)) && pairs.contains(&(3,4)) && !pairs.contains(&(3,5)));
+    }
+}

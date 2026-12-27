@@ -183,7 +183,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
       <p>{a.members.map(factionName).join('・')}</p>
       {reason && <p>{reason}</p>}
       {manage && <>{suzerainId === null && <button class="btn btn-primary" disabled={disabled || !!reason} onClick={() => act({ action:'respond', invite_id:i.id, accept:true },
-        '加盟後、同盟国が侵略されると自動参戦し、設立保護が解除されます。加盟しますか？')}>加盟する</button>}{' '}
+        '進行中の防衛戦にも自動参戦し、交戦すると設立保護が解除されます。加盟しますか？')}>加盟する</button>}{' '}
       <button class="btn" disabled={disabled} onClick={() => act({action:'respond', invite_id:i.id, accept:false})}>辞退</button></>}
     </div>;
   });
@@ -218,7 +218,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
             {alliances.map(a => <option key={a.id} value={a.id}>{a.name}（{a.members.length}勢力）</option>)}
           </select>
           <button class="btn" disabled={!!reason} onClick={() => selected && act({action:'apply', alliance_id:selected.id},
-            `「${selected.name}」に加盟申請しますか？承認されると加盟し、同盟国が侵略されると自動参戦して設立保護が解除されます。`)}>加盟申請</button>
+            `「${selected.name}」に加盟申請しますか？承認されると進行中の防衛戦にも自動参戦し、交戦すると設立保護が解除されます。`)}>加盟申請</button>
         </div>
         {reason && <p>{reason}</p>}
         <p class="muted-note">申請は1件まで。加盟枠は予約されません。</p>

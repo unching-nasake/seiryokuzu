@@ -463,6 +463,8 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut invitation_alliance = own;
     let mut recipient = None;
     let mut join = None;
+    let mut defense_started = false;
+    let mut broken = Vec::new();
     let mut before = None;
     let private = matches!(
         action,
@@ -998,7 +1000,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
-        crate::db::wars::merge_related(&mut tx, season, Some(&crate::db::now_rfc3339()), Some(id))
+        crate::db::wars::merge_related(&mut tx, season, Some(&ev_now), Some(id))
             .await.map_err(db_err)?;
         sqlx::query("DELETE FROM alliance_invites WHERE season_id=? AND faction_id=?")
             .bind(season)
@@ -1030,6 +1032,10 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .map_err(db_err)?;
         }
     }
+    if let Some((id, _)) = join {
+        (defense_started, broken) = crate::db::wars::sync_alliance(&mut tx, season, Some(id), &ev_now, ev_tick)
+            .await.map_err(db_err)?;
+    }
     let mut log = PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &summary);
     if let Some(target) = recipient {
         log = log.with_target(target);
@@ -1056,12 +1062,14 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
             .fetch_all(&mut *tx).await.map_err(db_err)?)
     } else { None };
-    let sync = sync_after_exit(state, &mut tx, season, before, None, rules.supply_cut_abandon_ticks > 0)
-        .await.map_err(db_err)?;
+    let sync = if defense_started {
+        plan_alliance_supply(state, &mut tx, season).await.map_err(db_err)?
+    } else {
+        sync_after_exit(state, &mut tx, season, before, None, rules.supply_cut_abandon_ticks > 0)
+            .await.map_err(db_err)?
+    };
     tx.commit().await.map_err(db_err)?;
-    if let Some(plan) = sync {
-        state.board.write().apply_supply_tick_sync_in_place(&plan);
-    }
+    publish_alliance_supply(state, sync);
     if !private {
         state.invalidate_diplomacy_cache();
         if scope_changed { state.invalidate_factions_cache(); }
@@ -1083,12 +1091,13 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
 
     }
 
+    let changed = json!({"type":"alliance_changed","protection_broken_faction_ids":broken}).to_string();
     let event = encode_event_json(if private && request_action {
         r#"{"type":"alliance_requests_changed"}"#
     } else if !scope_changed {
         r#"{"type":"alliance_changed","scope_changed":false}"#
     } else {
-        r#"{"type":"alliance_changed"}"#
+        &changed
     });
     if let Some(users) = audience {
         state.send_event_to_users(&users, event);
@@ -1096,4 +1105,36 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
         state.broadcast_event_frame(event);
     }
     Ok(Json(json!({"ok":true})).into_response())
+}
+
+// 交戦確定と同じTXに補給の復旧を保存し、盤面への適用は呼び出し元のコミット後に限る。
+pub(crate) async fn plan_alliance_supply(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
+) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {
+    if state.board.read().cell_encirclement.is_empty() { return Ok(None); }
+    let (wars, support) = super::abandon::load_supply_diplomacy_in_tx(tx, season).await?;
+    let plan = crate::board::plan_supply_after_diplomacy(
+        &state.board.read(), None, &wars, &support.unwrap_or_default(),
+        state.current_game_rules().supply_cut_abandon_ticks > 0,
+    );
+    crate::db::delete_encirclement_cells_in_tx(tx, season, &plan.removed).await?;
+    crate::db::upsert_encirclement_cells_in_tx(tx, season, &plan.upserts).await?;
+    Ok(Some(plan))
+}
+
+pub(crate) async fn reconcile_alliance_wars(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
+) -> Result<(Option<crate::board::SupplyTickSyncPlan>, Vec<i64>), sqlx::Error> {
+    let (started, broken) = crate::db::wars::sync_alliance(tx, season, None, &crate::db::now_rfc3339(),
+        i64::from(state.current_tick_number())).await?;
+    let plan = if started { plan_alliance_supply(state, tx, season).await? } else { None };
+    Ok((plan, broken))
+}
+
+pub(crate) fn publish_alliance_supply(state: &AppState, plan: Option<crate::board::SupplyTickSyncPlan>) {
+    if let Some(plan) = plan {
+        if state.board.write().apply_supply_tick_sync_in_place(&plan) {
+            state.invalidate_encirclement_cache();
+        }
+    }
 }

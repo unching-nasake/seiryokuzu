@@ -197,3 +197,36 @@ it('各カテゴリが空の場合は件数0と空状態メッセージを表示
   clickTab('protection');
   expect(root.textContent).toContain('現在、保護期間中の勢力はありません。');
 });
+
+it('戦争タブを開いたまま途中加盟・防衛参戦・候補の脱退を反映する', () => {
+  const member = (id: number, attacking: number, joined: number) => ({
+    id, name: '国' + id, attacking, joined, leader: attacking ? 1 : 2,
+    alliance_id: attacking ? 10 : 20, alive: 1, captured: 0, lost: 0,
+  });
+  const show = (joined: boolean) => {
+    const diplomacy: DiplomacyState = {
+      ...sampleDiplomacy, truces: [],
+      wars: [{ war_id: 1, faction_a: 1, faction_b: 2, started_at: '2026-12-01T12:00:00Z' },
+        ...(joined ? [{ war_id: 1, faction_a: 1, faction_b: 4, started_at: '2026-12-02T12:00:00Z' }] : [])],
+      alliances: [
+        { id: 10, name: '甲', color_id: 1, members: joined ? [1, 3] : [1] },
+        { id: 20, name: '乙', color_id: 2, members: joined ? [2, 4] : [2] },
+      ],
+      campaigns: [{
+        id: 1, attacker: 1, defender: 2, started_at: '1', attack_name: '甲', defense_name: '乙',
+        members: [member(1, 1, 1), member(2, 0, 1), member(3, 1, 0), ...(joined ? [member(4, 0, 1)] : [])],
+        waiting: [], offers: [],
+      }],
+    };
+    render(<DiplomacyModal factions={factions} diplomacy={diplomacy} onClose={vi.fn()} />, root as unknown as Element);
+  };
+  show(false);
+  expect(root.textContent).not.toContain('参戦可能性国');
+  show(true);
+  expect(root.textContent).toContain('参戦可能性国（1か国）');
+  expect(root.textContent).toContain('国3未参戦');
+  expect(root.textContent).toContain('国4自動参戦');
+  expect(root.textContent).not.toContain('2001');
+  show(false);
+  expect(root.textContent).not.toContain('参戦可能性国');
+});

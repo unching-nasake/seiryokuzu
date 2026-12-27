@@ -1826,3 +1826,45 @@ async fn bot_campaign_ceasefire_accepts_actual_sender_only() {
     assert_eq!(remaining,if both {vec![]} else {vec![2]});
     }
 }
+
+#[tokio::test]
+async fn late_allies_bot_commits_joint_port_recovery_without_tactics() {
+    let state = setup_multi_faction_state().await;
+    state.game_rules.write().supply_cut_abandon_ticks = 10;
+    let season = state.current_season_id();
+    sqlx::query("INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,?,'X',1)")
+        .bind(season).execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?1,1,1),(?1,1,2)")
+        .bind(season).execute(&state.pool).await.unwrap();
+    crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),season,3,1,"2026").await.unwrap();
+    {
+        let mut b=state.board.write();
+        for i in [505,506,507,605,606,607,705,706,707,406] {
+            let fid=if i==606 {4} else if i==406 {1} else {3};
+            b.cells[i].faction_id=fid;
+            b.cells[i].color_id=fid as u8;
+            b.cells[i].layers=1;
+            b.cells[i].set_core(i==406);
+        }
+        b.cells[506]=Default::default();
+        b.cells[506].terrain=0;
+        b.clear_terrain_topology();
+        let chunks: Vec<_>=(0..b.total_chunks).collect();
+        b.mark_index_dirty_ids(&chunks);
+        b.cell_encirclement.insert(606,crate::board::CellEncirclement{owner_faction_id:4,ticks:9});
+    }
+    sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(?,606,4,9)")
+        .bind(season).execute(&state.pool).await.unwrap();
+    update_config(&state,DebugBotConfig {
+        mode:DebugBotMode::Full, seed:202, war_declare_prob:0.0, ally_join_prob:0.0,
+        ceasefire_prob:0.0, alliance_prob:0.0, alliance_join_prob:1.0, alliance_leave_prob:0.0,
+        diplomacy_interval_steps:1, max_tactical_actions_per_step:0, ..Default::default()
+    });
+    let step=run_step(&state).await.unwrap();
+    assert_eq!(step.strategy.alliances_joined,1);
+    assert!(step.strategy.defense_started);
+    assert!(crate::db::wars::load_pairs(&state.pool,season).await.unwrap().contains(&(3,4)));
+    assert!(!state.board.read().cell_encirclement.contains_key(&606));
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM cell_encirclement WHERE cell_idx=606")
+        .fetch_one(&state.pool).await.unwrap(),0);
+}

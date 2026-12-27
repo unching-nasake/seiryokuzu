@@ -2264,3 +2264,75 @@ async fn restore_legacy_game() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn late_allies_restart_restores_port_before_first_tick() {
+    let schedule = SeasonSchedule::from_rules(crate::board::GameRulesConfig::default());
+    let now = season::cycle_start_utc(1, schedule) + chrono::Duration::hours(1);
+    for frozen in [false,true] {
+        let (dir,cfg) = temp_bootstrap_config("late_defense");
+        let ctx=bootstrap_server_with_clock(cfg.clone(),||now).await.unwrap();
+        let state=&ctx.state;
+        let sid=state.current_season_id();
+        let center={
+            let mut b=state.board.write();
+            let center=b.idx(6,6);
+            for y in 4..=7 {
+                for x in 5..=7 {
+                    let idx=b.idx(x,y);
+                    let fid=match (x,y) { (6,6)=>2, (6,4)=>1, _=>3 };
+                    b.cells[idx]=Default::default();
+                    if (x,y)!=(6,5) {
+                        b.cells[idx].terrain=1;
+                        b.cells[idx].layers=1;
+                        b.cells[idx].color_id=fid as u8;
+                        b.cells[idx].faction_id=fid;
+                        b.cells[idx].set_core(fid!=2);
+                    }
+                    b.mark_chunk_dirty(x,y);
+                }
+            }
+            center
+        };
+        state.flush_dirty_chunks().await.unwrap();
+        let mut tx=state.pool.begin().await.unwrap();
+        for sql in [
+            "INSERT INTO users(id,username,password_hash,faction_id,created_at)
+             SELECT value,value,'h',value,'2026' FROM json_each('[1,2,3]')",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+             SELECT value,?1,value,value,value,'2026' FROM json_each('[1,2,3]')",
+            "INSERT INTO faction_members(faction_id,user_id,joined_at) VALUES(1,1,'2026'),(2,2,'2026'),(3,3,'2026')",
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,?1,'X',1)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?1,1,1)",
+        ] {
+            let mut query=sqlx::query(sql);
+            if sql.contains("?1") { query=query.bind(sid); }
+            query.execute(&mut *tx).await.unwrap();
+        }
+        db::wars::declare(&mut tx,sid,3,1,"2026").await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(?,1,2)")
+            .bind(sid).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(?,?,2,9)")
+            .bind(sid).bind(center as i64).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        if frozen {
+            crate::api::apply_phase_override_change_at(state,Some(SeasonPhase::Frozen),now).await.unwrap();
+        }
+        state.pool.close().await;
+        drop(ctx);
+        let restored=bootstrap_server_with_clock(cfg,||now).await.unwrap();
+        let state=&restored.state;
+        if frozen {
+            assert_eq!(state.board.read().cell_encirclement[&center].ticks,9);
+            assert_eq!(db::wars::load_pairs(&state.pool,sid).await.unwrap().len(),1);
+            crate::api::apply_phase_override_change_at(state,Some(SeasonPhase::Active),now).await.unwrap();
+        }
+        assert_eq!(db::wars::load_pairs(&state.pool,sid).await.unwrap().len(),2);
+        assert!(!state.board.read().cell_encirclement.contains_key(&center));
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM cell_encirclement WHERE cell_idx=?")
+            .bind(center as i64).fetch_one(&state.pool).await.unwrap(),0);
+        state.pool.close().await;
+        drop(restored);
+        let _=std::fs::remove_dir_all(dir);
+    }
+}

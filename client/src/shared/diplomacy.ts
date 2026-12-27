@@ -241,9 +241,10 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
     // 1. 同盟参戦支援
     const activeAllianceByMember = new Map<number, number>();
     for (const m of c.members) {
-      if (!m.alive || !m.joined || !m.alliance_id) continue;
-      if (allianceByFaction.get(m.id) !== m.alliance_id) continue;
-      activeAllianceByMember.set(m.id, m.alliance_id);
+      const aid = allianceByFaction.get(m.id);
+      if (!aid || !m.alive || !m.joined || m.seat_expired || !m.leader) continue;
+      if (m.alliance_id != null && aid !== m.alliance_id) continue;
+      activeAllianceByMember.set(m.id, aid);
     }
     if (activeAllianceByMember.size >= 2) {
       const groups = new Map<string, Set<number>>();
@@ -459,7 +460,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
     if (!me) continue;
 
     // 1. 同盟メンバーとしての参戦・任意参戦
-    if (alliance && !me.seat_expired && me.alliance_id === alliance.id) {
+    if (alliance && !me.seat_expired && me.leader && (me.alliance_id == null || me.alliance_id === alliance.id)) {
       if (!me.joined) {
         if (hasJoinInvitation(c, fid, d)) {
           const { inTruce, atWar } = campaignOpponents(fid, d);
@@ -481,7 +482,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
           }
         }
       } else {
-        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && !m.seat_expired && m.alliance_id === alliance.id && m.id !== fid).map(m => m.id));
+        const sameSide = new Set(c.members.filter(m => m.alive && m.joined && !m.seat_expired && m.leader && alliance.members.includes(m.id) && (m.alliance_id == null || m.alliance_id === alliance.id) && m.id !== fid).map(m => m.id));
         const enemies = new Set<number>();
         for (const w of pairs) {
           if (w.faction_a === fid) enemies.add(w.faction_b);

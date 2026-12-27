@@ -98,6 +98,17 @@ async fn declaration_after_alliance_joins_an_existing_front_without_new_round() 
         "SELECT faction_b,war_id FROM diplomacy_wars ORDER BY faction_b",
     ).fetch_all(&mut *db).await.unwrap();
     assert_eq!(pairs, vec![(2,first),(3,second)]);
+    let now = "2026-12-27T01:02:03Z";
+    sqlx::query("UPDATE timelapse_events SET created_at=? WHERE kind='war_declared' AND faction_b=3")
+        .bind(now).execute(&mut *db).await.unwrap();
+    assert_eq!(wars::list(&mut *db,1).await.unwrap()[0]["started_at"],"2027");
+    sqlx::query("UPDATE campaigns SET started_at='1' WHERE id=?").bind(second).execute(&mut *db).await.unwrap();
+    assert_eq!(wars::list(&mut *db,1).await.unwrap()[0]["started_at"],now);
+    sqlx::query("DELETE FROM diplomacy_wars WHERE war_id=?").bind(second).execute(&mut *db).await.unwrap();
+    let list = wars::list(&mut *db,1).await.unwrap();
+    assert_eq!(list[0]["group_info"]["archived"][0]["started_at"],now);
+    sqlx::query("UPDATE timelapse_events SET faction_b=2 WHERE faction_b=3").execute(&mut *db).await.unwrap();
+    assert_eq!(wars::list(&mut *db,1).await.unwrap()[0]["group_info"]["archived"][0]["started_at"],"1");
 }
 
 #[tokio::test]

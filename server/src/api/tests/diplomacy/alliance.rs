@@ -676,6 +676,145 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
 }
 
 #[tokio::test]
+async fn late_allies_frozen_board_resumes_once() {
+    for same in [true,false] {
+        let (state, _, _) = alliance_fixture().await;
+        crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,1,"2026").await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2)")
+            .execute(&state.pool).await.unwrap();
+        *state.phase_override.write()=Some(SeasonPhase::Frozen);
+        *state.pending_alliance_sync.write()=Some((1,state.map_generation.load(Ordering::Acquire)));
+        if !same { state.map_generation.fetch_add(1,Ordering::SeqCst); }
+        assert_eq!(crate::db::wars::load_pairs(&state.pool,1).await.unwrap().len(),1);
+        for phase in [SeasonPhase::Active,SeasonPhase::Frozen,SeasonPhase::Active] {
+            let result=crate::api::apply_phase_override_change_with_clock(&state,Some(phase),chrono::Utc::now).await.unwrap();
+            assert_eq!(result,phase);
+            assert_eq!(crate::db::wars::load_pairs(&state.pool,1).await.unwrap().len(),if same {2} else {1});
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM timelapse_events WHERE kind='war_joined'")
+                .fetch_one(&state.pool).await.unwrap(),i64::from(same));
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_allies_supply_recovery_is_atomic() {
+    for (port, wait, rollback) in [(true,false,false),(false,false,false),(true,true,false),(true,false,true)] {
+        let (state, _, _) = alliance_fixture().await;
+        state.game_rules.write().supply_cut_abandon_ticks = 10;
+        crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,1,"2026").await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2)")
+            .execute(&state.pool).await.unwrap();
+        if wait {
+            sqlx::query("INSERT INTO diplomacy_truces VALUES(1,2,3,10,'2026')").execute(&state.pool).await.unwrap();
+        }
+        {
+            let mut b = state.board.write();
+            for i in [505,506,507,605,606,607,705,706,707,406] {
+                let fid = if i==606 {2} else if i==406 {1} else {3};
+                b.cells[i].faction_id=fid;
+                b.cells[i].color_id=fid as u8;
+                b.cells[i].layers=1;
+                b.cells[i].set_core(i==406 && port);
+            }
+            b.cells[506]=Default::default();
+            b.cells[506].terrain=0;
+            b.clear_terrain_topology();
+            let chunks: Vec<_> = (0..b.total_chunks).collect();
+            b.mark_index_dirty_ids(&chunks);
+            b.cell_encirclement.insert(606,crate::board::CellEncirclement { owner_faction_id:2,ticks:9 });
+        }
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,606,2,9)")
+            .execute(&state.pool).await.unwrap();
+        let mut tx=state.pool.begin().await.unwrap();
+        let (plan,_)=alliances::reconcile_alliance_wars(&state,&mut tx,1).await.unwrap();
+        assert_eq!(state.board.read().cell_encirclement[&606].ticks,9);
+        if rollback { tx.rollback().await.unwrap(); } else {
+            tx.commit().await.unwrap();
+            alliances::publish_alliance_supply(&state,plan);
+        }
+        let expected=(!port || wait || rollback).then_some(9);
+        assert_eq!(state.board.read().cell_encirclement.get(&606).map(|e|e.ticks),expected);
+        assert_eq!(sqlx::query_scalar::<_,u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=606")
+            .fetch_optional(&state.pool).await.unwrap(),expected);
+    }
+}
+
+#[tokio::test]
+async fn late_allies_solo_support_keeps_original_representative() {
+    use crate::db::support;
+    let (state, addr, generation) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,2,3,"2026").await.unwrap();
+    let run = |t, action| alliance_op(&state, addr, &generation, t, action);
+    assert!(support::for_action(&state.pool,1,2,3).await.unwrap().is_none());
+    assert_eq!(run("tok_y", AllianceAction::Apply { alliance_id:1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", AllianceAction::Review { request_id:1, approve:true }).await.status(), StatusCode::OK);
+    assert!(support::for_action(&state.pool,1,2,3).await.unwrap().is_none());
+    let res = change_campaign(ConnectInfo("192.0.2.33:3210".parse().unwrap()), State(state.clone()),
+        auth_headers("tok_x"), Path(war), Json(WarAction::Join {
+            expected_immediate:Some(vec![3]), expected_waiting:Some(vec![]),
+        })).await;
+    assert_eq!(res.status(),StatusCode::OK);
+    let all = support::load(&state.pool,1,&Default::default()).await.unwrap();
+    for fid in [1,2] {
+        assert!(support::for_action(&state.pool,1,fid,3).await.unwrap().unwrap().contains(&(3-fid)));
+        assert_eq!(&*all[&(fid,3)], &[1,2]);
+        let local = support::for_faction(&state.pool,1,fid).await.unwrap();
+        assert!(local[&(fid,3)].contains(&(3-fid)));
+    }
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT representative FROM war_roster WHERE fid=2")
+        .fetch_one(&state.pool).await.unwrap(),2);
+    sqlx::query("DELETE FROM alliance_members WHERE faction_id=1").execute(&state.pool).await.unwrap();
+    assert!(support::for_action(&state.pool,1,2,3).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn late_allies_wait_invalidates_only_unsigned_offer() {
+    use WarAction::*;
+    let (state, addr, generation) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,1,"2026").await.unwrap();
+    let op = |token: &str, action| change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+    );
+    assert_eq!(op("tok_z", Propose).await.status(), StatusCode::OK);
+    sqlx::query("INSERT INTO diplomacy_truces VALUES(1,2,3,5,'2026')").execute(&state.pool).await.unwrap();
+    let run = |t, action| alliance_op(&state, addr, &generation, t, action);
+    assert_eq!(run("tok_y", AllianceAction::Apply { alliance_id:1 }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", AllianceAction::Review { request_id:1, approve:true }).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", Respond { offer_id:1, accept:true }).await.status(), StatusCode::CONFLICT);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_wait").fetch_one(&state.pool).await.unwrap(),1);
+    assert_eq!(op("tok_z", Propose).await.status(), StatusCode::OK);
+    assert_eq!(op("tok_x", Respond { offer_id:2, accept:true }).await.status(), StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM signed_schedule_pairs").fetch_one(&state.pool).await.unwrap(),2);
+}
+
+#[tokio::test]
+async fn late_allies_approval_updates_cached_campaign_and_defends_against_solo() {
+    use AllianceAction::*;
+    for attacking in [true, false] {
+        let (state, addr, generation) = alliance_fixture().await;
+        let (a, b) = if attacking { (1, 3) } else { (3, 1) };
+        let war = crate::db::wars::declare(
+            &mut *state.pool.acquire().await.unwrap(), 1, a, b, &crate::db::now_rfc3339(),
+        ).await.unwrap();
+        let read = || async {
+            let response = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        assert_eq!(read().await["campaigns"][0]["members"].as_array().unwrap().len(), 2);
+        let run = |t, action| alliance_op(&state, addr, &generation, t, action);
+        assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+        assert_eq!(run("tok_x", Review { request_id: 1, approve: true }).await.status(), StatusCode::OK);
+        let data = read().await;
+        let members = data["campaigns"][0]["members"].as_array().unwrap();
+        let late = members.iter().find(|m| m["id"] == 2).unwrap();
+        assert_eq!(late["joined"], i64::from(!attacking));
+        assert_eq!(data["wars"].as_array().unwrap().len(), if attacking { 1 } else { 2 });
+        assert_eq!(crate::db::wars::has_invitation(&state.pool, 1, 2, Some(war), Some(3)).await.unwrap(), attacking);
+    }
+}
+
+#[tokio::test]
 async fn alliance_approval_rechecks_generation_role_war_and_cooldown() {
     use AllianceAction::*;
     let (state, addr, generation) = alliance_fixture().await;

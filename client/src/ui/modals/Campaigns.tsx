@@ -129,7 +129,8 @@ export function worldCampaigns(campaigns: Campaign[]) {
     for (const c of [...info.archived, ...live]) {
       for (const m of c.members) {
         const prev = members.get(m.id);
-        const entry = prev?.joined && !m.joined ? prev : m;
+        const entry = prev && !m.joined && (prev.joined ||
+          (prev.alive && prev.leader && (!m.alive || !m.leader))) ? prev : m;
         members.set(m.id, {
           ...entry, captured: (prev?.captured ?? 0) + m.captured, lost: (prev?.lost ?? 0) + m.lost,
         });
@@ -144,14 +145,24 @@ export function worldCampaigns(campaigns: Campaign[]) {
   });
 }
 
-function CampaignTimeline({ campaign, sources }: { campaign: Campaign; sources: Campaign[] }) {
+// 旧データでは開戦日時にシーズン番号が保存され、Date が "1" を2001年と解釈する。
+export function campaignStart(c: Campaign, wars: DiplomacyState['wars']) {
+  if (!/^\d+$/.test(c.started_at)) return c.started_at;
+  return c.history?.[0]?.at ?? wars.find(w => w.war_id === c.id && !/^\d+$/.test(w.started_at) &&
+    w.faction_a === Math.min(c.attacker, c.defender) &&
+    w.faction_b === Math.max(c.attacker, c.defender))?.started_at ?? '';
+}
+
+function CampaignTimeline({ campaign, sources, pairs }: {
+  campaign: Campaign; sources: Campaign[]; pairs: ReturnType<typeof groupWarsByCampaignId>;
+}) {
   const merged = sources.length > 1;
   const events = (c: Campaign, parentEvent: boolean) => {
     const name = (id: number) => c.members.find(m => m.id === id)?.name ?? '#' + id;
     const opening = `${name(c.attacker)} → ${name(c.defender)} 開戦`;
     // 開戦と同時に統合した戦線には独立した戦争名がない。
     if (!c.history?.length) {
-      return [{ at: c.started_at, label: opening, title: '', promoted: false, source: c.id, parentEvent }];
+      return [{ at: campaignStart(c, pairs.get(c.id) ?? []), label: opening, title: '', promoted: false, source: c.id, parentEvent }];
     }
     return c.history.map((event, i) => {
       const { title } = campaignTitle(c, event);
@@ -291,6 +302,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
     // 勢力画面の単独戦は従来の個別停戦欄で扱う（ただし保護国防衛戦は戦役カードで表示する）。
     const hasProtectorateDefense = c.members.some(m => m.protectorate_id != null);
     if (actor && c.attack_name == null && c.defense_name == null && !hasProtectorateDefense) return null;
+    const startedAt = campaignStart(sources[0], pairs.get(sources[0].id) ?? []);
     const ids = new Set(sources.map(s => s.id));
     const defenders = new Set(sources.map(s => s.defender));
     const attackers = new Set(sources.map(s => s.attacker));
@@ -336,10 +348,18 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
         otherWars.add(b.id);
       }
     }
+    // 統合戦争では、現在も参戦権のある戦線が一つでも残っている国だけを候補にする。
+    const eligible = new Set<number>();
+    for (const source of sources) {
+      for (const m of source.members) {
+        if (!m.joined && m.alive && m.leader && hasJoinInvitation(source, m.id, diplomacy)) eligible.add(m.id);
+      }
+    }
     const side = (attacking: boolean) => {
       const primary = attacking ? c.attacker : c.defender;
       const primaries = attacking ? attackers : defenders;
-      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, primary));
+      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, primary)
+        .filter(m => m.joined || eligible.has(m.id)));
       if (primaries.size > 1) {
         visible.sort((a, b) => Number(primaries.has(b.id)) - Number(primaries.has(a.id)));
       }
@@ -389,12 +409,12 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
           <span class="war-col-defender">{latest.defense_alliance
             ? heading.right + '（' + [...defenders].map(name).join('・') + '）' : name(c.defender)}</span>
         </span>}
-        <span class="muted-note">{new Date(c.started_at).toLocaleString('ja-JP')} 開戦</span>
+        <span class="muted-note">{startedAt ? new Date(startedAt).toLocaleString('ja-JP') + ' 開戦' : '開戦日時不明'}</span>
       </div>
       <WarCaptureBar variant="world" leftCount={attack} rightCount={defense}
         leftText={`侵略側 奪取 ${attack.toLocaleString()} マス`} rightText={`防衛側 奪取 ${defense.toLocaleString()} マス`} />
       <div class="campaign-sides">{side(true)}{side(false)}</div>
-      {(heading || c.parent_id != null) && <CampaignTimeline campaign={c} sources={sources} />}
+      {(heading || c.parent_id != null) && <CampaignTimeline campaign={c} sources={sources} pairs={pairs} />}
       <details>
         <summary>勢力別戦績・交戦相手</summary>
         {members.filter(m => m.joined).map(m => <div class="campaign-result" key={m.id}>

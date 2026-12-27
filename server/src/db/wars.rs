@@ -265,7 +265,7 @@ pub async fn declare_with_protection_changes(
         return Err(sqlx::Error::RowNotFound);
     }
     let war=sqlx::query("INSERT INTO campaigns(season_id,origin,target,started_at,attack_name,defense_name)
-        SELECT ?,?,?,?,
+        SELECT ?1,?2,?3,?4,
           (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2)),
           (SELECT name FROM alliances WHERE id=(SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?3))")
         .bind(season).bind(attacker).bind(defender).bind(now).execute(&mut *db).await?.last_insert_rowid();
@@ -327,7 +327,7 @@ pub async fn declare_with_protection_changes(
             .await?;
         }
     }
-    let (joined_count, broken) = join(db, war, attacker, now).await?;
+    let (joined_count, broken) = join(db, war, attacker, now, false).await?;
     let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT attack_name, defense_name FROM campaigns WHERE id = ?",
     )
@@ -439,15 +439,28 @@ pub async fn join_invited_with_protection_changes(
     now: &str,
     tick: i64,
 ) -> Result<Option<Vec<i64>>, sqlx::Error> {
-    // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
+    // 宣戦国の脱退後も、有効な加盟席には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
     if !eligible {
         return Ok(None);
     }
+    let (joined, broken) = enter_war(db, season, war, fid, now, tick, false).await?;
+    if joined {
+        alliance::sync_front(db, season, war, fid, now, tick).await?;
+        Ok(Some(broken))
+    } else {
+        Ok(None)
+    }
+}
+
+async fn enter_war(
+    db: &mut SqliteConnection, season: i64, war: i64, fid: i64,
+    now: &str, tick: i64, auto_defense: bool,
+) -> Result<(bool, Vec<i64>), sqlx::Error> {
     let before = active_factions(db, war).await?;
-    let (joined_count, broken) = join(db, war, fid, now).await?;
+    let (joined_count, broken) = join(db, war, fid, now, auto_defense).await?;
     if joined_count == 0 {
-        return Ok(None);
+        return Ok((false, broken));
     }
     let after = active_factions(db, war).await?;
     let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
@@ -467,7 +480,7 @@ pub async fn join_invited_with_protection_changes(
     let payload = serde_json::json!({
         "faction_id": fid,
         "war_id": war,
-        "reason": "invited",
+        "reason": if auto_defense { "alliance_defense" } else { "invited" },
         "targets": targets,
         "entrants": entrants,
     });
@@ -482,7 +495,7 @@ pub async fn join_invited_with_protection_changes(
         now,
     )
     .await?;
-    Ok(Some(broken))
+    Ok((true, broken))
 }
 
 // 参戦操作と盤面の宣戦判定で同じ資格条件を使う（攻撃側同盟国・防衛側宗主国同盟国の双方に対応）。
@@ -516,6 +529,7 @@ async fn join(
     war: i64,
     joiner: i64,
     now: &str,
+    auto_defense: bool,
 ) -> Result<(u64, Vec<i64>), sqlx::Error> {
     let joiner_attacking: bool = sqlx::query_scalar(
         "SELECT attacking FROM war_members WHERE war_id=?1 AND fid=?2",
@@ -554,7 +568,8 @@ async fn join(
         .await?
         .rows_affected();
     let mut broken = Vec::new();
-    if n > 0 {
+    // 防衛側の途中加盟は、全相手が停戦中でも待機に入る。単独の宣戦国も待機先に含める。
+    if n > 0 || auto_defense {
         let insert_wait_sql = format!(
             "INSERT OR IGNORE INTO war_wait(war_id,attacker,defender)
              SELECT d.war_id,
@@ -565,31 +580,36 @@ async fn join(
              JOIN diplomacy_truces t ON t.season_id=c.season_id
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
              WHERE d.war_id=?1 AND d.attacking!=?3 AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
-               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+               AND ((d.protectorate_id IS NULL AND (d.alliance_id IS NOT NULL OR (?4 AND d.seat IS NULL))) OR d.protectorate_active)
                AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
         );
-        sqlx::query(sqlx::AssertSqlSafe(insert_wait_sql))
+        let waiting = sqlx::query(sqlx::AssertSqlSafe(insert_wait_sql))
             .bind(war)
             .bind(joiner)
             .bind(joiner_attacking)
+            .bind(auto_defense)
             .execute(&mut *db)
-            .await?;
+            .await?.rows_affected();
+        // 未参戦席には既存の交戦・待機がない。署名済みの予約は対象を固定したまま残す。
+        if n > 0 || waiting > 0 {
+            sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND EXISTS(
+              SELECT 1 FROM joint_fronts WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)
+                AND rep_a IN (sender,recipient) AND rep_b IN (sender,recipient))")
+                .bind(war).bind(joiner).execute(&mut *db).await?;
+        }
         sqlx::query("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?")
             .bind(war)
             .bind(joiner)
             .execute(&mut *db)
             .await?;
+    }
+    if n > 0 {
         broken = sqlx::query_scalar("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
              (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1) RETURNING id")
             .bind(war).fetch_all(&mut *db).await?;
         broken.sort_unstable();
-        sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND EXISTS(
-          SELECT 1 FROM war_joint WHERE war_id=?1 AND ?2 IN (faction_a,faction_b)
-            AND rep_a IN (sender,recipient) AND rep_b IN (sender,recipient))")
-            .bind(war).bind(joiner)
-            .execute(&mut *db)
-            .await?;
+
     }
     Ok((n, broken))
 }
@@ -647,7 +667,7 @@ pub async fn resume_detail(
         let now = super::now_rfc3339();
         let resume_sql = format!(
             "INSERT OR IGNORE INTO diplomacy_wars(season_id,faction_a,faction_b,attacker_faction_id,started_at,war_id)
-            SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
+            SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM war_roster d JOIN war_roster x ON x.war_id=d.war_id
             WHERE d.war_id=?6 AND d.fid IN (?2,?3) AND d.attacking=0 AND d.alive
               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
               AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=?1 AND ef.id=d.fid AND ef.is_extinct=0)
@@ -697,7 +717,9 @@ impl Resumption {
     // Tick 内の一括停戦で取り消されなかった交戦だけを録画する。
     pub async fn record_event(self, db: &mut SqliteConnection, season: i64, tick: i64) -> Result<(), sqlx::Error> {
         if self.joining {
-            record_participation(db, self.war, &super::now_rfc3339(), &[self.defender]).await?;
+            let now = super::now_rfc3339();
+            record_participation(db, self.war, &now, &[self.defender]).await?;
+            alliance::sync_front(db, season, self.war, self.defender, &now, tick).await?;
         }
         let payload = serde_json::json!({
             "faction_id": self.defender,
@@ -771,6 +793,8 @@ async fn save_event(
 }
 
 mod groups;
+mod alliance;
+pub(crate) use alliance::sync_alliance;
 pub(crate) use groups::merge_related;
 
 async fn record_participation(
@@ -791,8 +815,24 @@ pub async fn list<'e>(
 ) -> Result<Vec<Value>, sqlx::Error> {
     // SQLite のサブクエリ境界では JSON の型情報が失われるため、配列を明示する。
     // v33 の既存トリガーが保存した history / members は配列・文字列の両方を読み取る。
-    let rows=sqlx::query_scalar::<_,String>("SELECT json_object(
-        'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',c.started_at,
+    // 開戦と同時に統合された旧戦線だけ、固有の宣戦記録を読み取り時に補う。
+    // 正常な日時にはイベントを検索しない。元データや停戦確認用の日時は更新しない。
+    let rows=sqlx::query_scalar::<_,String>("WITH declarations AS MATERIALIZED (
+        SELECT faction_a,faction_b,json_extract(payload_json,'$.war_id') wid,
+               CASE WHEN count(*)=1 AND julianday(created_at) IS NOT NULL AND created_at LIKE '____-__-__T%'
+                    THEN created_at END opened
+        FROM timelapse_events
+        WHERE season_id=?1 AND kind='war_declared' AND json_valid(payload_json)
+          AND json_extract(payload_json,'$.attacker')=faction_a
+          AND json_extract(payload_json,'$.defender')=faction_b
+        GROUP BY faction_a,faction_b,json_extract(payload_json,'$.war_id')
+    )
+    SELECT json_object(
+        'id',c.id,'attacker',c.origin,'defender',c.target,'started_at',
+        CASE WHEN c.started_at=cast(?1 AS TEXT) AND g.parent IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)
+             THEN coalesce((SELECT opened FROM declarations WHERE wid=c.id AND faction_a=c.origin AND faction_b=c.target),c.started_at)
+             ELSE c.started_at END,
         'attack_name',c.attack_name,'defense_name',c.defense_name,
         'history',json((SELECT json_group_array(json(event)) FROM
             (SELECT event FROM campaign_events WHERE war_id=c.id ORDER BY id))),
@@ -803,6 +843,11 @@ pub async fn list<'e>(
           'history',json((SELECT json_group_array(json(event)) FROM
              (SELECT event FROM campaign_events WHERE war_id=-g.parent ORDER BY id))),
           'archived',json((SELECT json_group_array(json_replace(archived,
+             '$.started_at',CASE WHEN archived->>'$.started_at'=cast(?1 AS TEXT)
+               AND json_array_length(json_extract(archived,'$.history'))=0
+               THEN coalesce((SELECT opened FROM declarations WHERE wid=campaign_groups.war_id
+                    AND wid=archived->>'$.id' AND faction_a=archived->>'$.attacker' AND faction_b=archived->>'$.defender'),
+                    archived->>'$.started_at') ELSE archived->>'$.started_at' END,
              '$.history',json(json_extract(archived,'$.history')),
              '$.members',json(json_extract(archived,'$.members')))) FROM campaign_groups
              WHERE parent=g.parent AND archived IS NOT NULL))) END,
@@ -833,7 +878,7 @@ pub async fn list<'e>(
         'offers',json((SELECT json_group_array(json_object('id',war_offers.id,'from',sender,'to',recipient,
           'expires_in',expires_tick-ticks,'effective_in',effective_tick-ticks)) FROM war_offers CROSS JOIN membership_clock WHERE war_id=c.id)))
         FROM campaigns c LEFT JOIN campaign_groups g ON g.war_id=c.id
-          WHERE c.season_id=? AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
+          WHERE c.season_id=?1 AND (g.parent IS NOT NULL OR c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL
           OR EXISTS(SELECT 1 FROM campaign_history WHERE war_id=c.id)
           OR EXISTS(SELECT 1 FROM war_members WHERE war_id=c.id AND protectorate_id IS NOT NULL)) ORDER BY c.id DESC")
         .bind(season).fetch_all(exec).await?;

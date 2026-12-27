@@ -383,6 +383,10 @@ async fn run_step_checked_inner(
     .await
     .map_err(|e| DebugBotStepError::Internal(format!("debug_bot 自動塗り方針更新失敗: {e}")))?;
 
+    let defense_supply = if strategy_report.defense_started {
+        crate::api::plan_alliance_supply(state, &mut tx, season_id).await
+            .map_err(|e| DebugBotStepError::Internal(format!("同盟防衛の補給同期失敗: {e}")))?
+    } else { None };
     let tactical_plan = if need_tactics_economy {
         let econ_for_tactics = econ_cache.get_or_compute(state, &dip.wars_u16, &dip.prot_u16);
         run_tactical_step(
@@ -432,6 +436,7 @@ async fn run_step_checked_inner(
         .await
         .map_err(|e| DebugBotStepError::Internal(format!("debug_bot TXコミット失敗: {e}")))?;
 
+    crate::api::publish_alliance_supply(state, defense_supply);
     // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・開発度・版を更新し、解放後に WS 配信する
     if !tactical_plan.cell_diffs.is_empty() || !tactical_plan.dev_diffs.is_empty() {
         let dev_ver = publish_tactical_board(state, &tactical_plan);
@@ -532,7 +537,8 @@ async fn run_step_checked_inner(
         }
         if alliance_changed {
             state.broadcast_event_frame(crate::protocol::encode_event_json(
-                r#"{"type":"alliance_changed"}"#,
+                &serde_json::json!({"type":"alliance_changed",
+                    "protection_broken_faction_ids":strategy_report.defense_broken}).to_string(),
             ));
         }
         if protectorate_changed {

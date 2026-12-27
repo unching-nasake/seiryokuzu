@@ -232,9 +232,26 @@ pub(crate) async fn apply_phase_override_change_with_clock_and_session(
             .await
             .map_err(|e| api_internal_err("Tick補完禁止境界保存失敗", e))?;
     }
+    let pending = *state.pending_alliance_sync.read();
+    let restore = next_phase == SeasonPhase::Active &&
+        pending == Some((season_id, state.map_generation.load(Ordering::Acquire)));
+    let recovered = if restore {
+        Some(super::reconcile_alliance_wars(&state, &mut tx, season_id).await
+            .map_err(|e| api_internal_err("同盟戦の再開失敗", e))?)
+    } else { None };
     tx.commit()
         .await
         .map_err(|e| api_internal_err("フェーズ設定コミット失敗", e))?;
+    if next_phase == SeasonPhase::Active {
+        *state.pending_alliance_sync.write() = None;
+    }
+    if let Some((plan, broken)) = recovered {
+        super::publish_alliance_supply(&state, plan);
+        state.invalidate_factions_cache();
+        state.broadcast_event_frame(crate::protocol::encode_event_json(&serde_json::json!({
+            "type":"alliance_changed", "protection_broken_faction_ids":broken
+        }).to_string()));
+    }
 
     // DB コミット成功後にインメモリ状態反映と tick_sync ブロードキャストをロック保持のまま一括完了させる
     *state.phase_override.write() = next_ov;
