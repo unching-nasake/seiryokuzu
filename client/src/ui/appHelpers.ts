@@ -245,7 +245,6 @@ export const USER_DEPENDENT_EVENT_TYPES = new Set([
   'core_attacked',
   'encirclement_captured',
   'faction_settings_updated',
-  'auto_paint_executed',
   'faction_created',
   'faction_deleted',
   'faction_updated',

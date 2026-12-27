@@ -116,17 +116,17 @@ describe('useGameWorkers 統合ヘルパ', () => {
     expect(res.logicMessage).toBeNull();
   });
 
-  it('USER_DEPENDENT_EVENT_TYPES に起動直後ドロップ防止対象イベントが含まれる', () => {
+  it('USER_DEPENDENT_EVENT_TYPES に起動直後ドロップ防止対象イベントが含まれ、通知不要な auto_paint_executed は含まれない', () => {
     for (const ev of [
       'encirclement_captured',
       'core_attacked',
-      'auto_paint_executed',
       'war_declared',
       'cession_proposed',
       'faction_join_request_created',
     ]) {
       expect(USER_DEPENDENT_EVENT_TYPES.has(ev)).toBe(true);
     }
+    expect(USER_DEPENDENT_EVENT_TYPES.has('auto_paint_executed')).toBe(false);
   });
 
   it('タイムラプス表示中はライブ勢力更新が来ても撮影当時の勢力代表色を維持する', () => {
