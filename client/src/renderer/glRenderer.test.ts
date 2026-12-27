@@ -2103,6 +2103,24 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('50万セルの連続OOMでは選択アニメーション中も再確保を一度に制限する', () => {
+    const mock = createMockGl();
+    const r = new BoardGLRenderer(createMockCanvas(mock.gl).canvas, 1000, 500);
+    r.overlayMode = 7;
+    r.highlightFactionId = 1;
+    const dev = new Uint8Array(500000);
+    mock.texImage2D.mockClear();
+    mock.nextTexImageError = 0x0505;
+    expect(r.uploadDevFull(dev, 1000, 500, 1)).toBe(false);
+    mock.nextTexImageError = 0x0505;
+    for (let frame = 1; frame <= 8; frame++) flushFrames(frame * 16);
+    expect(mock.texImage2D).toHaveBeenCalledTimes(2);
+    expect(r.isDevTextureReady(1000, 500)).toBe(false);
+    expect(r.uploadDevFull(dev, 1000, 500, 1)).toBe(true);
+    expect(r.isDevTextureReady(1000, 500)).toBe(true);
+    r.dispose();
+  });
+
   it('通常表示の復旧後に初めて開発度を割り当てる際のOOMを検出し再試行する', () => {
     vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
     const mock = createMockGl();

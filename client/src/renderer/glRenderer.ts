@@ -59,7 +59,7 @@ export class BoardGLRenderer {
   private devTex!: WebGLTexture;
   private devTexWidth = 1;
   private devTexHeight = 1;
-  private devRetryRequested = false;
+  private devRetryState: 'idle' | 'scheduled' | 'blocked' = 'idle';
   private pendingDevFull = false;
   private pendingDevRects: UploadRect[] = [];
   private lastDevCells: Uint8Array | null = null;
@@ -228,6 +228,7 @@ export class BoardGLRenderer {
   public set overlayMode(v: OverlayMode) {
     if (this._overlayMode !== v) {
       this._overlayMode = v;
+      this.devRetryState = 'idle';
       this.requestRender();
     }
   }
@@ -1859,7 +1860,7 @@ export class BoardGLRenderer {
   };
 
   private render(elapsedSec: number, uploadOnly: boolean): true | undefined {
-    if (this._overlayMode === 7 && this.lastDevCells && !document.hidden) {
+    if (this._overlayMode === 7 && this.lastDevCells && !document.hidden && this.devRetryState !== 'blocked') {
       const gen = this.lastDevBufferGen ?? undefined;
       if (this.pendingDevFull || this.pendingDevRects.length) uploadOnly = false;
       if (this.pendingDevFull) {
@@ -1974,7 +1975,8 @@ export class BoardGLRenderer {
     gl.uniform1f(this.uZoom, cam.zoom);
     // シェーダーの点滅周波数 (4.0, 6.0, 7.5, 9.0) はすべて 0.5 の倍数のため 4π 周期で折り返し長時間稼働時の float32 精度劣化を防ぐ
     gl.uniform1f(this.uTime, this._reducedMotion ? 0.0 : elapsedSec % (4 * Math.PI));
-    gl.uniform1i(this.uOverlayMode, snapshot?.overlayMode ?? (this._overlayMode === 7 && developmentInvalidated(this.lastDevCells) ? -1 : this._overlayMode));
+    gl.uniform1i(this.uOverlayMode, snapshot?.overlayMode ?? (this._overlayMode === 7 &&
+      (this.devRetryState === 'blocked' || developmentInvalidated(this.lastDevCells)) ? -1 : this._overlayMode));
     gl.uniform1i(this.uShowCoreMarker, this._showCoreMarker ? 1 : 0);
     gl.uniform1i(this.uShowGrid, this._showGrid ? 1 : 0);
     if (snapshot) {
@@ -2066,6 +2068,8 @@ export class BoardGLRenderer {
   ): boolean {
     if (this.disposed) return false;
     if (width <= 0 || height <= 0 || devCells.byteLength < width * height) return false;
+    // 明示的な全量再同期・コンテキスト復旧は自動再試行の上限を解除する。
+    if (!this.renderingFrame) this.devRetryState = 'idle';
     // GL 喪失中でも現行世代の開発度バッファを保持し、復旧時に再転送できるようにする
     this.lastDevCells = devCells;
     this.lastDevWidth = width;
@@ -2123,15 +2127,13 @@ export class BoardGLRenderer {
         this.failContextRecovery('[BoardGLRenderer] 開発度テクスチャの復旧転送に失敗しました:', err);
       } else {
         console.error(err);
-        // 一度だけ自動再試行し、連続失敗時は次の描画要求を待つ。
-        if (!this.devRetryRequested) {
-          this.devRetryRequested = true;
-          this.requestRender();
-        }
+        // 一度だけ自動再試行し、以降は他のアニメーションでも全量転送しない。
+        this.devRetryState = this.devRetryState === 'idle' ? 'scheduled' : 'blocked';
+        this.requestRender();
       }
       return false;
     }
-    this.devRetryRequested = false;
+    this.devRetryState = 'idle';
     this.devTexWidth = width;
     this.devTexHeight = height;
     // GPU 転送に成功した同一の不変スナップショットをそのまま確定写しとして保持する
