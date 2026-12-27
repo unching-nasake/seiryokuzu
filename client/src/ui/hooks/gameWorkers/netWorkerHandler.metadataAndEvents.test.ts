@@ -114,6 +114,23 @@ describe('netWorkerHandler (metadata & events)', () => {
     expect(scheduleJitteredMetadataRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it('割譲確認中は第三国の奪取で再照会し、無関係な塗りでは再照会しない', () => {
+    const refresh = vi.fn();
+    const { deps } = makeDeps({
+      scheduleAutoPaintSummaryRefreshRef: { current: refresh },
+      ceasefirePreviewRef: { current: { from_faction_id: 1, to_faction_id: 2,
+        terms: [{ kind: 'cession', active_spans: [[0,0,0]] }] } as never },
+    });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const change = (ids: number[]) => handler({ data: { type: 'dirtyRect', wsGen: 3,
+      minX: 0, minY: 0, maxX: 0, maxY: 0, hasFactionChange: true, hasTerrainChange: false,
+      changedFactionIds: ids, coreQuotaFactionIds: [] } } as MessageEvent);
+    change([3,4]);
+    expect(refresh).not.toHaveBeenCalled();
+    change([1,3]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('個人・同盟タブでは領有変更で勢力一覧を予約しない', () => {
     const scheduleListFactions = vi.fn();
     const rankingFactionsRef = { current: false };

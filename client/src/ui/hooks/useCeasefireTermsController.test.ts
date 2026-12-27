@@ -231,6 +231,40 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['陣営分裂']);
   });
 
+  it('同一Tickの上限変更を双方向に反映し、409再照会の旧応答を無視する', async () => {
+    const user = makeUser();
+    const snapshot = (max: number) => makeDiplomacy({
+      protectorate_max_subjects: max,
+      protectorates: [{ id: 1, suzerain_faction_id: 2, protectorate_faction_id: 3, created_at: '2026' }],
+      campaigns: [{ id: 77, offers: [{ id: 10, from: 2, to: 1 }] }] as DiplomacyState['campaigns'],
+    });
+    const h = renderHook(user, snapshot(2), 1);
+    const ok = makeDetail({ jointWarId: 77, can_accept: true });
+    const blocked = { ...ok, can_accept: false, accept_block_reasons: ['上限'] };
+    apiMock.getJointCeasefire.mockResolvedValueOnce(ok).mockResolvedValueOnce(blocked).mockResolvedValueOnce(ok);
+    await h.inspectJointCeasefire(77, 2, 10);
+    renderHook(user, snapshot(2), 1);
+    renderHook(user, snapshot(1), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(false);
+    renderHook(user, snapshot(2), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+    renderHook(user, { ...snapshot(2), ceasefire_proposals: [] }, 1);
+    expect(apiMock.getJointCeasefire).toHaveBeenCalledTimes(3);
+    apiMock.getJointCeasefire.mockResolvedValueOnce(blocked);
+    await h.capturePreviewAction(10).reloadJoint();
+    expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['上限']);
+    const late = deferred<CeasefireProposalDetail>();
+    apiMock.getJointCeasefire.mockReturnValueOnce(late.promise).mockResolvedValueOnce(ok);
+    const pending = h.capturePreviewAction(10).reloadJoint();
+    h.closeCeasefirePreview();
+    await h.inspectJointCeasefire(77, 2, 10);
+    late.resolve(blocked);
+    await pending;
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+  });
+
   it('起草後の終戦・同じ相手との再戦に草稿を送信しない', async () => {
     const d = makeDiplomacy();
     const h = renderHook(makeUser(), d, 1);

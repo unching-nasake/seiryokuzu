@@ -53,7 +53,7 @@ import { useCanvasInteraction } from './hooks/useCanvasInteraction';
 import { AppModal, useGameSessionActions } from './hooks/useGameSessionActions';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useMetadataSync } from './hooks/useMetadataSync';
-import { api } from '../shared/api';
+import { api, ApiError } from '../shared/api';
 import { executeRespondCeasefire } from './modals/ceasefireActions';
 import { useCeasefireTermsController } from './hooks/useCeasefireTermsController';
 import { useCessionController } from './hooks/useCessionController';
@@ -1009,6 +1009,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       }
     } catch (err) {
       if (action.current()) addToast((err as Error).message, 'error');
+      if (choice === 'accept' && err instanceof ApiError && err.status === 409) await action.reloadJoint();
     } finally {
       action.busyRef.current = false;
       if (action.current()) setCeasefirePreviewActionBusy(false);
@@ -1514,7 +1515,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       if (cessionEditActiveRef.current) setCessionActionSeq(n => n + 1);
       if (
         (modalRef.current === 'faction' && protectorateTabOpenRef.current) ||
-        ceasefireModalOpenRef.current
+        ceasefireModalOpenRef.current ||
+        ceasefirePreviewRef.current?.terms.some(t => t.kind === 'cession' || t.kind === 'protectorate')
       ) {
         scheduleAutoPaintSummaryRefreshRef.current();
       }
@@ -1829,7 +1831,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         if (
           cessionEditActiveRef.current ||
           (modalRef.current === 'faction' && protectorateTabOpenRef.current) ||
-          ceasefireModalOpenRef.current
+          ceasefireModalOpenRef.current || ceasefirePreviewRef.current
         ) {
           setBoardSummarySeq((n) => n + 1);
         }

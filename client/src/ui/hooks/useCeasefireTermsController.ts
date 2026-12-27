@@ -208,10 +208,29 @@ export function useCeasefireTermsController({
     const viewer = stateRef.current.user;
     const owner = viewer && { id: viewer.id, faction_id: viewer.faction_id, logout_id: viewer.logout_id };
     const session = previewSession.current;
+    const original = ceasefirePreviewRef.current;
     const current = () => !unmountedRef.current && previewSession.current === session &&
       sameViewer(owner, stateRef.current.user) && ceasefirePreviewRef.current?.id === id &&
       !ceasefirePreviewRef.current.is_scheduled;
     return {
+      // 409 は同一 Tick のルール変更でも返る。表示を切り替えた後の応答は捨てる。
+      reloadJoint: async () => {
+        if (!current() || !original?.jointWarId || !owner) return;
+        const gen = ++fetchGenRef.current;
+        const partner = original.from_faction_id === owner.faction_id
+          ? original.to_faction_id : original.from_faction_id;
+        try {
+          const detail = await api.getJointCeasefire(original.jointWarId, partner, id);
+          if (current() && gen === fetchGenRef.current && detail.id === id &&
+              detail.jointWarId === original.jointWarId && detail.from_faction_id === original.from_faction_id &&
+              detail.to_faction_id === original.to_faction_id) refreshPendingPreview(detail);
+        } catch (err) {
+          if (current() && gen === fetchGenRef.current) {
+            closeCeasefirePreview();
+            addToast(err instanceof Error ? err.message : '停戦条件の再確認に失敗しました', 'error');
+          }
+        }
+      },
       busyRef: session,
       current,
       close: () => { if (current()) closeCeasefirePreview(); },
@@ -329,7 +348,8 @@ export function useCeasefireTermsController({
         boardSyncSeq, diplomacy.clock_ticks, diplomacy.wars.map(w => [w.faction_a, w.faction_b]),
         diplomacy.protectorates?.map(p => [p.id, p.suzerain_faction_id, p.protectorate_faction_id]),
         diplomacy.alliances?.map(a => [a.id, a.members]),
-        diplomacy.ceasefire_proposals, diplomacy.ceasefire_schedules,
+        diplomacy.protectorate_max_subjects, diplomacy.protectorate_rejoin_cooldown_ticks,
+        ceasefirePreview.jointWarId ? null : diplomacy.ceasefire_proposals.find(p => p.id === ceasefirePreview.id)?.terms_version,
         diplomacy.protectorate_suzerain_rank_limit, diplomacy.protectorate_rejoin_remaining_ticks,
       ])
     : null;

@@ -526,6 +526,20 @@ function finalizeDirtyRectUpdate(
   }
   // 包囲・補給の更新で既に立ったフラグも拾う。盤面の予約は転送側に任せる。
   if (params.labelDirtyRef.current) renderer.requestOverlayFrame();
+  // 旧領有者も通知されるため、第三国による割譲対象の奪取も拾える。
+  // 順位制限がある保護国化では第三国の領土・中核変化も順位に影響する。
+  const preview = params.ceasefirePreviewRef?.current;
+  if (preview && !msg.repackOnly && !msg.recolorOnly) {
+    const ids = msg.changedFactionIds;
+    const terrain = msg.hasTerrainChange === true;
+    const parties = !ids?.length || ids.includes(preview.from_faction_id) || ids.includes(preview.to_faction_id);
+    const rank = (params.stateRef.current.diplomacy?.protectorate_suzerain_rank_limit ?? 5) > 0;
+    if ((terrain || msg.hasFactionChange !== false || ids?.length) && preview.terms.some(t =>
+        (t.kind === 'cession' && (terrain || parties)) ||
+        (t.kind === 'protectorate' && (terrain || parties || rank)))) {
+      params.scheduleAutoPaintSummaryRefreshRef.current();
+    }
+  }
   // changedFactionIds は上書き前後の領有者と中核変化を含む。地形変化は海域全体に及ぶ。
   if (!msg.repackOnly && params.notifyGeography) {
     const ids = msg.changedFactionIds;
