@@ -245,6 +245,20 @@ describe('siegeEffects', () => {
     }
   });
 
+  it.each([true, false])('L字の空白では停止し実セルへのパンで再開する supply=%s', supply => {
+    const map: EncirclementTicksMap = new Map();
+    for (let i = 0; i < 100; i++) {
+      for (const key of [i, i * 100]) map.set(key, { ownerFactionId: 1, ticks: 1 });
+    }
+    const cache = {} as NonNullable<Parameters<typeof resolveVisibleOngoingSiege>[0]>;
+    const ticks = supply ? new Map() : map;
+    const visible = (cx: number) => resolveVisibleOngoingSiege(cache, { cx, cy: 80, zoom: 10 },
+      100, 100, ticks, undefined, 1, 100, 100, 3, false, supply ? map : undefined, 10);
+    expect(visible(80).hasVisibleSiege).toBe(false);
+    expect(visible(80).hasVisibleSiege).toBe(false);
+    expect(visible(1).hasVisibleSiege).toBe(true);
+  });
+
   it('補給切れ 2/10 を包囲設定 3 の「陥落間近 2/3」と誤表示せず、陥落OFF時でも本物の包囲と同時表示する', () => {
     const bw = 20;
     const supplyCutMap: EncirclementTicksMap = new Map([[2 * bw + 2, { ownerFactionId: 1, ticks: 2 }]]);

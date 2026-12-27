@@ -687,8 +687,17 @@ export function hasVisibleSiegeCluster(
   const visMaxY = cam.cy + halfH + 2;
   for (let i = 0; i < clusters.length; i++) {
     const c = clusters[i];
-    if (c.maxX >= visMinX && c.minX <= visMaxX && c.maxY >= visMinY && c.minY <= visMaxY) {
-      return true;
+    if (c.maxX < visMinX || c.minX > visMaxX || c.maxY < visMinY || c.minY > visMaxY) continue;
+    if (cam.zoom >= 14 && Math.abs(c.centerX - cam.cx) * cam.zoom <= cssW / 2 + 40 &&
+        Math.abs(c.centerY - cam.cy) * cam.zoom <= cssH / 2 + 20) return true;
+    // 外周は各スパンのセル境界上にある。下地線の半幅には縮小時のハッチのはみ出しも収まる。
+    const margin = (Math.max(1.5, Math.min(3, cam.zoom * 0.14)) + 1.6) / (2 * cam.zoom);
+    const left = cam.cx - halfW - margin;
+    const right = cam.cx + halfW + margin;
+    const top = cam.cy - halfH - margin;
+    const bottom = cam.cy + halfH + margin;
+    for (const [y, x1, x2] of c.spans) {
+      if (y + 1 >= top && y <= bottom && x2 + 1 >= left && x1 <= right) return true;
     }
   }
   return false;
