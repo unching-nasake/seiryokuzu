@@ -918,7 +918,7 @@ const msgH = msg.boardHeight;
 if (msgW && (msgW !== curBuf.boardWidth || msgH !== curBuf.boardHeight)) return;
 showChanges(deps, msg);
 const preserveEncirclementTicks =
-  !msg.repackOnly && Boolean(deps.shouldSkipEncirclementPruning?.(msg.boardVersion));
+  !msg.repackOnly && (msg.geographyChanged === false || Boolean(deps.shouldSkipEncirclementPruning?.(msg.boardVersion)));
 const prevEncSize = params.encirclementTicksMapRef.current.size;
 const prevEncRef = params.encirclementTicksMapRef.current;
 const syncRes = reconcileSabDirtyRectEncirclement(
@@ -1055,7 +1055,7 @@ const expectedMaxLayers =
 const needsRepack =
   msg.assimilationRequiredTicks !== expectedReq ||
   msg.maxLayers !== expectedMaxLayers;
-const preserveEncirclementTicks = Boolean(
+const preserveEncirclementTicks = msg.geographyChanged === false || Boolean(
   deps.shouldSkipEncirclementPruning?.(msg.boardVersion)
 );
 const view = new DataView(patchBuf);

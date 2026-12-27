@@ -1,3 +1,4 @@
+import { createEncirclementSyncController } from './encirclementSync';
 import { replayPendingUserEvents } from '../useMetadataSync';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1022,4 +1023,49 @@ it('補給切れだけがある大量差分でも比較元を保持して即時�
   }} as MessageEvent);
   expect(deps.params.supplyCutTicksMapRef.current.size).toBe(1);
   expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledWith(false, true);
+});
+
+it.each([true, false])('50万マス・4閲覧者で重ね塗りの優先GETを省き橋には追随する SAB=%s', async sab => {
+  vi.useFakeTimers();
+  const get = vi.fn(async () => ({ ok: true, json: async () => ({ cells: [] }) }));
+  vi.stubGlobal('fetch', get);
+  try {
+    const viewers = Array.from({ length: 4 }, () => {
+      const { deps, buffers } = makeDeps();
+      Object.assign(buffers, { sabEnabled: sab, boardWidth: 1000, boardHeight: 500,
+        rawCells: new Uint8Array(4000000), gpuTex: new Uint8Array(2000000) });
+      buffers.rawCells.set([1, 1, 1, 0, 1]);
+      Object.assign(deps.params.stateRef.current.season, {
+        game_rules: { encirclement_capture_ticks: 0 },
+        cost_config: { encirclement_attack_discount_pct: 20 },
+      });
+      const ctrl = createEncirclementSyncController({
+        encirclementTicksMapRef: { current: new Map() }, logicWorkerRef: { current: null },
+        refreshActiveInspectRef: { current: vi.fn() }, scheduleMultiSelectPlanRef: { current: vi.fn() },
+        unmountedRef: { current: false },
+      });
+      deps.scheduleJitteredEncirclementTicksRefresh = ctrl.scheduleJitteredEncirclementTicksRefresh;
+      const handler = createNetWorkerMessageHandler(deps, vi.fn());
+      return (v: number, geographyChanged: boolean) => {
+        const bytes = new Uint8Array(sab ? 12 : FALLBACK_PATCH_STRIDE);
+        bytes.set([0, 0, 0, 0, 1, 1, v + 1, 0, geographyChanged ? 2 : 1]);
+        if (sab) buffers.rawCells.set(bytes.subarray(4, 12));
+        handler({ data: { type: sab ? 'dirtyRect' : 'dirtyRectFallback', boardVersion: v,
+          bufferGen: 1, boardWidth: 1000, boardHeight: 500, minX: 0, minY: 0, maxX: 0, maxY: 0,
+          count: 1, writtenSeq: v * 2, recolorOnly: false, geographyChanged,
+          dirtyCells: bytes.buffer, patchBytes: bytes.buffer } } as MessageEvent);
+      };
+    });
+    for (let v = 1; v <= 10; v++) {
+      viewers.forEach(send => send(v, false));
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    const layers = get.mock.calls.length;
+    viewers.forEach(send => send(11, true));
+    await vi.advanceTimersByTimeAsync(150);
+    expect([layers, get.mock.calls.length - layers]).toEqual([0, 4]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });
