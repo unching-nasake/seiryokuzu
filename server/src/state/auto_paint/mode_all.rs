@@ -488,6 +488,7 @@ pub(super) fn run_all_mode_for_user(
             expanded_in_phase += 1;
             adj_attempts.succeed();
 
+            let borders_invalidated = outcome.extinct_ev.is_some();
             if let Some((extinct_fid, cleared_coords)) = outcome.extinct_ev {
                 candidates.remove_enemy_faction(extinct_fid);
                 let mut invalidated_deferred = false;
@@ -580,6 +581,14 @@ pub(super) fn run_all_mode_for_user(
                     std::mem::take(&mut deferred_candidates),
                 );
                 deferred_set.clear();
+            }
+
+            // 滅亡時は一括解放で境界が失効する。初接触・友好国限定の判定前に現盤面で補う。
+            if borders_invalidated && defense_pending && turn.budget >= cfg.cost_cfg.reinforce_cost as i64 {
+                let owned = world.owned_cells_by_faction.get(&user.fid).map(Vec::as_slice).unwrap_or_default();
+                if caches.borders.no_contact(&world.board, user.fid, owned, || cfg.is_tick_budget_exceeded()).is_none() {
+                    break;
+                }
             }
 
             // 取得時に更新した境界を参照し、初接触した時点の残予算に通常の配分を適用する。

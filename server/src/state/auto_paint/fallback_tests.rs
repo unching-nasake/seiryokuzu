@@ -159,3 +159,64 @@ fn isolated_coast_does_not_block_mainland_defense() {
         assert_eq!(turn.remaining_ap, 0);
     }
 }
+
+#[test]
+fn extinction_refreshes_fallback_borders_in_the_same_turn() {
+    for third in [false, true] {
+        // 6APの前半で空き地3マスを順に埋め、後半に海越えで最後の敵中核を奪う。
+        let mut terrain = vec![0; 50 * 50];
+        terrain[510..=514].fill(1);
+        terrain[530] = 1;
+        if third {
+            terrain[531] = 1;
+        }
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        own(&mut board, 10, 10, 2, true);
+        own(&mut board, 11, 10, 1, true);
+        own(&mut board, 30, 10, 3, true);
+        if third {
+            own(&mut board, 31, 10, 4, true);
+        }
+        let (mut cfg, mut world, mut candidates) = setup(board);
+        cfg.wars.insert(war_pair(1, 3));
+        cfg.war_adj_by_faction.insert(1, HashSet::from([3]));
+        world.supply_wars.insert(crate::board::war_pair_u16(1, 3));
+        cfg.cost_cfg.enemy_core_multiplier = 1.0;
+        let mut caches = SimCaches::default();
+        let turn = play(
+            &cfg,
+            &mut world,
+            &mut candidates,
+            &mut caches,
+            6,
+            AutoPaintStrategy::Default,
+        );
+        assert_eq!(
+            turn.acquired_cells[&1],
+            [(12, 10), (13, 10), (14, 10), (30, 10)]
+        );
+        assert_eq!(world.extinct_set, HashSet::from([3]));
+        assert_eq!(world.extinct_factions, [(3, 1, "no_core")]);
+        assert_eq!(world.board.cells[530].faction_id, 1);
+        assert_eq!(turn.extinct_cleared_events, [(3, vec![])]);
+        assert_eq!(caches.borders.has_contact(1), third);
+        assert_eq!(caches.borders.friendly_only(1), !third);
+        let mainland: usize = world.board.cells[511..=514]
+            .iter()
+            .map(|c| usize::from(c.layers - 1))
+            .sum();
+        let captured = usize::from(world.board.cells[530].layers - 1);
+        if third {
+            assert_eq!(
+                (mainland, captured, turn.reinforced, turn.remaining_ap),
+                (0, 1, 1, 1)
+            );
+        } else {
+            assert_eq!(
+                (mainland + captured, turn.reinforced, turn.remaining_ap),
+                (2, 2, 0)
+            );
+            assert!(mainland >= 1);
+        }
+    }
+}
