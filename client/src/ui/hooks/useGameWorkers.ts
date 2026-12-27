@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { BoardGLRenderer, subscribeReducedMotion } from '../../renderer/glRenderer';
 import {
   DEFAULT_BOARD_SIZE,
+  CELL_BYTES,
   DEFAULT_ENCIRCLEMENT_CAPTURE_TICKS,
   MAX_LAYERS,
   OverlayMode,
@@ -298,6 +299,11 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       logicWorkerRef,
       refreshActiveInspectRef,
       scheduleMultiSelectPlanRef,
+      ownsSupplyCell: (idx, owner) => {
+        const raw = buffersRef.current?.rawCells;
+        const off = idx * CELL_BYTES;
+        return !!raw && !!(raw[off] & 1) && (raw[off + 4] | (raw[off + 5] << 8)) === owner;
+      },
       onSupplyRestored: (prev, next) => {
         if (!timelapseModeRef.current && buffersRef.current) {
           restoreSupply(fxListRef.current, prev, next, buffersRef.current, performance.now());

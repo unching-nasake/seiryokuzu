@@ -152,6 +152,40 @@ describe('createEncirclementSyncController', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])('放棄・奪取・遠隔復旧の所有者を確定版で照合する HTTP先着=%s', async httpFirst => {
+    for (const owner of [0, 3, 2]) {
+      for (const swap of [false, true]) {
+        const restored = vi.fn();
+        let current = 2;
+        const supply = { current: new Map() };
+        const ctrl = createEncirclementSyncController({
+          encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: supply,
+          ownsSupplyCell: (_, fid) => current === fid, onSupplyRestored: restored,
+          logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+          scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+        });
+        ctrl.noteSnapshotBoardVersion(1, 1, true, 1);
+        vi.stubGlobal('fetch', vi.fn()
+          .mockResolvedValueOnce(makeJsonResponse({ board_version: 1, supply_cut_cells: [[90, 2, 3]] }))
+          .mockResolvedValue(makeJsonResponse({ board_version: 2, supply_cut_cells: [] })));
+        await ctrl.refreshEncirclementTicks();
+        const apply = () => {
+          current = owner;
+          ctrl.noteDiffBoardVersion(2, [owner === 2 ? 1 : 90]);
+        };
+        if (!httpFirst) apply();
+        await ctrl.refreshEncirclementTicks();
+        expect(supply.current.size).toBe(0);
+        if (httpFirst) {
+          expect(restored).not.toHaveBeenCalled();
+          if (swap) ctrl.resetForBoardSwap(2);
+          apply();
+        }
+        expect(restored).toHaveBeenCalledTimes(owner === 2 && !(httpFirst && swap) ? 1 : 0);
+      }
+    }
+  });
+
   function timedController() {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);

@@ -133,6 +133,7 @@ export interface EncirclementSyncDeps {
   logicWorkerRef: RefBox<Worker | null>;
   refreshActiveInspectRef: RefBox<() => void>;
   scheduleMultiSelectPlanRef: RefBox<() => void>;
+  ownsSupplyCell?: (idx: number, owner: number) => boolean;
   onSupplyRestored?: (prev: EncirclementTicksMap, next: EncirclementTicksMap) => void;
   onEncirclementUpdated?: (
     prevMap: EncirclementTicksMap,
@@ -166,6 +167,18 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   let urgentTimer = false;
   let urgentRequest = false;
   let diplomacyRevision = 0;
+  let appliedBoardVersion = -1;
+  const pendingRestorations = new Map<number, EncirclementTicksMap>();
+  const playRestoration = (cells: EncirclementTicksMap, next: EncirclementTicksMap) => {
+    for (const [idx, entry] of cells) {
+      if (next.has(idx) || deps.encirclementTicksMapRef.current.has(idx) ||
+          deps.encirclementActiveMapRef?.current.has(idx) ||
+          (deps.ownsSupplyCell && !deps.ownsSupplyCell(idx, entry.ownerFactionId))) {
+        cells.delete(idx);
+      }
+    }
+    if (cells.size) deps.onSupplyRestored?.(cells, next);
+  };
   let activeRequest: AbortController | null = null;
   let retryDelay = 0;
   const invalidateRequest = (keepScheduled = false) => {
@@ -236,6 +249,8 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       lastAcceptedBufferGen = bufferGen;
     }
     forgetTicks();
+    pendingRestorations.clear();
+    appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
     awaitingBaseline = true;
     invalidateRequest();
@@ -253,6 +268,8 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   const resetAdoptedBoardVersion = () => {
     invalidateRequest();
     forgetTicks();
+    pendingRestorations.clear();
+    appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
   };
 
@@ -294,7 +311,10 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       lastAcceptedBufferGen = bufferGen;
     }
     forgetTicks();
+    pendingRestorations.clear();
+    appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
+    if (hasBoardVer) appliedBoardVersion = boardVersion;
     // 全量盤面受理後は一時的に空へクリアされるため、次の有効HTTP応答を新しい基準にする
     awaitingBaseline = true;
     if (isNewPhysicalConn || isNewBufferGen || isVersionRollback) {
@@ -320,6 +340,15 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     invalidatedCells?: number[],
     overflow = false
   ) => {
+    // HTTP分類は先に採用し、演出だけを同じ盤面版の適用まで保留する。
+    if (typeof boardVersion === 'number' && Number.isFinite(boardVersion)) {
+      appliedBoardVersion = Math.max(appliedBoardVersion, boardVersion);
+      for (const [version, cells] of pendingRestorations) {
+        if (version > appliedBoardVersion) continue;
+        pendingRestorations.delete(version);
+        playRestoration(cells, deps.supplyCutTicksMapRef?.current ?? new Map());
+      }
+    }
     if (hasInFlight && (overflow || invalidatedCells?.length) &&
         (typeof boardVersion !== 'number' || !Number.isFinite(boardVersion))) {
       unknownDiff = true;
@@ -593,7 +622,13 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
               restored.set(idx, entry);
             }
           }
-          if (restored.size) deps.onSupplyRestored(restored, nextSupplyCutMap);
+          if (restored.size && respVer !== null && respVer > appliedBoardVersion) {
+            const pending = pendingRestorations.get(respVer);
+            if (pending) restored.forEach((entry, idx) => pending.set(idx, entry));
+            else pendingRestorations.set(respVer, restored);
+          } else if (restored.size) {
+            playRestoration(restored, nextSupplyCutMap);
+          }
         }
         deps.onEncirclementUpdated?.(
           prevMap,
