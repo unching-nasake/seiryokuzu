@@ -960,7 +960,7 @@ export function GameModalsHost({
                 return;
               }
               const latestPlan = multiSelectPlanRef.current;
-              if (multiSelectPlanPendingRef.current || !latestPlan ||
+              if (multiSelectPlanPendingRef.current || latestPlan !== multiSelectPlan || !latestPlan ||
                   !sameBatchWarTargets(target.factionIds, latestPlan.warTargets)) return;
               const approvedWarScopes = new Map<number, WarScope>();
               const myFid = user?.faction_id ?? 0;
@@ -994,7 +994,7 @@ export function GameModalsHost({
                 return;
               }
               const latestPlan = multiSelectPlanRef.current;
-              if (multiSelectPlanPendingRef.current || !latestPlan) return;
+              if (multiSelectPlanPendingRef.current || latestPlan !== multiSelectPlan || !latestPlan) return;
               const sub = latestPlan.withoutWar;
               setPendingBatchWar(null);
               if (!sub || sub.executable.length === 0 || (sub.blockedCount ?? 0) > 0) return;

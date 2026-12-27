@@ -336,6 +336,21 @@ export async function executeMultiSelectBatch(
     effectiveTargetLayers,
     curInit.season.cost_config
   );
+  // 最新単価で展開した追加層が、確認済みのマス別・全体の上限を超えたら初回送信前に止める。
+  if (opts.mode === 0) {
+    const costs = new Map<number, number>();
+    let total = 0;
+    for (const step of steps) {
+      total += step.stepCostAp;
+      const cost = (costs.get(step.key) ?? 0) + step.stepCostAp;
+      if (cost > step.item.costAp || total > plan.totalCostAp) {
+        ctx.addToast('費用が増加しました。新しい見積もりを確認してください', 'info');
+        ctx.scheduleMultiSelectPlan();
+        return;
+      }
+      costs.set(step.key, cost);
+    }
+  }
   if (steps.length === 0) {
     ctx.addToast('実行対象のマスがありません', 'info');
     return;
