@@ -3,7 +3,7 @@ import { getDevHeatmapLegendItems, getLayerHeatmapLegendItems } from '../shared/
 import {
   ActionMode,
   CessionSpan,
-  FactionSummary,
+  FactionDisplay,
   MAX_LAYERS,
   PALETTE_HEX,
   SeasonStatus,
@@ -35,7 +35,7 @@ export interface TopBannerStackProps {
   autoPaintEditTool: AutoPaintEditTool;
   factionSpawnPickActive: boolean;
   onboardingDismissed: boolean;
-  pinnedFaction: FactionSummary | undefined;
+  pinnedFaction: FactionDisplay | undefined;
   highlightedLogArea: HighlightedLogArea | null;
   onDisableEyedropper: () => void;
   onDisableAutoPaintEyedropper: () => void;

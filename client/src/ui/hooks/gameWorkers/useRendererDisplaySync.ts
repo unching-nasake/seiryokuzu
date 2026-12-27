@@ -118,6 +118,7 @@ export interface UseRendererDisplaySyncParams {
     boardHeight: number;
   } | null>;
   effectiveFactionsForRender: Pick<FactionSummary, 'id' | 'color_id'>[];
+  displayConfirmed?: boolean;
   factions: FactionSummary[];
   timelapseMode: boolean;
   user: UserProfile | null;
@@ -174,6 +175,7 @@ export function useRendererDisplaySync({
   lastTimelapseGpuRef,
   effectiveFactionsForRender,
   factions,
+  displayConfirmed,
   timelapseMode,
   user,
   myWarSet,
@@ -217,13 +219,14 @@ export function useRendererDisplaySync({
     labelDirtyRef.current = true;
     rendererRef.current?.requestRender();
     // 勢力削除後などに存在しない勢力のハイライトが残らないようクリアする（タイムラプス再生中は維持）
-    if (!timelapseMode && pinnedFactionId > 0 && !factions.some((f) => f.id === pinnedFactionId)) {
+    if (!timelapseMode && displayConfirmed && pinnedFactionId > 0 && !effectiveFactionsForRender.some((f) => f.id === pinnedFactionId)) {
       setPinnedFactionId(0);
     }
   }, [
     effectiveFactionsForRender,
     effectiveFactionNamesForRender,
     factions,
+    displayConfirmed,
     timelapseMode,
     user?.faction_id,
     myWarSet,

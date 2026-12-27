@@ -1271,6 +1271,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     requestOverlayRedraw,
   } = useGameWorkers({
     displayMap,
+    displayConfirmed: displayReady(boardGenerationRef.current, displayMap),
     canvasRef,
     labelCanvasRef,
     labelCtxRef,
@@ -1820,7 +1821,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const tickShortUnit = tickIntervalMin === 60 ? 'h' : ' Tick';
   const enemyNormalMult = season.cost_config?.enemy_normal_multiplier ?? 1;
   const enemyCoreMult = season.cost_config?.enemy_core_multiplier ?? 1.5;
-  const pinnedFaction = pinnedFactionId > 0 ? factionMap.get(pinnedFactionId) : undefined;
+  const pinnedFaction = pinnedFactionId > 0 ? displayMap.get(pinnedFactionId) : undefined;
   const availableAp = user?.ap ?? 0;
   const scheduleAutoPaintSummaryRefresh = useCallback(() => {
     if (boardSummaryTimerRef.current !== null) return;

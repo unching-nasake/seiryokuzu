@@ -326,6 +326,7 @@ export interface UseGameWorkersParams {
   changeFactionDisplay?: import('../factionDisplay').DisplayChange;
   listFactionsGenRef: RefBox<number>;
   displayFactions: FactionDisplay[] | null;
+  displayConfirmed?: boolean;
   displayMap: ReadonlyMap<number, FactionDisplay>;
   noteFactionBoard?: (generation: string | null | undefined) => void;
   pendingFactionsRef?: RefBox<{ gen: number } | null>;

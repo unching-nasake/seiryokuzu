@@ -1233,6 +1233,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     lastTimelapseFrameIdRef,
     lastTimelapseGpuRef,
     effectiveFactionsForRender,
+    displayConfirmed: params.displayConfirmed,
     factions,
     timelapseMode,
     user,

@@ -14,6 +14,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('ハイライト解除の根拠は現行世代で確定した一覧に限る', async () => {
+  vi.spyOn(api, 'listFactionDisplay').mockResolvedValue(result);
+  const sync = createFactionDisplaySync(() => {});
+  sync.acceptBoard('2:3');
+  const shown = new Map([[1, rows[0]]]);
+  expect(sync.ready('2:3', new Map())).toBe(false);
+  sync.refresh();
+  await Promise.resolve();
+  expect(sync.ready('2:3', shown)).toBe(true);
+  expect(sync.ready('2:3', new Map())).toBe(false);
+  sync.acceptDetails(rows);
+  expect(sync.ready('2:3', shown)).toBe(true);
+  sync.change(() => []);
+  expect(sync.ready('2:3', new Map())).toBe(true);
+  expect(sync.ready('2:4', new Map())).toBe(false);
+});
+
 it('経済一覧が未着でも盤面受理時に先着した名称と色を渡し、改名・滅亡を反映する', async () => {
   const publish = vi.fn();
   const request = vi.spyOn(api, 'listFactionDisplay').mockResolvedValue(result);
