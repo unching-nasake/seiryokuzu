@@ -361,7 +361,7 @@ pub async fn advance_at_tick_with_plans(
                                 if already {
                                     Ok(())
                                 } else {
-                                    super::ceasefire_terms::validate_protectorate_term_in_db(
+                                    super::ceasefire_terms::validate_protectorate_term_in_db_with_deltas(
                                         &mut **tx,
                                         season,
                                         suz,
@@ -369,7 +369,8 @@ pub async fn advance_at_tick_with_plans(
                                         &release_pairs,
                                         rules.protectorate_max_subjects,
                                         rules.protectorate_suzerain_rank_limit,
-                                        0,
+                                        0, None,
+                                        super::ceasefire_terms::JointScope { war, signed: signed_pairs.as_deref() },
                                     )
                                     .await
                                 }

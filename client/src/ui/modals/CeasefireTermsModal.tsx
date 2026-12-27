@@ -98,6 +98,7 @@ export function CeasefireTermsModal({
   const demandProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
+        jointWarId: draft.jointWarId,
         diplomacy,
         factionMap: ranking,
         viewerFactionId: myFactionId,
@@ -106,11 +107,12 @@ export function CeasefireTermsModal({
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
+    [diplomacy, draft.jointWarId, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
   );
   const offerProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
+        jointWarId: draft.jointWarId,
         diplomacy,
         factionMap: ranking,
         viewerFactionId: myFactionId,
@@ -119,7 +121,7 @@ export function CeasefireTermsModal({
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
+    [diplomacy, draft.jointWarId, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
   );
   const showDemandProtOption = demandProtCheck.eligible || draft.protectorateChoice === 'demand_target';
   const showOfferProtOption = offerProtCheck.eligible || draft.protectorateChoice === 'offer_self';

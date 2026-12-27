@@ -1,3 +1,4 @@
+import { campaignStats } from './diplomacy';
 import {
   DEFAULT_POINT_UNIT,
   type CeasefireProposalDetail,
@@ -82,6 +83,7 @@ export interface ProtectorateTermEligibilityInput {
     | 'protectorate_max_subjects'
     | 'protectorate_suzerain_rank_limit'
     | 'protectorate_rejoin_remaining_ticks'
+    | 'campaigns'
     | 'wars'
   >;
   factionMap?: ReadonlyMap<number, Pick<FactionSummary, 'id' | 'territory_count' | 'core_count' | 'is_extinct'>>;
@@ -89,6 +91,7 @@ export interface ProtectorateTermEligibilityInput {
   suzerainId: number;
   protectorateId: number;
   releasedPairs: ReadonlySet<string>;
+  jointWarId?: number;
   effectiveInTicks?: number;
 }
 
@@ -104,6 +107,7 @@ export function evaluateProtectorateTermEligibility({
   suzerainId,
   protectorateId,
   releasedPairs,
+  jointWarId,
   effectiveInTicks = 0,
 }: ProtectorateTermEligibilityInput): { eligible: boolean; reason: string | null } {
   if (suzerainId <= 0 || protectorateId <= 0 || suzerainId === protectorateId) {
@@ -185,7 +189,14 @@ export function evaluateProtectorateTermEligibility({
   const suzAlliance = alliances.find((a) => a.members.includes(suzerainId));
   if (suzAlliance) {
     const allySet = new Set(suzAlliance.members.filter((id) => id !== suzerainId));
+    const campaign = diplomacy.campaigns?.find(c => c.id === jointWarId);
+    const scope = campaign && campaignStats(campaign, diplomacy.wars);
     for (const w of diplomacy.wars) {
+      if (scope?.joint.has(w)) {
+        const a = scope.roster.get(w.faction_a)?.leader;
+        const b = scope.roster.get(w.faction_b)?.leader;
+        if ((a === suzerainId && b === protectorateId) || (b === suzerainId && a === protectorateId)) continue;
+      }
       const other =
         w.faction_a === protectorateId
           ? w.faction_b

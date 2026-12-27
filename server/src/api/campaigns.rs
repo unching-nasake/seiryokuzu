@@ -266,7 +266,7 @@ pub(super) async fn change(
                     if owner != fid { return Err(stale()); }
                     let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
                         .fetch_one(&mut *tx).await.map_err(db)?;
-                    let terms = super::diplomacy::finish_terms(state, &mut tx, season, effective - tick, inputs).await?;
+                    let terms = super::diplomacy::finish_terms(state, &mut tx, season, effective - tick, inputs, war).await?;
                     crate::db::ceasefire_terms::serialize_terms(&terms)
                         .map_err(|e| api_internal_err("一括停戦条件の保存失敗", e))?
                 } else { "[]".into() };
@@ -306,7 +306,7 @@ pub(super) async fn change(
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
                 if accept {
                     super::diplomacy::validate_joint_acceptance(
-                        state, &mut tx, season, effective, &raw, expected_terms_version.as_deref(),
+                        state, &mut tx, season, war, effective, &raw, expected_terms_version.as_deref(),
                     ).await?;
                     sqlx::query("DELETE FROM war_offers WHERE war_id=? AND sender=? AND recipient=?").bind(war).bind(fid).bind(other).execute(&mut *tx).await.map_err(db)?;
                     // 署名時の代表が同じでも、全署名席が失効した予約は一意制約の対象から外す。

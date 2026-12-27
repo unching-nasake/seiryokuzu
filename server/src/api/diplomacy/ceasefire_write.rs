@@ -213,7 +213,7 @@ pub async fn propose_ceasefire(
     };
     let ticks_until_effective = (effective - current_tick).max(0);
 
-    let final_terms = match finish_terms(&state, &mut tx, season_id, ticks_until_effective, prepared).await {
+    let final_terms = match finish_terms(&state, &mut tx, season_id, ticks_until_effective, prepared, 0).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -724,7 +724,7 @@ pub async fn respond_ceasefire(
             max_subjects,
             suzerain_rank_limit,
             effective_in.max(0),
-            Some(&board_deltas),
+            Some(&board_deltas), Default::default(),
         )
         .await
         {
@@ -1225,7 +1225,7 @@ pub(in crate::api) async fn prepare_terms(
 pub(in crate::api) async fn finish_terms(
     state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64, ticks_until_effective: i64,
-    (validated_inputs, evaluated_cessions): PreparedTerms,
+    (validated_inputs, evaluated_cessions): PreparedTerms, war: i64,
 ) -> Result<Vec<crate::db::ceasefire_terms::CeasefireTerm>, Response> {
     // 保護国解除・保護国化条件をトランザクション内で最新 DB に対して検証し、保護国名を確定する
     let mut final_terms = evaluated_cessions;
@@ -1271,6 +1271,7 @@ pub(in crate::api) async fn finish_terms(
                 suzerain_rank_limit,
                 ticks_until_effective,
                 (!stat_deltas.is_empty()).then_some(&stat_deltas),
+                crate::db::ceasefire_terms::JointScope { war, signed: None },
             )
             .await
             {

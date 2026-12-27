@@ -661,7 +661,7 @@ mod tests {
 
 pub(super) async fn validate_joint_acceptance(
     state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    season: i64, effective: i64, raw: &str, expected: Option<&str>,
+    season: i64, war: i64, effective: i64, raw: &str, expected: Option<&str>,
 ) -> Result<(), Response> {
     use crate::db::ceasefire_terms as ct;
     if raw == "[]" && expected.is_none() { return Ok(()); }
@@ -679,6 +679,7 @@ pub(super) async fn validate_joint_acceptance(
     ct::validate_protectorate_terms_for_schedule_with_deltas(
         tx, season, &terms, rules.protectorate_max_subjects,
         rules.protectorate_suzerain_rank_limit, (effective - tick).max(0), Some(&evaluated.deltas),
+        ct::JointScope { war, signed: None },
     ).await.map_err(|e| match e {
         Ok(msg) => api_err(StatusCode::CONFLICT, msg),
         Err(e) => api_internal_err("停戦条件のDB検証失敗", e),

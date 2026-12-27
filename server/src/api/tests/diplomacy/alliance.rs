@@ -1852,3 +1852,35 @@ async fn joint_terms_require_a_surviving_signed_front_after_tick_extinction() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[tokio::test]
+async fn joint_protectorate_excludes_only_signed_ally_battles() {
+    for mode in ["signed", "other", "late"] {
+        let (state, addr, _) = alliance_fixture().await;
+        sqlx::raw_sql("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3);
+            UPDATE factions SET territory_count=1,core_count=1;").execute(&state.pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+        let run = |token: &str, action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
+        let join = || run("tok_z",WarAction::Join { expected_immediate:Some(vec![2]),expected_waiting:Some(vec![]) });
+        if mode == "signed" { assert_eq!(join().await.status(), StatusCode::OK); }
+        if mode == "other" {
+            crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+        }
+        let response = run("tok_x",WarAction::ProposeTo { recipient:2,terms:vec![
+            crate::db::ceasefire_terms::CeasefireTermInput::Protectorate { suzerain_faction_id:1,protectorate_faction_id:2 }
+        ] }).await;
+        if mode == "other" { assert_eq!(response.status(),StatusCode::CONFLICT); continue; }
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = get_joint_ceasefire(ConnectInfo(addr),State(state.clone()),auth_headers("tok_y"),Path((war,"offer".into(),1))).await;
+        let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(),8192).await.unwrap()).unwrap();
+        assert_eq!(body["can_accept"],true,"{body}");
+        assert_eq!(run("tok_y",WarAction::Respond { offer_id:1,accept:true,
+            expected_terms_version:Some(body["terms_version"].as_str().unwrap().into()) }).await.status(),StatusCode::OK);
+        if mode == "late" { assert_eq!(join().await.status(), StatusCode::OK); }
+        sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let result: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM protectorates),(SELECT count(*) FROM diplomacy_wars)")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(result, if mode=="signed" {(1,0)} else {(0,2)}, "{mode}");
+    }
+}

@@ -262,3 +262,18 @@ describe('ceasefireTerms helpers', () => {
     expect(collectAllCeasefireDetailSpans(detail)).toEqual([[1, 1, 2]]);
   });
 });
+
+it('同じ一括停戦の対象戦線だけを保護国化の交戦判定から外す', () => {
+  const members = [{ id: 3, leader: 1, alliance_id: 5 }, { id: 2, leader: 2 }];
+  const eligible = (war_id: number) => evaluateProtectorateTermEligibility({
+    diplomacy: {
+      wars: [{ faction_a: 2, faction_b: 3, war_id, started_at: '2026' }],
+      campaigns: [{ id: 7, members }] as unknown as import('./protocol').Campaign[],
+      alliances: [{ id: 5, name: 'AC', color_id: 1, members: [1, 3] }],
+      protectorates: [],
+    },
+    jointWarId: 7, viewerFactionId: 1, suzerainId: 1, protectorateId: 2, releasedPairs: new Set(),
+  }).eligible;
+  expect(eligible(7)).toBe(true);
+  expect(eligible(8)).toBe(false);
+});

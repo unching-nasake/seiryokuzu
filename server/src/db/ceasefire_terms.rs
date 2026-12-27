@@ -786,33 +786,13 @@ pub fn cession_stat_deltas_on_board(
     deltas
 }
 
-/// 保護国化条件の DB 検証（同一条約内の保護国解除を先に適用した前提・当事戦争除外・発効時クールダウン判定）
-pub async fn validate_protectorate_term_in_db(
-    conn: &mut SqliteConnection,
-    season_id: i64,
-    suzerain: i64,
-    protectorate: i64,
-    released_pairs: &HashSet<(i64, i64)>,
-    max_subjects: u16,
-    suzerain_rank_limit: u16,
-    ticks_until_effective: i64,
-) -> Result<(), Result<String, sqlx::Error>> {
-    validate_protectorate_term_in_db_with_deltas(
-        conn,
-        season_id,
-        suzerain,
-        protectorate,
-        released_pairs,
-        max_subjects,
-        suzerain_rank_limit,
-        ticks_until_effective,
-        None,
-    )
-    .await
+/// 承認前は代表組の全戦線、署名後はそのうち署名した戦線だけを除く。
+#[derive(Clone, Copy, Default)]
+pub struct JointScope<'a> {
+    pub war: i64,
+    pub signed: Option<&'a str>,
 }
 
-/// 同一条約の割譲による領土・中核差分を仮反映したうえで保護国化条件の DB 検証を行う
-#[allow(clippy::too_many_arguments)]
 pub async fn validate_protectorate_term_in_db_with_deltas(
     conn: &mut SqliteConnection,
     season_id: i64,
@@ -823,6 +803,7 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
     suzerain_rank_limit: u16,
     ticks_until_effective: i64,
     stat_deltas: Option<&HashMap<i64, (i64, i64)>>,
+    scope: JointScope<'_>,
 ) -> Result<(), Result<String, sqlx::Error>> {
     if suzerain <= 0 || protectorate <= 0 || suzerain == protectorate {
         return Err(Ok("保護国化の対象勢力が不正です".into()));
@@ -1005,11 +986,17 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
             WHERE w.season_id = ?1
               AND w.faction_a = min(m2.faction_id, ?3)
               AND w.faction_b = max(m2.faction_id, ?3)
+              AND NOT EXISTS (SELECT 1 FROM war_joint j
+                WHERE j.war_id=?4 AND w.war_id=j.war_id
+                  AND (j.faction_a,j.faction_b)=(w.faction_a,w.faction_b)
+                  AND j.rep_a IN (?2,?3) AND j.rep_b IN (?2,?3)
+                  AND (?5 IS NULL OR (j.faction_a,j.faction_b) IN
+                    (SELECT value->>0,value->>1 FROM json_each(?5))))
         )",
     )
     .bind(season_id)
     .bind(suzerain)
-    .bind(protectorate)
+    .bind(protectorate).bind(scope.war).bind(scope.signed)
     .fetch_one(&mut *conn)
     .await
     .map_err(Err)?;
@@ -1031,6 +1018,7 @@ pub async fn validate_protectorate_terms_for_schedule_with_deltas(
     suzerain_rank_limit: u16,
     ticks_until_effective: i64,
     precomputed_deltas: Option<&HashMap<i64, (i64, i64)>>,
+    scope: JointScope<'_>,
 ) -> Result<(), Result<String, sqlx::Error>> {
     let mut released_pairs: HashSet<(i64, i64)> = HashSet::new();
     let mut release_list: Vec<(i64, i64)> = Vec::new();
@@ -1075,7 +1063,7 @@ pub async fn validate_protectorate_terms_for_schedule_with_deltas(
             max_subjects,
             suzerain_rank_limit,
             ticks_until_effective,
-            deltas_ref,
+            deltas_ref, scope,
         )
         .await?;
     }
@@ -1099,6 +1087,7 @@ impl ProtectorateSimState {
         &self,
         releases: &[(i64, i64, Option<String>)],
         formed: Option<(i64, i64)>,
+        ending: &[(i64, i64)],
         max_subjects: u16,
         suzerain_rank_limit: u16,
     ) -> Result<Vec<AppliedCeasefireRelease>, String> {
@@ -1197,6 +1186,7 @@ impl ProtectorateSimState {
                     } else {
                         continue;
                     };
+                    if ending.contains(&(wa, wb)) { continue; }
                     if other != suz && self.alliance_of.get(&other) == Some(&suz_alliance) {
                         return Err("宗主国の同盟国と交戦中のため保護国化できません".into());
                     }
