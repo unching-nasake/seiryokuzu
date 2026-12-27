@@ -198,6 +198,39 @@ fn isolated_coast_does_not_block_mainland_defense() {
 }
 
 #[test]
+fn renewed_contact_reallocates_only_after_a_gap() {
+    for (third_start, acquired, reinforced) in [(15, 6, 4), (10, 5, 5), (50, 10, 0)] {
+        // 戦時10APの初期枠は5。最後の敵を奪ってから一本道を進み、
+        // x=14で第三国に接したときは平時の残り6APを拡張2・防衛4に分け直す。
+        let mut terrain = vec![0; 2500];
+        terrain[510..=530].fill(1);
+        terrain[550 + third_start..600].fill(1);
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        own(&mut board, 10, 10, 1, true);
+        own(&mut board, 11, 10, 3, true);
+        for x in third_start..50 { own(&mut board, x, 11, 4, true); }
+        let (mut cfg, mut world, mut all) = make_world_and_cfg(
+            board, [1].into(), [1].into(), [war_pair(1, 3)].into(), HashMap::new(),
+        );
+        cfg.rules_cfg.initial_core_quota = 0;
+        cfg.cost_cfg.claim_cost = 1;
+        cfg.cost_cfg.enemy_core_multiplier = 1.0;
+        cfg.cost_cfg.reinforce_cost = 1;
+        cfg.cost_cfg.core_distance_rate = 0.0;
+        cfg.war_adj_by_faction.insert(1, HashSet::from([3]));
+        let user = make_user(1, 1, AutoPaintMode::All, AutoPaintStrategy::Default, Some(false), 10);
+        let mut turn = UserTurnState::new(10, 10);
+        run_all_mode_for_user(
+            &cfg, &mut world, &mut SimCaches::default(), &user, 3, AutoPaintStrategy::Default,
+            None, all.get_mut(&1).unwrap(), &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+        );
+        assert!(world.extinct_set.contains(&3));
+        assert_eq!(turn.acquired_cells[&1], (11..11 + acquired).map(|x| (x, 10)).collect::<Vec<_>>());
+        assert_eq!((turn.reinforced, turn.remaining_ap), (reinforced, 0));
+    }
+}
+
+#[test]
 fn extinction_refreshes_fallback_borders_in_the_same_turn() {
     for third in [false, true] {
         // 6APの前半で空き地3マスを順に埋め、後半に海越えで最後の敵中核を奪う。
