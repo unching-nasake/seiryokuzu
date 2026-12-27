@@ -687,7 +687,8 @@ it.each([0, 1])('中核0で仮取得した両面沿岸から敵領だけに出�
     const q = { x: 4, y: 3 };
     const r = { x: 12, y: 5 };
     const t = { x: 1, y: 1 };
-    setCell(raw, 16, 3, 3, { factionId: 1, layers: 1 });
+    // 通常はP→Qも海越え。旧中核Tがある対照ではQを先に取るためPを隣接させる。
+    setCell(raw, 16, scenario === '初中核' ? 3 : 0, 3, { factionId: 1, layers: 1 });
     setCell(raw, 16, q.x, q.y, { factionId: 3, layers: 1 });
     setCell(raw, 16, 14, 14, { factionId: 3, layers: 1, isCore: true });
     if (scenario !== '中立') setCell(raw, 16, r.x, r.y, { factionId: 3, layers: 1 });
