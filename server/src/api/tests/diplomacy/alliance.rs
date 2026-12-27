@@ -1650,6 +1650,7 @@ async fn campaign_ceasefire_fixed_per_schedule_when_signer_switches_alliance() {
 
 #[tokio::test]
 async fn joint_schedule_honors_solo_and_alliance_seats_after_transfer() {
+    for conditional in [false, true] {
     let (state, addr, generation) = alliance_fixture().await;
     insert_test_user(&state.pool, "tok_s", "tok_s").await;
     let created = create_faction(
@@ -1677,17 +1678,36 @@ async fn joint_schedule_honors_solo_and_alliance_seats_after_transfer() {
         ("tok_z",transfer(2)),
     ] { assert_eq!(op(token,action).await.status(),StatusCode::OK, "{token}"); }
     let run = |token:&str,action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers(token),Path(war),Json(action));
-    assert_eq!(run("tok_x",WarAction::ProposeTo{recipient:2, terms: vec![] }).await.status(),StatusCode::OK);
-    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true, expected_terms_version: None }).await.status(),StatusCode::OK);
+    assert_eq!(run("tok_x",WarAction::ProposeTo{recipient:2, terms: if conditional {
+        vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer { from_faction_id:1,to_faction_id:2,amount:1 }]
+    } else { vec![] } }).await.status(),StatusCode::OK);
+    let raw: String = sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(&state.pool).await.unwrap();
+    let version = conditional.then(|| crate::db::ceasefire_terms::terms_version_token(&raw));
+    assert_eq!(run("tok_y",WarAction::Respond{offer_id:1,accept:true, expected_terms_version: version }).await.status(),StatusCode::OK);
     assert_eq!(op("tok_y",transfer(3)).await.status(),StatusCode::OK);
     let reps: Vec<i64> = sqlx::query_scalar("SELECT rep2 FROM resolved_schedules ORDER BY rep2")
         .fetch_all(&state.pool).await.unwrap();
     assert_eq!(reps, vec![2,3]);
+    let list = crate::db::wars::list(&state.pool,1).await.unwrap();
+    let schedules = list[0]["schedules"].as_array().unwrap();
+    assert_eq!(schedules.len(),2);
+    assert!(schedules.iter().all(|s| s["changed"] == i64::from(conditional)));
+    if conditional {
+        let r = get_joint_ceasefire(ConnectInfo(addr),State(state.clone()),auth_headers("tok_x"),Path((war,"scheduled".into(),2))).await;
+        let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(),8192).await.unwrap()).unwrap();
+        assert_eq!(body["can_accept"],false);
+        assert!(body["accept_block_reasons"].to_string().contains("陣営分裂"));
+    }
     sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
     state.execute_hourly_tick(true).await.unwrap();
     let ended: Vec<i64> = sqlx::query_scalar("SELECT faction_b FROM diplomacy_truces WHERE faction_a=1 ORDER BY faction_b")
         .fetch_all(&state.pool).await.unwrap();
-    assert_eq!(ended, vec![2,4]);
+    if conditional {
+        assert!(ended.is_empty());
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM user_notifications WHERE user_id=1 AND title='停戦条件不成立'")
+            .fetch_one(&state.pool).await.unwrap(),1);
+    } else { assert_eq!(ended, vec![2,4]); }
+    }
 }
 
 #[tokio::test]

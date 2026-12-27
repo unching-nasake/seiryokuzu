@@ -441,7 +441,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast, onPropo
         )}>参戦する</button>}
       {sources.map(s => s.schedules?.map(p => <strong key={s.id+'-'+p.from+'-'+p.to}>
         {name(p.from)}・{name(p.to)} 一括停戦発効まであと {p.effective_in} Tick
-        {!!p.changed && <span>（代表が変わったため、このままでは不成立）</span>}
+        {!!p.changed && <span>（代表変更または陣営分裂のため、このままでは不成立）</span>}
         {!!p.conditional && !p.changed && (fid === p.from || fid === p.to) && <button class="btn" disabled={disabled}
           onClick={() => onInspectJointCeasefire?.(s.id, fid === p.from ? p.to : p.from)}>一括停戦の条件を確認</button>}
         <br />{ceasefireScope(p.pairs, fid, name, s.waiting)}

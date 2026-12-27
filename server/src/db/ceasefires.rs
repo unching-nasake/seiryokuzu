@@ -98,12 +98,24 @@ pub async fn advance_at_tick(
     advance_at_tick_with_plans(tx, season, rules, ev_tick, &[], &Default::default()).await
 }
 
+// 代表で絞り込む前に同一予約の全代表組を数える。無条件予約は各組へ継承できる。
+macro_rules! schedule_query {
+    ($query:literal) => {
+        concat!("WITH classified AS (
+            SELECT r.*, terms_json!='[]' AND (sender!=rep1 OR recipient!=rep2 OR
+                count(*) OVER (PARTITION BY season_id,war_id,sender,recipient)>1) AS changed
+            FROM resolved_schedules r WHERE rep1 IS NOT NULL AND rep2 IS NOT NULL
+        ) ", $query)
+    }
+}
+pub(crate) use schedule_query;
+
 // 事前計画と確定処理で順序と当事者の判定を共有する。条件付き合意は代表の交代・分裂時に移転しない。
 pub(crate) async fn due_schedules<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>, season: i64, tick: i64,
 ) -> Result<Vec<(i64, i64, i64, String, Option<String>, bool, i64, i64)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT war_id,rep1,rep2,terms_json,
+        schedule_query!("SELECT war_id,rep1,rep2,terms_json,
           CASE WHEN war_id>0 THEN (
             SELECT json_group_array(json_array(j.faction_a,j.faction_b))
             FROM joint_fronts j WHERE j.war_id=s.war_id
@@ -111,10 +123,10 @@ pub(crate) async fn due_schedules<'e>(
               AND (s.signed_pairs IS NULL OR (j.faction_a,j.faction_b) IN
                 (SELECT value->>0,value->>1 FROM json_each(s.signed_pairs)))
           ) END,
-          sender=rep1 AND recipient=rep2 AND count(*) OVER (PARTITION BY war_id,sender,recipient)=1,sender,recipient
-         FROM resolved_schedules s WHERE season_id=? AND effective_tick<=?
+          NOT changed,sender,recipient
+         FROM classified s WHERE season_id=? AND effective_tick<=?
            AND rep1 IS NOT NULL AND rep2 IS NOT NULL
-         ORDER BY effective_tick,war_id,rep1,rep2",
+         ORDER BY effective_tick,war_id,rep1,rep2"),
     ).bind(season).bind(tick).fetch_all(db).await
 }
 
@@ -165,6 +177,7 @@ pub async fn advance_at_tick_with_plans(
         }
     }
     let mut notices = Vec::new();
+    let mut invalid_users = std::collections::HashMap::<(i64,i64,i64), std::collections::BTreeSet<i64>>::new();
     for (active, (war, a, b, terms_raw), signed_pairs, unchanged, signers) in expired
         .into_iter()
         .map(|x| (false, x, None, true, None))
@@ -220,6 +233,10 @@ pub async fn advance_at_tick_with_plans(
             .fetch_all(&mut **tx)
             .await?
         };
+        if let Some((from,to)) = signers.filter(|_| !unchanged) {
+            invalid_users.entry((war,from,to)).or_default().extend(users);
+            continue;
+        }
         if active && terms_raw != "[]" {
             let parsed_terms = match super::ceasefire_terms::parse_terms_json_strict(&terms_raw) {
                 Ok(terms) => terms,
@@ -260,10 +277,6 @@ pub async fn advance_at_tick_with_plans(
                     .find(|p| p.war_id() == war && p.sender() == a && p.recipient() == b)
                     .cloned();
                 let resolved_plan = match matched_plan {
-                    _ if !unchanged => super::ceasefire_terms::PlannedConditionalCeasefire::Failed {
-                        war_id: war, sender: a, recipient: b,
-                        reason: "署名時の代表または陣営が変わりました".into(),
-                    },
                     Some(p) => p,
                     None => {
                         // 盤面シミュレーション無しの直接呼び出し時、割譲なし・保護国条件のみなら DB 上で解決する
@@ -947,6 +960,13 @@ pub async fn advance_at_tick_with_plans(
             expired_offer: (!active && war == 0).then_some((a, b)),
             protectorate_changed: false,
         });
+    }
+    for ((war,from,to), users) in invalid_users {
+        super::insert_player_log(&mut **tx, super::PlayerLogInput::new(
+            season, 0, "システム", from, "diplomacy", &format!("戦争#{war} 一括停戦不成立・交戦継続"),
+        ).with_target(to)).await?;
+        notify_failure(&mut **tx, &mut notices, users.into_iter().collect(), Some((from,to)),
+            format!("戦争#{war} 一括停戦不成立・交戦継続（署名時の代表変更または陣営分裂）")).await?;
     }
     Ok(notices)
 }

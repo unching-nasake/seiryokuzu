@@ -214,6 +214,23 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(h.ceasefirePreviewRef.current).toBeNull();
   });
 
+  it('同一Tickで代表組が分裂したとき、元代表の予約プレビューも再照会する', async () => {
+    const user = makeUser();
+    const snapshot = (changed: number) => makeDiplomacy({ campaigns: [
+      { id: 77, schedules: [{ from: 2, to: 1, changed }] },
+    ] as unknown as DiplomacyState['campaigns'] });
+    const h = renderHook(user, snapshot(0), 1);
+    const detail = makeDetail({ id: null, is_scheduled: true, jointWarId: 77 });
+    apiMock.getJointCeasefire.mockResolvedValueOnce(detail).mockResolvedValueOnce({
+      ...detail, can_accept: false, accept_block_reasons: ['陣営分裂'],
+    });
+    await h.inspectJointCeasefire(77, 2);
+    renderHook(user, snapshot(0), 1);
+    renderHook(user, snapshot(1), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['陣営分裂']);
+  });
+
   it('起草後の終戦・同じ相手との再戦に草稿を送信しない', async () => {
     const d = makeDiplomacy();
     const h = renderHook(makeUser(), d, 1);

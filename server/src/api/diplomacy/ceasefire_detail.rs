@@ -33,6 +33,7 @@ async fn build_ceasefire_detail_response(
     created_at: Option<String>,
     terms_raw: String,
     is_scheduled: bool,
+    changed: bool,
     scope: crate::db::ceasefire_terms::JointScope<'_>,
     mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Response {
@@ -268,6 +269,9 @@ async fn build_ceasefire_detail_response(
     let details: Vec<_> = indexed.into_iter().map(|(_, d)| d).collect();
 
     let mut accept_block_reasons = Vec::new();
+    if changed {
+        accept_block_reasons.push("代表変更または陣営分裂のため、このままでは一括停戦は成立しません".into());
+    }
     if let Some(reason) = parse_error {
         accept_block_reasons.push(reason);
     }
@@ -382,7 +386,7 @@ async fn read_ceasefire_proposal(state: Arc<AppState>, headers: &HeaderMap, prop
         Some(created_at),
         terms_raw,
         false,
-        Default::default(), tx,
+        false, Default::default(), tx,
     )
     .await
 }
@@ -458,7 +462,7 @@ async fn read_scheduled_ceasefire(state: Arc<AppState>, headers: &HeaderMap, tar
         None,
         terms_raw,
         true,
-        Default::default(), tx,
+        false, Default::default(), tx,
     )
     .await
 }
@@ -483,26 +487,26 @@ pub async fn get_joint_ceasefire(
             Err(r) => return r,
         };
         let query = if scheduled {
-            "SELECT sender,recipient,NULL,effective_tick-ticks,terms_json,signed_pairs
-             FROM resolved_schedules CROSS JOIN membership_clock JOIN users u ON u.id=?1
+            crate::db::ceasefires::schedule_query!("SELECT sender,recipient,NULL,effective_tick-ticks,terms_json,signed_pairs,changed
+             FROM classified CROSS JOIN membership_clock JOIN users u ON u.id=?1
              WHERE season_id=?2 AND war_id=?3 AND sender=rep1 AND recipient=rep2
-             AND ((sender=u.faction_id AND recipient=?4) OR (recipient=u.faction_id AND sender=?4))"
+             AND ((sender=u.faction_id AND recipient=?4) OR (recipient=u.faction_id AND sender=?4))")
         } else {
-            "SELECT sender,recipient,expires_tick-ticks,effective_tick-ticks,terms_json,NULL
+            "SELECT sender,recipient,expires_tick-ticks,effective_tick-ticks,terms_json,NULL,0
              FROM war_offers o JOIN campaigns c ON c.id=o.war_id CROSS JOIN membership_clock
              JOIN users u ON u.id=?1 WHERE c.season_id=?2 AND o.war_id=?3 AND o.id=?4
              AND expires_tick>ticks AND u.faction_id IN (sender,recipient)"
         };
-        let row: Option<(i64, i64, Option<i64>, i64, String, Option<String>)> = match sqlx::query_as(query)
+        let row: Option<(i64, i64, Option<i64>, i64, String, Option<String>, bool)> = match sqlx::query_as(query)
             .bind(uid).bind(season).bind(war).bind(id).fetch_optional(&mut *tx).await {
                 Ok(v) => v,
                 Err(e) => return api_internal_err("一括停戦詳細取得失敗", e),
             };
-        let Some((from, to, expiry, effective, raw, signed)) = row else {
+        let Some((from, to, expiry, effective, raw, signed, changed)) = row else {
             return api_err(StatusCode::NOT_FOUND, "一括停戦が見つかりません");
         };
         build_ceasefire_detail_response(state.clone(), season, (!scheduled).then_some(id),
-            from, to, expiry, effective, None, raw, scheduled,
+            from, to, expiry, effective, None, raw, scheduled, changed,
             crate::db::ceasefire_terms::JointScope { war, signed: signed.as_deref() }, tx).await
     }).await
 }

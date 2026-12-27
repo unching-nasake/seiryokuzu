@@ -323,6 +323,9 @@ export function useCeasefireTermsController({
   // 表示中の詳細を盤面や外交状態に合わせて再取得し、古い応答で上書きしない
   const previewRefreshKey = ceasefirePreview
     ? JSON.stringify([
+        ceasefirePreview.jointWarId && ceasefirePreview.is_scheduled
+          ? diplomacy.campaigns?.find(c => c.id === ceasefirePreview.jointWarId)?.schedules
+          : null,
         boardSyncSeq, diplomacy.clock_ticks, diplomacy.wars.map(w => [w.faction_a, w.faction_b]),
         diplomacy.protectorates?.map(p => [p.id, p.suzerain_faction_id, p.protectorate_faction_id]),
         diplomacy.alliances?.map(a => [a.id, a.members]),
