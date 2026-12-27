@@ -177,6 +177,7 @@ pub(super) struct AcquisitionOutcome {
 
 /// クローン盤面・領土連結性・滅亡状態・出力差分を保持する可変ワールド状態
 pub(super) struct SimWorld {
+    pub(super) has_sea: bool,
     pub(super) board: Board,
     pub(super) is_core_connected: Vec<bool>,
     pub(super) core_proximity_by_faction: HashMap<u16, CoreProximityMask>,
@@ -279,6 +280,7 @@ impl SimWorld {
         if let Some(cand) = rebuild_candidates {
             *cand = build_faction_candidates_for_faction(
                 &self.board,
+                !self.has_sea && self.core_counts.get(&fid).copied().unwrap_or(0) > 0,
                 &self.is_core_connected,
                 &self.owned_cells_by_faction,
                 fid,

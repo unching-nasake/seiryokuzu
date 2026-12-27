@@ -616,3 +616,96 @@ it('共同敵との最後の接触を失うと共同港だけでは内陸に進�
     }
   }
 });
+
+it.each([false, true])('初中核成立後は孤立した既存領の追加層を除く（逆順 %s）', reverse => {
+  for (const [slots, port] of [[1, false], [0, false], [1, true]] as const) {
+    const raw = createLandBoard(12);
+    if (port) for (let x = 0; x < 12; x++) setCell(raw, 12, x, 2, { land: false });
+    for (const x of [1, 8]) setCell(raw, 12, x, 3, { factionId: 1, layers: 1 });
+    const cells = [1, 9].map(x => ({ x, y: 3 }));
+    const plan = planMultiSelectExecution(raw, 12, reverse ? cells.reverse() : cells,
+      baseParams({ initialCoreRemaining: slots, targetLayers: 2 }), () => 1, () => -1);
+    const supplied = !slots || port;
+    expect(plan.executable.map(item => item.x).sort()).toEqual(supplied ? [1, 9] : [9]);
+    expect(plan.totalActionCount).toBe(supplied ? 3 : 2);
+    expect(plan.totalCostAp).toBe(DEFAULT_COST_CONFIG.claim_cost +
+      (supplied ? 2 : 1) * DEFAULT_COST_CONFIG.reinforce_cost);
+    if (!supplied) expect(plan.skipped).toMatchObject([{ x: 1, reason: expect.stringContaining('補給') }]);
+  }
+});
+
+it.each(['滅亡', '別中核', '自国港', '別の共同敵'])('最後の敵中核取得後に未選択の敵境界と共同港を再判定する（%s）', scenario => {
+  const raw = createLandBoard(16);
+  for (let x = 0; x < 16; x++) setCell(raw, 16, x, 2, { land: false });
+  for (const [x, y, factionId, isCore] of [
+    [1, 10, 1, true], [2, 10, 3, true], [7, 3, 1, false], [8, 3, 3, false], [7, 1, 2, true],
+  ] as const) setCell(raw, 16, x, y, { factionId, layers: 1, isCore });
+  if (scenario === '別中核') setCell(raw, 16, 13, 13, { factionId: 3, layers: 1, isCore: true });
+  if (scenario === '自国港') setCell(raw, 16, 13, 1, { factionId: 1, layers: 1, isCore: true });
+  if (scenario === '別の共同敵') setCell(raw, 16, 6, 3, { factionId: 4, layers: 1, isCore: true });
+  const params = baseParams({ targetLayers: 2, warFactionIds: new Set([3, 4]),
+    support: { allies: { 3: [2], 4: [2] }, invitations: [] },
+    seaSupplySupport: { '1:3': [2], '1:4': [2] } });
+  const core = { x: 2, y: 10 };
+  for (const cells of [[core, { x: 7, y: 4 }], [{ x: 7, y: 3 }, core]]) {
+    const plan = planMultiSelectExecution(raw, 16, cells, params,
+      (x, y, fid) => naiveNearestOwnedDist(raw, 16, x, y, fid));
+    expect(plan.executable.some(c => c.x === 2)).toBe(true);
+    expect(plan.executable.some(c => c.x === 7)).toBe(scenario !== '滅亡');
+    const steps = buildMultiSelectExecutionSteps(plan.executable, plan.targetLayers);
+    expect(plan.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
+  }
+});
+
+it.each([false, true])('最終手で両海域に面した旧中核を奪還すると追加層に補給できる（履歴 %s）', history => {
+  const raw = createLandBoard(16);
+  for (let x = 0; x < 16; x++) {
+    setCell(raw, 16, x, 2, { land: false });
+    if (x >= 9) setCell(raw, 16, x, 4, { land: false });
+  }
+  for (const [x, y, factionId, isCore] of [
+    [14, 5, 1, true], [3, 3, 1, false], [4, 3, 3, false], [3, 1, 2, true], [12, 12, 3, true],
+  ] as const) setCell(raw, 16, x, y, { factionId, layers: 1, isCore });
+  if (history) setCell(raw, 16, 10, 3, { oldCoreFaction: 1, oldCoreTtl: 3 });
+  const plan = planMultiSelectExecution(raw, 16, [4, 10].map(x => ({ x, y: 3 })),
+    baseParams({ targetLayers: 2, warFactionIds: new Set([3]),
+      support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
+    (x, y, fid) => naiveNearestOwnedDist(raw, 16, x, y, fid));
+  expect(plan.executable.map(c => [c.x, c.targetLayers])).toEqual([[4, history ? 2 : 1], [10, 2]]);
+  const steps = buildMultiSelectExecutionSteps(plan.executable, plan.targetLayers);
+  expect(plan.totalActionCount).toBe(history ? 4 : 3);
+  expect(plan.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
+});
+
+it.each([0, 1])('中核0で仮取得した両面沿岸から敵領だけに出撃でき、初中核で失効する（距離加算 %d）', rate => {
+  for (const scenario of ['敵領', '中立', '初中核']) {
+    const raw = createLandBoard(16);
+    for (let x = 0; x < 16; x++) {
+      setCell(raw, 16, x, 2, { land: false });
+      if (x >= 4) setCell(raw, 16, x, 4, { land: false });
+    }
+    const q = { x: 4, y: 3 };
+    const r = { x: 12, y: 5 };
+    const t = { x: 1, y: 1 };
+    // 通常はP→Qも海越え。旧中核Tがある対照ではQを先に取るためPを隣接させる。
+    setCell(raw, 16, scenario === '初中核' ? 3 : 0, 3, { factionId: 1, layers: 1 });
+    setCell(raw, 16, q.x, q.y, { factionId: 3, layers: 1 });
+    setCell(raw, 16, 14, 14, { factionId: 3, layers: 1, isCore: true });
+    if (scenario !== '中立') setCell(raw, 16, r.x, r.y, { factionId: 3, layers: 1 });
+    if (scenario === '初中核') {
+      setCell(raw, 16, t.x, t.y, { factionId: 3, layers: 1, oldCoreFaction: 1, oldCoreTtl: 3 });
+    }
+    const params = baseParams({ initialCoreRemaining: 0, warFactionIds: new Set([3]),
+      costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: rate } });
+    const plan = (cells: typeof q[]) => planMultiSelectExecution(raw, 16, cells, params,
+      (x, y, fid) => naiveNearestOwnedDist(raw, 16, x, y, fid));
+    const batch = plan(scenario === '初中核' ? [q, t, r] : [q, r]);
+    expect(batch.executable.map(c => c.x)).toEqual(
+      scenario === '初中核' ? [4, 1] : scenario === '中立' ? [4] : [4, 12]);
+    setCell(raw, 16, q.x, q.y, { factionId: 1, layers: 1 });
+    if (scenario === '初中核') setCell(raw, 16, t.x, t.y, { factionId: 1, layers: 1, isCore: true });
+    const single = plan([r]);
+    const costs = (items: typeof batch.executable) => items.map(c => [c.x, c.costAp, c.isEnclave, c.coreDistance]);
+    expect(costs(batch.executable.filter(c => c.x === r.x))).toEqual(costs(single.executable));
+  }
+});

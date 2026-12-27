@@ -214,6 +214,17 @@ async fn startup_reconcile_followed_by_hourly_tick_dissolves_pending_extinct_fac
     .await
     .unwrap();
 
+    // 同じ領土0でも、まだ一度も入植していない勢力は初回取得できる。
+    for sql in [
+        "INSERT INTO users (id, username, password_hash, ap, faction_id, created_at)
+         VALUES (2, 'u2', 'h', 30, 2, '2026')",
+        "INSERT INTO factions (id, season_id, name, color_id, leader_user_id, created_at)
+         VALUES (2, 1, '未入植国', 6, 2, '2026')",
+        "INSERT INTO faction_members (user_id, faction_id, joined_at)
+         VALUES (1, 1, '2026'), (2, 2, '2026')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
     let ap_cfg = ApConfig::default();
     crate::db::reconcile_board_and_db_on_startup(&pool, 1, &mut board_mut, &ap_cfg)
         .await
@@ -228,9 +239,27 @@ async fn startup_reconcile_followed_by_hourly_tick_dissolves_pending_extinct_fac
     assert_eq!((repaired_core, repaired_extinct), (0, 1));
 
     let state = AppState::new(test_config(), pool, board_mut, params, 1);
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    let paint = |uid, color_id| crate::ws::process_cell_action_for_user(
+        &state, "127.0.0.1", uid, crate::protocol::ClientActionMsg {
+            x: 20, y: 20, mode: crate::board::ActionMode::Paint, color_id,
+            expected_faction_id: None, condition: None, confirm_war: None,
+        },
+    );
+    let snapshot = || sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT u.ap, f.initial_core_used, (SELECT COUNT(*) FROM player_logs)
+         FROM users u JOIN factions f ON f.id=u.faction_id WHERE u.id=1",
+    ).fetch_one(&state.pool);
+    let before = snapshot().await.unwrap();
+    assert_eq!(paint(1, 5).await[1], crate::protocol::STATUS_ERROR);
+    assert_eq!(snapshot().await.unwrap(), before);
+    assert_eq!(state.board.read().cells[2020].faction_id, 0);
+    let reply = paint(2, 6).await;
+    assert_eq!(reply[1], crate::protocol::STATUS_OK, "{reply:?}");
     let mut bcast_rx = state.broadcast_tx.subscribe();
     let summary = state.execute_hourly_tick(true).await.unwrap();
     assert_eq!(summary.newly_extinct_factions, vec![1]);
+    assert_eq!(state.board.read().cells[2020].faction_id, 2);
 
     let f_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM factions WHERE id = 1")
         .fetch_one(&state.pool)

@@ -365,7 +365,12 @@ export function buildRulesConfigPatch(
     for (const key of GAME_RULES_SECTION_KEYS[section]) {
       // max_ticks_auto の暦追従リセットは専用ヘッダーで明示する（旧データで未設定となりパッチ照合対象外のため）
       if (key === 'max_ticks_auto') {
-        if (draft.max_ticks_auto === true && base.max_ticks_auto !== true) {
+        if (draft.max_ticks_auto === false &&
+            (base.max_ticks_auto !== false || draft.max_ticks !== base.max_ticks)) {
+          changes.max_ticks_auto = false;
+          baseValues.max_ticks = base.max_ticks;
+          baseValues.max_ticks_auto = base.max_ticks_auto;
+        } else if (draft.max_ticks_auto === true && base.max_ticks_auto !== true) {
           baseValues.max_ticks = base.max_ticks;
           baseValues.max_ticks_auto = base.max_ticks_auto;
         }
@@ -391,8 +396,10 @@ export function syncRulesAfterSave(
   section: GameRulesSection
 ): GameRulesConfig {
   const next = mergeGameRulesSection(prevDraft, serverRules, section);
-  if (section === 'schedule' && prevDraft.max_ticks === prevBase.max_ticks) {
+  if (section === 'schedule' && prevDraft.max_ticks === prevBase.max_ticks &&
+      prevDraft.max_ticks_auto === prevBase.max_ticks_auto) {
     next.max_ticks = serverRules.max_ticks;
+    next.max_ticks_auto = serverRules.max_ticks_auto;
   }
   return next;
 }
@@ -409,8 +416,10 @@ export function syncRulesBaseAfterSave(
   section: GameRulesSection
 ): GameRulesConfig {
   const next = mergeGameRulesSection(prevBase, serverRules, section);
-  if (section === 'schedule' && prevDraft.max_ticks === prevBase.max_ticks) {
+  if (section === 'schedule' && prevDraft.max_ticks === prevBase.max_ticks &&
+      prevDraft.max_ticks_auto === prevBase.max_ticks_auto) {
     next.max_ticks = serverRules.max_ticks;
+    next.max_ticks_auto = serverRules.max_ticks_auto;
   }
   return next;
 }
@@ -554,8 +563,10 @@ export function tickSchedule(rules: GameRulesConfig, status: AdminStatus) {
   const base = season.from + deducted * step;
   const end = manual ? Infinity : season.end;
   // 保存時の暦追従判定は現行の期で行い、開幕時に予約先の期の日数へ追従する。
-  const followsCalendar = rules.max_ticks === current.maxTicks &&
-    (rules.max_ticks !== saved?.max_ticks || followsCalendarLimit(status, now));
+  const followsCalendar = rules.max_ticks_auto !== false && (
+    (rules.max_ticks_auto === true && rules.max_ticks === saved?.max_ticks) ||
+    rules.max_ticks === current.maxTicks &&
+    (rules.max_ticks_auto === true || rules.max_ticks !== saved?.max_ticks || followsCalendarLimit(status, now)));
   const effectiveTicks = followsCalendar ? season.maxTicks : rules.max_ticks;
   return { base, step, offset, end, maxTicks: current.maxTicks, effectiveTicks, now };
 }

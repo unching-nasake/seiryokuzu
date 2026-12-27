@@ -1211,12 +1211,31 @@ async fn admin_reset_max_ticks_auto_switches_same_fixed_value_to_calendar_follow
     .await;
     assert_eq!(resp_single.status(), StatusCode::OK);
 
-    // 3) 再び同じ値で固定(false)に戻してから、一括保存で reset ヘッダーあり -> 暦追従(true)へ切り替わり次期へ追従
-    {
-        let mut g = state.game_rules.write();
-        g.max_ticks = cur_cal_max;
-        g.max_ticks_auto = Some(false);
-    }
+    // 同じ数値のまま固定し、再読込後も日数が異なる月に追従しない。
+    let fixed_patch = RulesPatchPayload {
+        changes: serde_json::json!({"max_ticks_auto": false}).as_object().unwrap().clone(),
+        base: serde_json::json!({"max_ticks": cur_cal_max, "max_ticks_auto": true}).as_object().unwrap().clone(),
+    };
+    let fixed = admin_update_rules_config_route(
+        ConnectInfo(addr), State(state.clone()), adm_headers.clone(),
+        Json(AdminRulesConfigRequest::Patch(fixed_patch.clone())),
+    ).await;
+    assert_eq!(fixed.status(), StatusCode::OK);
+    let persisted = crate::db::load_game_rules(&state.pool).await.unwrap();
+    assert_eq!(persisted.max_ticks_auto, Some(false));
+    assert_eq!(persisted.for_cycle(cur_cycle, next_cycle).max_ticks, cur_cal_max);
+
+    // 別タブは固定への変更を知らず、異なる数値で保存しようとする。
+    let mut stale = fixed_patch.clone();
+    stale.changes.insert("max_ticks".into(), serde_json::json!(cur_cal_max + 1));
+    let conflict = admin_update_rules_config_route(
+        ConnectInfo(addr), State(state.clone()), adm_headers.clone(),
+        Json(AdminRulesConfigRequest::Patch(stale)),
+    ).await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(state.current_game_rules().max_ticks, cur_cal_max);
+
+    // 3) 一括保存で標準へ戻す
     let resp_all = admin_update_all_config(
         ConnectInfo(addr),
         State(state.clone()),
@@ -1248,6 +1267,23 @@ async fn admin_reset_max_ticks_auto_switches_same_fixed_value_to_calendar_follow
     let reloaded_all = crate::db::load_game_rules(&state.pool).await.unwrap();
     assert_eq!(reloaded_all.max_ticks_auto, Some(true));
     assert_eq!(reloaded_all.for_cycle(cur_cycle, next_cycle).max_ticks, next_cal_max);
+    let fixed = admin_update_all_config(
+        ConnectInfo(addr), State(state.clone()), adm_headers,
+        Json(AdminUpdateAllConfigPayload {
+            ap_config: state.current_ap_config(),
+            cost_config: state.current_cost_config(),
+            game_rules: state.current_game_rules(),
+            ap_config_patch: None,
+            cost_config_patch: None,
+            game_rules_patch: Some(fixed_patch),
+            point_unit: None,
+            expected_point_unit: None,
+        }),
+    ).await;
+    assert_eq!(fixed.status(), StatusCode::OK);
+    let persisted = crate::db::load_game_rules(&state.pool).await.unwrap();
+    assert_eq!(persisted.max_ticks_auto, Some(false));
+    assert_eq!(persisted.for_cycle(cur_cycle, next_cycle).max_ticks, cur_cal_max);
 }
 
 #[tokio::test]

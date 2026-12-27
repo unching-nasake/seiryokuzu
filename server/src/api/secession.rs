@@ -97,6 +97,14 @@ async fn defense_roster(
     ).bind(season).bind(origin).fetch_all(db).await
 }
 
+// 初期世代では旧形式を維持し、再生成後は再採番された同一IDへの流用を防ぐ。
+fn board_session(session: &str, persistent: i64) -> String {
+    if persistent == 0 {
+        return session.to_owned();
+    }
+    hash_session_token(&format!("secede:board:{persistent}:{session}"))
+}
+
 fn confirmation_session(session: &str, roster: &DefenseRoster) -> String {
     if roster.len() == 1 {
         return session.to_owned();
@@ -150,6 +158,7 @@ pub async fn preview_secession(
     let _lifecycle = state.season_lifecycle_lock.read().await;
     let version = FactionReadVersion::capture(&state);
     let season_id = version.season_id;
+    let persistent = state.persistent_board_generation.load(Ordering::Acquire);
     // レート制限時のキャッシュと照合し、見積もりの全条件を同一時点で読む。
     let mut tx = match faction_read_session(&state, &headers).await {
         Ok((verified, tx)) if verified == uid => tx,
@@ -294,7 +303,7 @@ pub async fn preview_secession(
         return api_err(StatusCode::CONFLICT, "盤面が更新されました。再取得してください");
     }
     let confirmation_token = secession_confirmation_token(
-        &confirmation_session(&session_token, &roster),
+        &confirmation_session(&board_session(&session_token, persistent), &roster),
         season_id,
         uid,
         faction_id,
@@ -309,6 +318,7 @@ pub async fn preview_secession(
             "id": id, "name": name, "immediate": immediate
         })).collect::<Vec<_>>(),
         "board_generation": format!("{season_id}:{}", version.map),
+        "board_id": format!("{season_id}:{persistent}"),
         "largest_cluster": preview.largest_cluster,
         "membership_ticks": membership_ticks,
         "ap": ap,
@@ -373,8 +383,13 @@ pub async fn secede_from_faction(
     let color_id_u8 = payload.color_id as u8;
 
     super::run_uncancellable_mutation(async move {
+    let expected_board = headers.get("x-secession-board-id");
     // 塗り履歴のない一般メンバーは盤面計画や全操作の直列化を避ける。
     if !state.board.read().has_painted_user(uid_u32) {
+        let persistent = state.persistent_board_generation.load(Ordering::Acquire);
+        if expected_board.is_some_and(|v| v.as_bytes() != format!("{}:{persistent}", state.current_season_id()).as_bytes()) {
+            return api_err(StatusCode::CONFLICT, "盤面が更新されました。分離独立の条件を再確認してください");
+        }
         let season = state.current_season_id();
         let fast_rules = state.current_game_rules();
         if let Ok(role) = fetch_user_faction_role_ex(&state.pool, season, uid).await {
@@ -383,7 +398,7 @@ pub async fn secede_from_faction(
                 && payload.expected_ap_cost == Some(fast_rules.secession_ap_cost)
                 && matches_secession_confirmation(
                     payload.confirmation_token.as_deref(),
-                    &session_token,
+                    &board_session(&session_token, persistent),
                     season,
                     uid,
                     faction_id,
@@ -399,6 +414,11 @@ pub async fn secede_from_faction(
         }
     }
     let action_guard = state.action_mutex.lock().await;
+    let persistent = state.persistent_board_generation.load(Ordering::Acquire);
+    let board_id = format!("{}:{persistent}", state.current_season_id());
+    if expected_board.is_some_and(|v| v.as_bytes() != board_id.as_bytes()) {
+        return api_err(StatusCode::CONFLICT, "盤面が更新されました。分離独立の条件を再確認してください");
+    }
     if let Err(r) = ensure_active_phase(state.current_phase(), "分離独立") {
         return r;
     }
@@ -534,7 +554,7 @@ pub async fn secede_from_faction(
             Err(e) => return api_internal_err("独立時の交戦先取得失敗", e),
         }
     };
-    let confirmed_session = confirmation_session(&session_token, &roster);
+    let confirmed_session = confirmation_session(&board_session(&session_token, persistent), &roster);
     let session_token_for_plan = confirmed_session.clone();
     let plan_task = tokio::task::spawn_blocking(move || {
         let board = board_lock.read();
@@ -652,6 +672,16 @@ pub async fn secede_from_faction(
     }
     // プレビュー確認時の持ち出し率・消費AP・ユーザー・セッション・所属との一致を書き込みTX内で再照合する
     let current_season_id = state.current_season_id();
+    let stored_generation = match sqlx::query_scalar::<_, String>(
+        "SELECT value FROM game_settings WHERE key = 'entity_generation'",
+    ).fetch_optional(&mut *tx).await {
+        Ok(Some(value)) => value.trim().parse::<i64>().ok(),
+        Ok(None) => Some(0),
+        Err(e) => return api_internal_err("盤面世代の確認失敗", e),
+    };
+    if stored_generation != Some(persistent) {
+        return api_err(StatusCode::CONFLICT, "盤面が更新されました。分離独立の条件を再確認してください");
+    }
     let current_rules = state.current_game_rules();
     if current_rules.secession_ap_cost != rules_cfg.secession_ap_cost
         || payload.expected_ap_cost != Some(current_rules.secession_ap_cost)
@@ -1178,6 +1208,7 @@ pub async fn secede_from_faction(
 
     let secede_event = serde_json::json!({
         "type": "faction_seceded",
+        "board_id": board_id,
         "board_generation": format!("{season_id}:{generation}"),
         "faction_id": new_fid,
         "name": name,
@@ -1225,6 +1256,7 @@ pub async fn secede_from_faction(
         StatusCode::CREATED,
         Json(serde_json::json!({
             "id": new_fid,
+            "board_id": board_id,
             "board_generation": format!("{season_id}:{generation}"),
             "name": name,
             "color_id": payload.color_id,

@@ -652,6 +652,25 @@ pub(crate) async fn run_tactical_step(
         return Ok(plan);
     }
 
+    // 非中核の前線補強だけが共同参戦港を必要とする。候補ごとの再照会を避け、
+    // 盤面ロックを解放した状態で、同じ戦術TXの有効な参戦席を照合する。
+    let mut owners: Vec<_> = {
+        let board = state.board.read();
+        candidates.iter().filter(|c| {
+            matches!(c.reason, TacticalReason::FrontlineReinforce)
+                && !board.cells[board.idx(c.x, c.y)].is_core()
+        }).map(|c| c.fid).collect()
+    };
+    owners.sort_unstable();
+    owners.dedup();
+    let support = if owners.is_empty() || Instant::now() >= deadline {
+        None
+    } else {
+        Some(crate::db::support::load_scoped_in_tx(
+            tx, season_id, &HashSet::new(), Some(&owners),
+        ).await?)
+    };
+
     // 滅亡直前の最後 1 領土 / 最後 1 中核を避けるための残数カウンタ
     let mut remaining_terr = summary.territory.clone();
     let mut remaining_cores: HashMap<u16, usize> = summary
@@ -767,15 +786,17 @@ pub(crate) async fn run_tactical_step(
                 }
             }
 
-            let eval = match board.evaluate_action_with_all(
-                cand.x,
-                cand.y,
-                cand.fid,
-                ActionMode::Paint,
-                color_id,
-                &cost_cfg,
-                &rules_cfg,
-            ) {
+            let evaluation = if matches!(cand.reason, TacticalReason::FrontlineReinforce) {
+                board.evaluate_supported_with_condition_and_ports_and_support(
+                    cand.x, cand.y, cand.fid, ActionMode::Paint, color_id, &cost_cfg,
+                    &rules_cfg, &[cand.fid], None, None, support.as_ref(),
+                )
+            } else {
+                board.evaluate_action_with_all(
+                    cand.x, cand.y, cand.fid, ActionMode::Paint, color_id, &cost_cfg, &rules_cfg,
+                )
+            };
+            let eval = match evaluation {
                 Ok(e) => e,
                 Err(_) => continue,
             };

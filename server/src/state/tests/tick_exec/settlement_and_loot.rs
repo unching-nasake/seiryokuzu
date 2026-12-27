@@ -1209,6 +1209,93 @@ async fn protectorate_settlement_transfers_50pct_positive_net_profit_only_and_lo
 }
 
 #[tokio::test]
+async fn final_tick_settlement_runs_once_only_for_executed_slots() {
+    for (manual, expired, elapsed, expected) in [
+        (false, false, 9u16, 0u16),
+        (true, false, 9, 0),
+        (false, false, 8, 9),
+        (false, true, 9, 9),
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        let mut board = Board::from_terrain(100, 100, &[1; 10000]);
+        let idx = board.idx(10, 10);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].color_id = 1;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(true);
+        board.set_development_in_place(10, 10, 1);
+        let state = AppState::new(test_config(), pool.clone(), board, MapGenParams::default_with_seed(1), 1);
+        {
+            let mut rules = state.game_rules.write();
+            rules.tick_interval_minutes = 60;
+            rules.point_settlement_interval_ticks = 10;
+            rules.dev1_core_point_income = 100;
+            rules.max_ticks = if manual || expired {
+                1
+            } else {
+                crate::season::SeasonSchedule::from_rules(*rules).max_ticks(1)
+            };
+        }
+        let schedule = state.current_schedule();
+        let start = crate::season::cycle_start_utc(1, schedule);
+        let end = crate::season::cycle_end_utc(1, schedule);
+        sqlx::query("INSERT INTO factions (id,season_id,name,color_id,leader_user_id,territory_count,core_count,points,created_at)
+                     VALUES (1,1,'f',1,1,1,1,0,?)")
+            .bind(start.to_rfc3339()).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO users (id,username,password_hash,ap,faction_id,created_at) VALUES (1,'u','x',7,1,?)")
+            .bind(start.to_rfc3339()).execute(&pool).await.unwrap();
+        let key = "point_settlement_elapsed_ticks";
+        crate::db::save_setting(&pool, key, &elapsed.to_string()).await.unwrap();
+        state.point_settlement_elapsed_ticks.store(elapsed, Ordering::Release);
+        let mut rx = state.broadcast_tx.subscribe();
+        assert!(state.execute_scheduled_tick(false, start.timestamp() / 60, None, start)
+            .await.unwrap().is_none());
+        assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), elapsed);
+        if expired {
+            let now = start + chrono::Duration::minutes(71);
+            assert!(state.finalize_expired_custom_limit_auto_freeze_with_clock(None, || now)
+                .await.unwrap());
+        } else if manual {
+            let now = start + chrono::Duration::minutes(30);
+            let run = || state.execute_manual_tick_with_clock_and_op_id(|| now, Some("final".into()));
+            let tick = run().await.unwrap();
+            assert_eq!(tick.tick_number, 1);
+            assert_eq!(run().await.unwrap(), tick);
+        } else {
+            let run = || state.execute_scheduled_tick(true, end.timestamp() / 60, None, end);
+            assert!(run().await.unwrap().is_some());
+            assert!(run().await.unwrap().is_none());
+        }
+        let settled = expected == 0;
+        assert_eq!(state.point_settlement_elapsed_ticks.load(Ordering::Acquire), expected);
+        assert_eq!(crate::db::load_setting(&pool, key).await, Some(expected.to_string()));
+        let points: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(points, if settled { 100 } else { 0 });
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id = 1")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(ap, 7);
+        let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE summary LIKE '%ポイント決算実施%'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(logs, i64::from(settled));
+        let mut events = 0;
+        while let Ok(frame) = rx.try_recv() {
+            let Ok(event) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) else { continue };
+            if event["type"] == "hourly_tick" {
+                events += 1;
+                assert_eq!(event["ap_refilled"], false);
+                assert_eq!(event["settled"], settled);
+                assert_eq!(event["point_settlement_elapsed_ticks"], expected);
+                if settled {
+                    assert_eq!(event["settlement_deltas"]["1"], 100);
+                }
+            }
+        }
+        assert_eq!(events, i32::from(!expired));
+    }
+}
+
+#[tokio::test]
 async fn settlement_persists_across_restart_manual_tick_and_resets_on_rollover() {
     let dir = std::env::temp_dir().join(format!("seiryokuzu-settle-restart-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1253,9 +1340,36 @@ async fn settlement_persists_across_restart_manual_tick_and_resets_on_rollover()
     state.point_settlement_elapsed_ticks.store(elapsed_saved, Ordering::Release);
     state.game_rules.write().point_settlement_interval_ticks = 10;
 
-    // 手動Tick1回でelapsed=9->10到達し決算される
+    // 再起動直後の手動最終Tickでelapsed=9->10到達し決算される。
+    state.game_rules.write().max_ticks = 1;
     *state.tick_catchup_min_minute.write() = Some(i64::MAX);
-    state.execute_manual_tick().await.unwrap();
+    let now = crate::season::cycle_start_utc(1, state.current_schedule());
+    let tick = state.execute_manual_tick_with_clock_and_op_id(|| now, Some("last".into()))
+        .await.unwrap();
+    assert_eq!(tick.tick_number, 1);
+    assert_eq!(state.phase_at(now), SeasonPhase::Frozen);
+    let rules = state.current_game_rules();
+    state.pool.close().await;
+    let reopened = crate::db::init_db(&db_path).await.unwrap();
+    let (board, params) = crate::db::load_or_init_board(&reopened, 1, None).await.unwrap();
+    let state = AppState::new(test_config(), reopened, board, params, 1);
+    *state.game_rules.write() = rules;
+    *state.phase_override.write() = Some(SeasonPhase::Active);
+    *state.manual_tick_offset.write() = crate::db::load_setting(&state.pool, "manual_tick_offset")
+        .await.unwrap().parse().unwrap();
+    let frozen = crate::db::load_setting(&state.pool, "auto_frozen_season_id")
+        .await.unwrap().parse().unwrap();
+    state.auto_frozen_season_id.store(frozen, Ordering::Release);
+    let elapsed = crate::db::load_setting(&state.pool, "point_settlement_elapsed_ticks")
+        .await.unwrap().parse().unwrap();
+    state.point_settlement_elapsed_ticks.store(elapsed, Ordering::Release);
+    // 起動ごとに盤面世代が変わるため、再送は保存済みの凍結状態で拒否される。
+    assert_eq!(state.phase_at(now), SeasonPhase::Frozen);
+    assert!(state.execute_manual_tick_with_clock_and_op_id(|| now, Some("last".into()))
+        .await.unwrap_err().contains("凍結"));
+    let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_logs WHERE summary LIKE '%ポイント決算実施%'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(logs, 1);
     let pts: i64 = sqlx::query_scalar("SELECT points FROM factions WHERE id = 1")
         .fetch_one(&state.pool)
         .await

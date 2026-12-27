@@ -187,13 +187,13 @@ async fn sync_tick_offset_and_scheduled_tick_boundary_and_dedup() {
     assert_eq!(off_sat10, 0);
     assert_eq!(state.actual_tick_number_with_at(sat_1000, default_rules, None, off_sat10), 10);
 
-    // Frozen (月曜10:00): base=696 -> synced_offset=0, actual=696
+    // Frozen: 暦上は696でも、設定上限48で確定する。
     let synced_offset =
         state.compute_synced_tick_offset_for_mode_change_at(mon_1000, default_rules, None);
     assert_eq!(synced_offset, 0);
     assert_eq!(
         state.actual_tick_number_with_at(mon_1000, default_rules, None, synced_offset),
-        696
+        48
     );
     *state.manual_tick_offset.write() = synced_offset;
     *state.game_rules.write() = default_rules;
@@ -844,7 +844,7 @@ async fn automatic_boost_counts_manual_ticks_before_applying_configured_limit() 
     let start = cycle_start_utc(1, schedule);
     let end = crate::season::cycle_end_utc(1, schedule);
     assert_eq!(schedule.max_ticks(1), 696);
-    assert_eq!(state.tick_number_at(end), 696);
+    assert_eq!(state.tick_number_at(end), 701);
 
     // 到達上限は min(696 + 10, 701) = 701。残り20%に入るのは561から。
     for (tick, boost) in [(557, false), (560, false), (561, true)] {

@@ -12,6 +12,7 @@ pub(super) struct TickPlan {
     pub(super) was_boost: bool,
     pub(super) next_boost: bool,
     pub(super) should_refill_ap: bool,
+    pub(super) advance_settlement: bool,
     pub(super) eff_max_ap: i64,
     pub(super) eff_refill_min: i64,
     pub(super) eff_refill_max: i64,
@@ -84,6 +85,8 @@ impl AppState {
             was_boost,
             next_boost,
             should_refill_ap,
+            // 開幕のTick 0は数えず、盤面処理を行う最終Tickは決算に含める。
+            advance_settlement: !is_auto_start_min && next_tick_num > 0,
             eff_max_ap,
             eff_refill_min,
             eff_refill_max,
@@ -158,7 +161,7 @@ impl AppState {
         } = plan;
         let cur_settlement_elapsed = self.point_settlement_elapsed_ticks.load(Ordering::Acquire);
         let settlement_interval = rules.point_settlement_interval_ticks.max(1);
-        let (will_settle, next_settlement_elapsed) = if should_refill_ap {
+        let (will_settle, next_settlement_elapsed) = if plan.advance_settlement {
             let cand = cur_settlement_elapsed.saturating_add(1);
             if cand >= settlement_interval {
                 (true, 0)
@@ -987,7 +990,7 @@ impl AppState {
         if let Some(next_offset) = next_offset_to_save {
             *self.manual_tick_offset.write() = next_offset;
         }
-        if should_refill_ap {
+        if plan.advance_settlement {
             self.point_settlement_elapsed_ticks
                 .store(next_settlement_elapsed, Ordering::Release);
         }

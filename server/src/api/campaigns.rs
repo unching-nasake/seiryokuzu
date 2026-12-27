@@ -169,9 +169,11 @@ pub(super) async fn change(
             }
         }
     }
-    if joining && !crate::db::wars::join_invited_at_tick(&mut tx, season, war, fid, &now, i64::from(state.current_tick_number())).await.map_err(db)? {
-        return Err(stale());
-    }
+    let broken = if joining {
+        crate::db::wars::join_invited_with_protection_changes(
+            &mut tx, season, war, fid, &now, i64::from(state.current_tick_number()),
+        ).await.map_err(db)?.ok_or_else(stale)?
+    } else { Vec::new() };
     // 旧形式では相手が一意のときだけ提案できる。回答・取消は保存済みの相手に固定する。
     let target = match action {
         WarAction::ProposeTo { recipient } => Some(recipient),
@@ -383,11 +385,20 @@ pub(super) async fn change(
         state.invalidate_diplomacy_cache();
     }
     // 停戦交渉だけでは現時点の交戦関係は変化しない。
-    state.broadcast_event_frame(encode_event_json(if joining {
-        r#"{"type":"campaign_changed","scope_changed":true}"#
+    let event = if broken.is_empty() {
+        encode_event_json(if joining {
+            r#"{"type":"campaign_changed","scope_changed":true}"#
+        } else {
+            r#"{"type":"campaign_changed","scope_changed":false}"#
+        })
     } else {
-        r#"{"type":"campaign_changed","scope_changed":false}"#
-    }));
+        encode_event_json(&serde_json::json!({
+            "type": "campaign_changed",
+            "scope_changed": joining,
+            "protection_broken_faction_ids": broken,
+        }).to_string())
+    };
+    state.broadcast_event_frame(event);
     send_campaign_notice(state, format!("campaign-{war}"), &recipients, title, body, kind, should_send_push);
     Ok(Json(serde_json::json!({"ok":true})).into_response())
 }

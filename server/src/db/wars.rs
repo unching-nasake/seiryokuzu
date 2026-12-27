@@ -427,15 +427,27 @@ pub async fn join_invited_at_tick(
     now: &str,
     tick: i64,
 ) -> Result<bool, sqlx::Error> {
+    Ok(join_invited_with_protection_changes(db, season, war, fid, now, tick).await?.is_some())
+}
+
+/// 参戦不能は None、成功時は同じ更新で設立保護が解除された勢力だけを返す。
+pub async fn join_invited_with_protection_changes(
+    db: &mut SqliteConnection,
+    season: i64,
+    war: i64,
+    fid: i64,
+    now: &str,
+    tick: i64,
+) -> Result<Option<Vec<i64>>, sqlx::Error> {
     // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
     if !eligible {
-        return Ok(false);
+        return Ok(None);
     }
     let before = active_factions(db, war).await?;
-    let (joined_count, _) = join(db, war, fid, now).await?;
+    let (joined_count, broken) = join(db, war, fid, now).await?;
     if joined_count == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let after = active_factions(db, war).await?;
     let entrants: Vec<i64> = after.into_iter().filter(|id| !before.contains(id)).collect();
@@ -470,7 +482,7 @@ pub async fn join_invited_at_tick(
         now,
     )
     .await?;
-    Ok(true)
+    Ok(Some(broken))
 }
 
 // 参戦操作と盤面の宣戦判定で同じ資格条件を使う（攻撃側同盟国・防衛側宗主国同盟国の双方に対応）。

@@ -659,6 +659,7 @@ export function handleFactionMemberServerEvent(e: any, deps: ServerEventDeps): b
     );
     if (isSelf) {
       confirmPendingSecessionByEvent({
+        boardId: typeof e.board_id === "string" ? e.board_id : undefined,
         generation: typeof e.board_generation === "string" ? e.board_generation : undefined,
         factionId: Number(e.faction_id ?? 0),
         leaderUserId: newLeaderUid,

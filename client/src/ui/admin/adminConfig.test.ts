@@ -95,7 +95,8 @@ describe('管理画面の終了予定枠', () => {
     expect(tickSchedule({ ...saved, max_ticks: 4 }, prep)?.effectiveTicks).toBe(4);
     const fixed = { ...saved, max_ticks_auto: false };
     expect(tickSchedule(fixed, { ...prep, game_rules: fixed })?.effectiveTicks).toBe(696);
-    expect(tickSchedule({ ...saved, tick_interval_minutes: 30 }, prep)?.effectiveTicks).toBe(696);
+    expect(tickSchedule({ ...saved, tick_interval_minutes: 30 }, prep)?.effectiveTicks).toBe(1440);
+    expect(tickSchedule(fixed, prep)?.effectiveTicks).toBe(696);
     expect(tickSchedule({ ...saved, tick_interval_minutes: 30, max_ticks: 1392 }, prep)?.effectiveTicks).toBe(1440);
     // 標準設定ボタンが送る暦上限は、サーバーが保存時に判定する現行の期に合わせる。
     expect(schedule.maxTicks).toBe(696);

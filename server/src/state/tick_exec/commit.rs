@@ -221,7 +221,7 @@ impl AppState {
             should_auto_freeze,
             was_boost,
             next_boost,
-            should_refill_ap,
+            advance_settlement,
             eff_max_ap,
             eff_refill_min,
             eff_refill_max,
@@ -397,7 +397,7 @@ impl AppState {
                 .map_err(|e| format!("勢力ポイント更新失敗: {e}"))?;
         }
 
-        if should_refill_ap {
+        if advance_settlement {
             save_setting_tx(
                 &mut tx,
                 "point_settlement_elapsed_ticks",

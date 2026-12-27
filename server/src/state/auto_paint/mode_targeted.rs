@@ -389,6 +389,9 @@ fn run_targeted_expand(
     let mut deferred_overseas_enemy_expand: Vec<(usize, usize)> = Vec::new();
     let mut adj_attempts = AdjacentAttempts::default();
     let mut enclave_attempts = 0usize;
+    // 無補給の沿岸は費用保留と分離し、中核連結した港が面する海域だけ再開する。
+    let mut waiting_by_sea: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+    let mut waiting = HashSet::new();
     let mut enclave_blocked = false;
     let mut overseas_enemy_attempts = 0usize;
 
@@ -587,7 +590,7 @@ fn run_targeted_expand(
                 &mut caches.port_seas_cache,
             )
         });
-        let Ok(mut eval) = world.board.evaluate_action_with_all_and_ports(
+        let evaluation = world.board.evaluate_action_with_all_and_ports(
             tx,
             ty,
             user.fid,
@@ -596,7 +599,17 @@ fn run_targeted_expand(
             &cfg.cost_cfg,
             &cfg.rules_cfg,
             own_port_seas.as_deref(),
-        ) else {
+        );
+        let Ok(mut eval) = evaluation else {
+            if expand_source == TargetedExpandSource::Enclave
+                && matches!(evaluation, Err(crate::board::ActionError::NeutralRequiresAdjacencyOrSupply))
+                && waiting.insert((tx, ty))
+            {
+                let topo = world.board.get_or_build_terrain_topology();
+                crate::board::for_each_adjacent_sea_region(&topo.sea_region_id, w, h, tx, ty, |sid| {
+                    waiting_by_sea.entry(sid).or_default().push((tx, ty));
+                });
+            }
             continue;
         };
         if eval.target_faction == user.fid {
@@ -740,6 +753,19 @@ fn run_targeted_expand(
 
         // 獲得・即中核化・中核連結昇格マスの8近傍をチェックし、指定内の未獲得マスを最新の (Tier, 隣接数) で登録・全体共有候補も更新
         for (sx, sy) in outcome.propagate_sources {
+            if !waiting.is_empty() && world.is_core_connected[world.board.idx(sx, sy)] {
+                let topo = world.board.get_or_build_terrain_topology();
+                crate::board::for_each_adjacent_sea_region(&topo.sea_region_id, w, h, sx, sy, |sid| {
+                    if let Some(positions) = waiting_by_sea.remove(&sid) {
+                        for pos in positions {
+                            if waiting.remove(&pos) && world.board.cells[world.board.idx(pos.0, pos.1)].faction_id == 0 {
+                                scan.enclave_expand.push(pos);
+                                enclave_blocked = false;
+                            }
+                        }
+                    }
+                });
+            }
             for (dx, dy) in AUTO_PAINT_DIRS_8 {
                 let nx = sx as isize + dx;
                 let ny = sy as isize + dy;

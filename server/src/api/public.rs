@@ -768,6 +768,7 @@ pub struct FactionSummary {
     pub ap_grant_cooldown_ticks: i64,
     pub season_id: i64,
     pub map_generation: u64,
+    pub board_id: String,
     pub clock_ticks: i64,
 }
 
@@ -909,6 +910,7 @@ where
     for attempt in 0..MAX_CONSISTENT_ATTEMPTS {
         let version = super::FactionReadVersion::capture(&state);
         let season_id = version.season_id;
+        let persistent = state.persistent_board_generation.load(Ordering::Acquire);
         let epoch_before = match state.read_factions_cache(season_id, ttl) {
             Ok((json_bytes, map)) => {
                 return board_list_response(json_bytes, season_id, map);
@@ -1070,6 +1072,7 @@ where
                     ap_grant_cooldown_ticks: r.get("ap_grant_cooldown_ticks"),
                     season_id,
                     map_generation: version.map,
+                    board_id: format!("{season_id}:{persistent}"),
                     clock_ticks,
                 }
             })

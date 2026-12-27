@@ -1,6 +1,7 @@
 import type { FactionSummary, UserProfile } from './protocol';
 
 export interface SecessionConfirmedEvent {
+  boardId?: string;
   generation?: string;
   factionId: number;
   leaderUserId: number;
@@ -13,6 +14,7 @@ export interface SecessionConfirmedEvent {
 }
 
 export interface PendingSecessionAttempt {
+  boardId?: string;
   generation?: string;
   userId?: number;
   originFactionId: number;
@@ -28,6 +30,7 @@ let activeAttempt: PendingSecessionAttempt | null = null;
 
 /** 分離独立 POST の送信前に、照合用の進行中エントリを登録する */
 export function beginPendingSecession(params: {
+  boardId?: string;
   generation?: string;
   userId?: number;
   originFactionId: number;
@@ -35,6 +38,7 @@ export function beginPendingSecession(params: {
   colorId: number;
 }): PendingSecessionAttempt {
   const attempt: PendingSecessionAttempt = {
+    boardId: params.boardId,
     generation: params.generation,
     userId: params.userId,
     originFactionId: params.originFactionId,
@@ -58,7 +62,7 @@ export function confirmPendingSecessionByEvent(
   ev: SecessionConfirmedEvent
 ): PendingSecessionAttempt | null {
   const cur = activeAttempt;
-  if (!cur || (cur.generation && cur.generation !== ev.generation)) return null;
+  if (!cur || (cur.boardId ? cur.boardId !== ev.boardId : cur.generation && cur.generation !== ev.generation)) return null;
   if (cur.userId !== undefined && cur.userId !== ev.leaderUserId) return null;
   if (cur.originFactionId !== ev.originFactionId) return null;
   if (cur.name !== ev.name || cur.colorId !== ev.colorId) return null;
@@ -79,7 +83,8 @@ export function findMatchingSecededFaction(
   me: UserProfile | null | undefined,
   factions: readonly FactionSummary[] & { boardGeneration?: string }
 ): FactionSummary | null {
-  if (attempt.generation && (attempt.generation !== factions.boardGeneration ||
+  if (attempt.boardId && attempt.boardId !== me?.board_id) return null;
+  if (!attempt.boardId && attempt.generation && (attempt.generation !== factions.boardGeneration ||
       attempt.generation !== `${me?.season_id}:${me?.map_generation}`)) return null;
   if (!me || me.faction_id <= 0 || me.faction_id === attempt.originFactionId) {
     return null;
@@ -90,6 +95,7 @@ export function findMatchingSecededFaction(
   return (
     factions.find(
       (f) =>
+        (!attempt.boardId || f.board_id === attempt.boardId) &&
         f.id === me.faction_id &&
         f.leader_user_id === me.id &&
         f.name === attempt.name &&

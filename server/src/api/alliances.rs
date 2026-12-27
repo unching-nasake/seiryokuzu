@@ -22,15 +22,27 @@ pub(super) async fn support_before_exit(
 
 pub(super) async fn sync_after_exit(
     state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
-    before: Option<crate::db::support::Support>, supply_cut_enabled: bool,
+    before: Option<crate::db::support::Support>, new_war: Option<i64>, supply_cut_enabled: bool,
 ) -> Result<Option<crate::board::SupplyTickSyncPlan>, sqlx::Error> {
-    let Some(before) = before else { return Ok(None) };
+    if state.board.read().cell_encirclement.is_empty() { return Ok(None); }
+    let before = before.unwrap_or_default();
+    // 独立戦争で新たに交戦する双方も、旧共同参戦の有無にかかわらず再判定する。
+    let mut owners = std::collections::HashSet::new();
+    if let Some(war) = new_war {
+        for (a, b) in sqlx::query_as::<_, (u16, u16)>(
+            "SELECT faction_a,faction_b FROM diplomacy_wars WHERE season_id=? AND war_id=?",
+        ).bind(season).bind(war).fetch_all(&mut **tx).await? {
+            owners.extend([a, b]);
+        }
+    }
     // 脱退で変わり得るのは本人・同じ敵と交戦する旧支援相手・共同包囲される敵。
-    let mut possible = std::collections::HashSet::new();
+    let mut possible = owners.clone();
     for (&(actor, enemy), group) in &before {
         possible.extend([actor, enemy]);
         possible.extend(group.iter().copied());
     }
+    // 対象がなければ経過の所有者索引も構築しない。
+    if possible.is_empty() { return Ok(None); }
     {
         let b = state.board.read();
         let index = b.cell_encirclement.by_owner();
@@ -41,7 +53,6 @@ pub(super) async fn sync_after_exit(
     scope.extend(before.keys().map(|p| p.0));
     let scope: Vec<_> = scope.into_iter().collect();
     let support = crate::db::support::load_scoped_in_tx(tx, season, &Default::default(), Some(&scope)).await?;
-    let mut owners = std::collections::HashSet::new();
     for (&pair, allies) in &before {
         let after = support.get(&pair);
         if after != Some(allies) {
@@ -1045,7 +1056,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
             .fetch_all(&mut *tx).await.map_err(db_err)?)
     } else { None };
-    let sync = sync_after_exit(state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0)
+    let sync = sync_after_exit(state, &mut tx, season, before, None, rules.supply_cut_abandon_ticks > 0)
         .await.map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
     if let Some(plan) = sync {

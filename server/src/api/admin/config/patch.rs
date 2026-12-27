@@ -133,6 +133,25 @@ pub(super) fn merge_rules_patch_with_conflict_check(
     reset: bool,
     cycle: i64,
 ) -> Result<crate::board::GameRulesConfig, Response> {
+    // 固定指定は値とモードを一組で照合する。旧データではモードが未保存の場合もある。
+    let mut numeric_patch;
+    let patch = if let Some(mode) = patch.changes.get("max_ticks_auto") {
+        if reset || mode.as_bool() != Some(false) || !patch.base.contains_key("max_ticks") {
+            return Err(api_err(StatusCode::BAD_REQUEST, "終了Tickの固定指定が不正です"));
+        }
+        let same_base = patch.base["max_ticks"] == cur_rules.max_ticks
+            && patch.base.get("max_ticks_auto").and_then(|v| v.as_bool()) == cur_rules.max_ticks_auto;
+        let target = patch.changes.get("max_ticks").unwrap_or(&patch.base["max_ticks"]);
+        if !same_base && !(target == &serde_json::json!(cur_rules.max_ticks) && cur_rules.max_ticks_auto == Some(false)) {
+            return Err(api_err_with_code(StatusCode::CONFLICT, "config_conflict",
+                "終了Tickが別画面で変更されました。最新の設定を確認してください"));
+        }
+        numeric_patch = patch.clone();
+        numeric_patch.changes.remove("max_ticks_auto");
+        &numeric_patch
+    } else {
+        patch
+    };
     // 旧クライアントの空パッチも受理する。新画面は数値差分なしでも編集元を送る。
     if let Some(base) = patch.base.get("max_ticks").filter(|_| reset) {
         let same_base = base == &serde_json::json!(cur_rules.max_ticks)

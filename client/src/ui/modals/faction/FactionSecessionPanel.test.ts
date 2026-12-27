@@ -149,6 +149,25 @@ it('他勢力への移籍や別ユーザーでは独立成立と誤認せず、�
   }
 });
 
+it('同じ一時世代でも別盤面のWS・所属・勢力一覧は独立成立の根拠にしない', () => {
+  const attempt = beginPendingSecession({
+    boardId: '1:7', generation: '1:0', userId: 10, originFactionId: 1, name: '新国', colorId: 7,
+  });
+  try {
+    expect(confirmPendingSecessionByEvent({
+      boardId: '1:8', generation: '1:0', factionId: 3, leaderUserId: 10, originFactionId: 1, name: '新国', colorId: 7,
+    })).toBeNull();
+    for (const [profile, list] of [['1:8', '1:7'], ['1:7', '1:8']]) {
+      expect(findMatchingSecededFaction(attempt,
+        { id: 10, faction_id: 3, board_id: profile } as never,
+        [{ id: 3, name: '新国', color_id: 7, leader_user_id: 10, board_id: list } as never]
+      )).toBeNull();
+    }
+  } finally {
+    clearPendingSecession(attempt);
+  }
+});
+
 it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合し、POST を自動再送しない', async () => {
   const doc = new FakeDocument();
   vi.stubGlobal('document', doc);
@@ -157,7 +176,7 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
     const toasts: Array<[string, string | undefined]> = [];
     const onClose = vi.fn();
     const onRefresh = vi.fn(async () => {});
-    vi.spyOn(api, 'getSecessionPreview').mockResolvedValue({ ...basePreview(), board_generation: '1:2' });
+    vi.spyOn(api, 'getSecessionPreview').mockResolvedValue({ ...basePreview(), board_generation: '1:2', board_id: '1:7' });
     let rejectPost!: (err: unknown) => void;
     let deliver!: (r: Response) => void;
     vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { deliver = resolve; }));
@@ -165,13 +184,13 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
     if (!response) secedeSpy.mockImplementation(() => new Promise((_res, rej) => { rejectPost = rej; }));
     vi.spyOn(api, 'getMe').mockResolvedValue({
       id: 10,
-      season_id: 1, map_generation: 2, faction_id: mode === 'ws_missing_failed' ? 1 : 9,
+      season_id: 1, map_generation: 0, board_id: '1:7', faction_id: mode === 'ws_missing_failed' ? 1 : 9,
     } as never);
     const expectedColorId = pickDistinctColorId(new Set([1]));
     vi.spyOn(api, 'listFactions').mockResolvedValue(
       mode === 'ws_missing_failed'
         ? []
-        : Object.assign([{ id: 9, name: '新独立軍', color_id: expectedColorId, leader_user_id: 10 }], { boardGeneration: '1:2' }) as never
+        : Object.assign([{ id: 9, board_id: '1:7', name: '新独立軍', color_id: expectedColorId, leader_user_id: 10 }], { boardGeneration: '1:2' }) as never
     );
 
     await act(async () => {
@@ -206,7 +225,7 @@ it('応答喪失時に WS 先着・WS 未着・不成立対照を正しく照合
     });
     if (mode === 'ws_first') {
       confirmPendingSecessionByEvent({
-        generation: '1:2', factionId: 9,
+        generation: '1:0', boardId: '1:7', factionId: 9,
         leaderUserId: 10,
         originFactionId: 1,
         name: '新独立軍',
