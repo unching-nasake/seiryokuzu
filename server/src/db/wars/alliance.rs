@@ -24,10 +24,8 @@ pub(crate) async fn sync_alliance(
              AND enemy.fid IN (w.faction_a,w.faction_b) AND enemy.attacking!=r.attacking
              WHERE w.war_id=c.id AND r.fid IN (w.faction_a,w.faction_b)
                AND enemy.representative IS NOT NULL AND enemy.alive)
+           AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=c.id AND x.fid=f.id)
            AND NOT EXISTS(SELECT 1 FROM war_members old WHERE old.war_id=c.id AND old.fid=f.id)
-           AND NOT EXISTS(SELECT 1 FROM war_members enemy JOIN alliance_members am
-             ON am.faction_id=enemy.fid AND am.season_id=c.season_id
-             WHERE enemy.war_id=c.id AND enemy.attacking!=r.attacking AND enemy.joined AND am.alliance_id=a.id)
            AND NOT EXISTS(SELECT 1 FROM campaign_groups g JOIN campaign_groups other ON other.parent=g.parent
              JOIN war_members opposite ON opposite.war_id=other.war_id
              WHERE g.war_id=c.id AND opposite.fid=f.id AND opposite.attacking!=r.attacking)
@@ -61,6 +59,14 @@ pub(crate) async fn sync_alliance(
                     OR EXISTS(SELECT 1 FROM war_wait t WHERE t.war_id=?1
                        AND (t.attacker,t.defender) IN ((src.fid,d.fid),(d.fid,src.fid)))))")
             .bind(war).bind(fid).bind(attacking).bind(seat).execute(&mut *db).await?;
+        // 現役の相手・失効席・同盟内の敵を、通常の任意参戦と同じ条件で照合する。
+        if !super::has_invitation(&mut *db, season, fid, Some(war), None).await? {
+            sqlx::query("DELETE FROM closed_opponents WHERE war_id=? AND fid=?")
+                .bind(war).bind(fid).execute(&mut *db).await?;
+            sqlx::query("DELETE FROM war_members WHERE war_id=? AND fid=? AND NOT joined")
+                .bind(war).bind(fid).execute(&mut *db).await?;
+            continue;
+        }
         if !attacking {
             changed |= super::enter_war(db, season, war, fid, now, tick, true).await?;
         }
@@ -72,6 +78,29 @@ pub(crate) async fn sync_alliance(
 mod tests {
     use super::*;
     use crate::db::wars;
+
+    #[tokio::test]
+    async fn late_ally_ignores_expired_enemy_seat() {
+        let pool = crate::db::init_memory_db().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',1),(2,1,'Y',2)",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+             SELECT value,1,value,value,value,'2026' FROM json_each('[1,2,3,4]')",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,2,2),(1,2,3)",
+        ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+        let war = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+        for sql in [
+            "DELETE FROM alliance_members WHERE faction_id=3",
+            "DELETE FROM diplomacy_wars WHERE faction_b=3",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,1,4)",
+        ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+        sync_alliance(&mut db, 1, Some(1), "2027", 1).await.unwrap();
+        assert!(wars::has_invitation(&mut *db, 1, 4, Some(war), Some(2)).await.unwrap());
+        assert!(!wars::has_invitation(&mut *db, 1, 4, Some(war), Some(3)).await.unwrap());
+        assert!(wars::join_invited(&mut db, 1, war, 4, "2027").await.unwrap());
+        assert!(!wars::load_pairs(&mut *db, 1).await.unwrap().contains(&(3,4)));
+    }
 
     #[tokio::test]
     async fn late_ally_does_not_reopen_ex_member_front() {
