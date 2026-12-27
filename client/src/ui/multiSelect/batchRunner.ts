@@ -591,6 +591,7 @@ export async function executeMultiSelectBatch(
           opts.mode === 0 &&
           liveCell.factionId > 0 &&
           liveCell.factionId !== startFactionId &&
+          step.kind !== 'reinforce' &&
           !liveCell.adjacent &&
           !liveCell.hasPendingBatchAdjacent
         ) {
@@ -1004,6 +1005,7 @@ export async function executeMultiSelectBatch(
                 : null;
             if (ownerMatches && step.item.supportOwner) {
               pendingSupportOwners.set(okKey, step.item.supportOwner);
+              batchExpectedLayerByKey.set(okKey, appliedLayer);
             } else if (ownerMatches) {
               batchOwnedKeys.add(okKey);
               pendingReflectKeys.add(okKey);

@@ -122,7 +122,7 @@ export function buildMultiSelectExecutionSteps(
   const reinforceCost = costConfig?.reinforce_cost ?? DEFAULT_COST_CONFIG.reinforce_cost;
   const steps: MultiSelectExecutionStep[] = [];
 
-  const goal = (item: typeof items[number]) => item.supportOwner ? 1
+  const goal = (item: typeof items[number]) => item.supportOwner && item.kind !== 'reinforce' ? 1
     : Math.min(normalizedTarget, item.targetLayers ?? normalizedTarget);
   // ラウンド 1: 空き地・敵地の初回占領/奪取（隣接チェーン順）
   for (const item of items) {
@@ -264,7 +264,8 @@ export function evaluateLiveBatchStep(
   }
 
   if (item.kind === 'reinforce') {
-    if (live.factionId !== opts.myFactionId) {
+    if (live.factionId !== (item.supportOwner ?? opts.myFactionId)) {
+      if (item.supportOwner) return { action: 'skip', reason: '領有者が変わりました。再見積もりしてください' };
       return { action: 'skip', reason: '自勢力のマスではなくなりました' };
     }
     const effectiveLayers = Math.max(live.layers, opts.minExpectedLayers ?? 0);

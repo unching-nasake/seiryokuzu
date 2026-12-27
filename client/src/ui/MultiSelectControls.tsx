@@ -804,7 +804,7 @@ export function MultiSelectBar({
             <span>
               {actionMode === 0
                 ? plan?.executable.some((e) => typeof e.supportOwner === 'number' && e.supportOwner > 0)
-                  ? '塗る色を選択（自勢力帰属のみ適用。同盟国帰属は代表色）'
+                  ? '塗る色を選択（自勢力帰属のみ適用。同盟国の新規取得は代表色、重ね塗りは元の色を維持）'
                   : '塗る色を選択（新規・奪取・重ね塗りに適用）'
                 : '変更色を選択'}
             </span>

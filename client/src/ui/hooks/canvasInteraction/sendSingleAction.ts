@@ -37,6 +37,7 @@ export interface SendSingleActionInput {
   warDiplomacy?: DiplomacyState;
   expectedFactionId?: number;
   disableAllianceSupport?: boolean;
+  reinforceOnly?: boolean;
   expectedUserId?: number;
   expectedLogoutId?: string;
 }
@@ -86,6 +87,7 @@ export function sendSingleAction(
   try {
     worker.postMessage({
       type: 'sendAction',
+      ...(input.reinforceOnly ? { reinforceOnly: true } : {}),
       ...(input.disableAllianceSupport ? { disableAllianceSupport: true } : {}),
       actionId,
       x: input.x,

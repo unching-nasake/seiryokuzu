@@ -44,6 +44,30 @@ async fn successive_declarations_share_only_the_first_suzerain_front() {
 
 
 #[tokio::test]
+async fn reinforce_allied_land_preserves_owner_and_color() {
+    let state = setup_alliance_paint().await;
+    let mut msg = ClientActionMsg {
+        x: 15, y: 10, mode: ActionMode::Paint, color_id: 1,
+        confirm_war: None, expected_faction_id: Some(1),
+        condition: Some(PaintCondition { disable_alliance_support: true, ..Default::default() }),
+    };
+    let send = |msg| process_cell_action_for_user(&state, "127.0.0.1", 1, msg);
+    assert_eq!(send(msg).await[1], STATUS_ERROR);
+    msg.condition = Some(PaintCondition {
+        reinforce_only: true, expected_owner: Some(3), target_layers: 2, ..Default::default()
+    });
+    let reply = send(msg).await;
+    assert_eq!(reply[1], STATUS_OK, "{}", String::from_utf8_lossy(&reply));
+    assert_eq!(send(msg).await[1], STATUS_ERROR);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+    assert_eq!(ap, 100 - i64::from(crate::board::CostConfig::default().reinforce_cost));
+    let board = state.board.read();
+    let cell = board.cells[board.idx(15, 10)];
+    assert_eq!((cell.faction_id, cell.color_id, cell.layers), (3, 3, 2));
+    assert!(cell.is_core());
+}
+
+#[tokio::test]
 async fn alliance_paint_assigns_the_cell_to_the_route_owner_and_charges_the_player() {
     let state = setup_alliance_paint().await;
     let now = crate::db::now_rfc3339();

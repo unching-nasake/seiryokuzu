@@ -76,6 +76,8 @@ export function resolveStableTrucePartnerSet(
 }
 
 export interface AllianceSupport {
+  // 支援ON時の同盟国のみ。保護関係だけでは重ね塗りできない。
+  reinforceAllies?: number[];
   // 0 は空き地。自勢力を除いた支援元のみを保持する。
   allies: Record<number, number[]>;
   // 攻撃禁止（不可侵）対象ID。間接不可侵（同盟国の保護国・宗主国の同盟国）も含む。
@@ -533,6 +535,7 @@ export function resolveSupport(d: DiplomacyState, fid: number, enabled = true): 
     }
   }
   const result: AllianceSupport = members ? { allies, members, invitations } : { allies, invitations };
+  if (alliance) result.reinforceAllies = alliance.members.filter(id => id !== fid);
   supportCache.set(d, { fid, result });
   return result;
 }

@@ -731,9 +731,12 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         costAp = cfg.claim_cost;
       }
       canExecute = canClaimNeutral;
-    } else if (snap.factionId === myFactionId) {
+    } else if (snap.factionId === myFactionId || msg.support?.reinforceAllies?.includes(snap.factionId)) {
+      isEnclave = false;
+      const owner = snap.factionId;
+      if (owner !== myFactionId) supportOwner = owner;
       const maxLayers = msg.maxLayers ?? MAX_LAYERS;
-      actionLabel = '重ね塗り';
+      actionLabel = supportOwner ? '同盟国領の重ね塗り' : '重ね塗り';
       if (snap.layers >= maxLayers) {
         blockedHelp = 'layers';
         blockedReason = `最大${maxLayers}層に到達しています`;
@@ -750,12 +753,12 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             bw,
             x,
             y,
-            myFactionId,
+            owner,
             cache,
             bh,
             undefined,
             undefined,
-            inspectUnsuppliedKeys(cache, myFactionId),
+            inspectUnsuppliedKeys(cache, owner),
             undefined,
             seaSupplySupport
           )
