@@ -2055,6 +2055,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     };
     if (!metadataReady()) {
       setMapSaveError('勢力名・配色・外交情報を同期中です。描画の更新後にもう一度保存してください。');
+      renderer.retryFailedFactionMetadata();
       ensureMapMetadata(effectiveOverlayMode, missingRows);
       return;
     }

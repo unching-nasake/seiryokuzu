@@ -1395,6 +1395,12 @@ export class BoardGLRenderer {
     return outside;
   }
 
+  private retryFactionMetadata?: () => void;
+
+  public retryFailedFactionMetadata() {
+    if (!this.contextLost && !this.disposed) this.retryFactionMetadata?.();
+  }
+
   private appliedDiplomacy?: { factions: Pick<FactionSummary, 'id' | 'color_id'>[]; alliances: object; protectorates: object };
 
   /** PNG 保存境界でのみ、通知より先に盤面へ現れた勢力を検出する。 */
@@ -1438,6 +1444,7 @@ export class BoardGLRenderer {
     factionNamesById?: ReadonlyMap<number, string>
   ): void {
     if (this.disposed) return;
+    this.retryFactionMetadata = undefined;
     const applied = { factions, alliances, protectorates };
     this.appliedDiplomacy = undefined;
     // タイムラプスではフレーム切替と表示同期の両方から同じ配色が届く。
@@ -1557,28 +1564,44 @@ export class BoardGLRenderer {
       }
     }
     const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.factionTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    this.drainGlErrors();
+    try {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.factionTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      if (!last || this.forceFullMetadata) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RGBA_INTEGER,
+          gl.UNSIGNED_BYTE, this.factionMetaBuf);
+      } else {
+        changed.sort((a, b) => a - b);
+        for (let i = 0; i < changed.length;) {
+          const start = changed[i++];
+          let end = start + 1;
+          while (i < changed.length && changed[i] === end && (end & 255) !== 0) {
+            end++;
+            i++;
+          }
+          const bytes = this.factionMetaBuf.subarray(start * 4, end * 4);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, start & 255, start >>> 8, end - start, 1,
+            gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, bytes);
+        }
+      }
+      this.assertNoGlError('勢力メタデータの転送に失敗しました');
+    } catch (error) {
+      // 一部だけ書き込まれた可能性があるため、同じ入力でも全量で再同期する。
+      this.forceFullMetadata = true;
+      this.plainFactionColors = null;
+      this.retryFactionMetadata = () => this.updateFactionMetadata(
+        factions, myFactionId, warFactionIds, alliances, truceFactionIds, protectorates, factionNamesById);
+      console.error(error);
+      return;
+    }
     if (!last || this.forceFullMetadata) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RGBA_INTEGER,
-        gl.UNSIGNED_BYTE, this.factionMetaBuf);
       this.lastUploadedFactionMeta = this.factionMetaBuf.slice();
       this.forceFullMetadata = false;
     } else {
-      changed.sort((a, b) => a - b);
-      for (let i = 0; i < changed.length;) {
-        const start = changed[i++];
-        let end = start + 1;
-        while (i < changed.length && changed[i] === end && (end & 255) !== 0) {
-          end++;
-          i++;
-        }
-        const bytes = this.factionMetaBuf.subarray(start * 4, end * 4);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, start & 255, start >>> 8, end - start, 1,
-          gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, bytes);
-        last.set(bytes, start * 4);
-      }
+      const uploaded = new Uint32Array(last.buffer);
+      for (const id of changed) uploaded[id] = words[id];
     }
     this.appliedDiplomacy = applied;
     this.requestRender();
@@ -1884,6 +1907,7 @@ export class BoardGLRenderer {
         this.hasPendingBoardUpload) {
       throw new Error('盤面を更新中です');
     }
+    if (this.overlayMode !== 0 && this.retryFactionMetadata) throw new Error('勢力配色を同期中です');
     if (this.overlayMode === 7 &&
           (!development || !mapDevelopmentReady(development) || development.cells !== this.lastDevCells ||
            development.bufferGen !== this.committedDevBufferGen || !this.committedDevCells ||

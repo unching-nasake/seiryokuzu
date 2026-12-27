@@ -1324,6 +1324,27 @@ describe('BoardGLRenderer', () => {
     r.dispose();
   });
 
+  it('勢力色転送失敗後の同一入力も全量再送し成功後だけ適用済みになる', () => {
+    const mock = createMockGl();
+    const r = new BoardGLRenderer(createMockCanvas(mock.gl).canvas, 4);
+    const list = [{ id: 1, color_id: 4 }];
+    const rows = new Map([[1, list[0]]]);
+    const alliances: [] = [];
+    r.overlayMode = 1;
+    mock.nextTexSubImageError = 0x0505;
+    r.updateFactionMetadata(list, 0, new Set(), alliances);
+    expect(r.hasAppliedFactionColors(rows)).toBe(false);
+    expect(r.hasAppliedDiplomacy(4, list, alliances)).toBe(false);
+    expect(() => r.captureNeutralMap()).toThrow('勢力配色');
+    mock.texSubImage2D.mockClear();
+    r.retryFailedFactionMetadata();
+    expect(mock.texSubImage2D).toHaveBeenCalledTimes(1);
+    expect(mock.texSubImage2D.mock.calls[0][8][5]).toBe(4);
+    expect(r.hasAppliedFactionColors(rows)).toBe(true);
+    expect(r.hasAppliedDiplomacy(4, list, alliances)).toBe(true);
+    r.dispose();
+  });
+
   it('建国差分が一覧より先着した時は対象勢力の色反映まで保存を保留する', () => {
     const r = new BoardGLRenderer(createMockCanvas(createMockGl().gl).canvas, 2, 1);
     const gpu = new Uint8Array([1, 1, 1, 0, 1, 1, 0, 0]);
