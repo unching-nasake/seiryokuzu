@@ -127,14 +127,14 @@ async fn saving_unrelated_rules_after_natural_end_preserves_manual_tick_on_reope
         assert_eq!(manual.tick_number, 1);
         let boundary = state.execute_scheduled_tick(true, end.timestamp() / 60, None, end)
             .await.unwrap().unwrap();
-        assert_eq!(boundary.tick_number, 696);
+        assert_eq!(boundary.tick_number, 697);
 
         let now = end + Duration::minutes(1);
         let mut rules = state.current_game_rules();
         rules.alliance_rejoin_cooldown_ticks += 1;
         apply_rules_config_change_at(&state, rules, now).await.unwrap();
         assert_eq!(state.phase_at(now), SeasonPhase::Frozen);
-        assert_eq!(state.tick_number_at(now), 696);
+        assert_eq!(state.tick_number_at(now), 697);
         assert_eq!(crate::db::load_setting(&state.pool, "manual_tick_offset").await.as_deref(), Some("1"));
         assert_eq!(*state.manual_tick_offset.read(), 1);
 

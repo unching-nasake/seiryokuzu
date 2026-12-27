@@ -250,6 +250,69 @@ async fn sync_phase_transition_deduplicates_and_manual_tick_logs_admin_actor() {
 }
 
 #[tokio::test]
+async fn natural_boundary_tick_keeps_manual_progress_across_restart() {
+    let pool = init_memory_db().await.unwrap();
+    let make_state = || AppState::new(
+        test_config(), pool.clone(), Board::from_terrain(100, 100, &[1; 10000]),
+        MapGenParams::default_with_seed(1), 1,
+    );
+    let state = make_state();
+    crate::state::tests::helpers::set_calendar(&state, 202602, 1);
+    {
+        let mut rules = state.game_rules.write();
+        rules.season_months = 1;
+        rules.tick_interval_minutes = 810; // 2月の開催27日間を48枠に分割
+        rules.max_ticks = 60;
+        rules.max_ticks_auto = Some(false);
+    }
+    let schedule = state.current_schedule();
+    assert_eq!(schedule.max_ticks(1), 48);
+    let end = crate::season::cycle_end_utc(1, schedule);
+    let prev = end - chrono::Duration::minutes(810);
+    let rules = state.current_game_rules();
+    assert_eq!(state.tick_number_at(end), 48);
+    let short = GameRulesConfig { max_ticks: 45, ..rules };
+    assert_eq!(state.actual_tick_number_with_at(end, short, None, 2), 45);
+    *state.map_regenerated_at.write() = Some(prev);
+    assert_eq!(state.actual_tick_number_with_at(end, rules, None, 2), 3);
+    *state.map_regenerated_at.write() = None;
+    crate::db::save_setting(&pool, "manual_tick_offset", "2").await.unwrap();
+    *state.manual_tick_offset.write() = 2;
+    let mut rx = state.broadcast_tx.subscribe();
+    for (slot, boundary, expected) in [(prev, false, 49), (end, true, 50)] {
+        let summary = state.execute_scheduled_tick(boundary, slot.timestamp() / 60, None, slot)
+            .await.unwrap().unwrap();
+        assert_eq!(summary.tick_number, expected);
+        assert_eq!(state.tick_number_at(slot), expected);
+    }
+    let mut ticks = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if let Ok(event) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+            if event["type"] == "hourly_tick" {
+                ticks.push(event["tick_number"].as_u64().unwrap());
+            }
+        }
+    }
+    assert_eq!(ticks, [49, 50]);
+    drop(state);
+    let restarted = make_state();
+    *restarted.game_rules.write() = rules;
+    *restarted.manual_tick_offset.write() = crate::db::load_setting(&pool, "manual_tick_offset")
+        .await.unwrap().parse().unwrap();
+    assert_eq!(restarted.tick_number_at(end), 50);
+    assert!(restarted.execute_scheduled_tick(true, end.timestamp() / 60, None, end)
+        .await.unwrap().is_none());
+    let frames: Vec<i64> = sqlx::query_scalar("SELECT tick_number FROM timelapse_frames ORDER BY id")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(frames, [49, 50]);
+    let logs: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM player_logs WHERE summary LIKE 'T#% 完了%' ORDER BY id",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(logs[0].starts_with("T#49 完了") && logs[1].starts_with("T#50 完了"));
+}
+
+#[tokio::test]
 async fn boundary_tick_records_frozen_transition_log() {
     use chrono::TimeZone;
     let pool = init_memory_db().await.unwrap();

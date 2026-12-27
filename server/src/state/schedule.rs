@@ -559,10 +559,7 @@ impl AppState {
         let base = compute_tick_number_for_cycle(now, natural_phase, cycle_id, schedule)
             .saturating_sub(deducted);
         if natural_phase == SeasonPhase::Frozen {
-            // 暦上の進行を差し引いた盤だけ、手動進行分を終了値に含める。
-            if deducted == 0 {
-                return base;
-            }
+            // 自然終了でも開催中と同じ手動進行分を含め、設定上限で確定する。
             return base.saturating_add(offset).min(rules.max_ticks);
         }
         base.saturating_add(offset)
