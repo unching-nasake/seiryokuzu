@@ -1059,8 +1059,9 @@ describe('processServerEvent (notifications & ticks)', () => {
       deps
     );
     expect(pushNotification).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledTimes(1);
     expect(addToast).toHaveBeenCalledWith(
-      expect.stringMatching(/補給切れ消滅 3マス.*決算実施/),
+      '手動Tick (#11): AP配布・中核昇格 2マス・包囲陥落 1マス・補給切れ消滅 3マス・決算実施',
       'success'
     );
   });
