@@ -44,6 +44,52 @@ describe('参戦要請の候補行', () => {
     vi.unstubAllGlobals();
   });
 
+  it('トーストなしで成功と別タブの先行送信を示し、宛先別に再送を解禁する', async () => {
+    const { buttons, root, draw } = mount();
+    vi.spyOn(api, 'changeCampaign').mockResolvedValueOnce({ ok: true, retry_after_ms: 300000 })
+      .mockRejectedValueOnce(new ApiError(429, '要請済み', 'join_request_cooldown', { retry_after_ms: 270000 }));
+    buttons()[0].click();
+    buttons()[1].click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.textContent).toContain('参戦要請を送りました');
+    expect(root.textContent).toContain('同盟から要請済み');
+    expect(root.textContent).toContain('から再送可');
+    expect(buttons().map(b => b.disabled)).toEqual([true, true, false, false]);
+    await vi.advanceTimersByTimeAsync(270000);
+    expect(buttons().map(b => b.disabled)).toEqual([true, false, false, false]);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(buttons()[0].disabled).toBe(false);
+    draw(2);
+    expect(root.textContent).not.toContain('再送できます');
+  });
+
+  it('通信断・認証・資格変更を区別し、旧世代や別人の応答を破棄する', async () => {
+    const { buttons, root, draw } = mount();
+    const send = vi.spyOn(api, 'changeCampaign');
+    for (const [error, reason] of [
+      [new TypeError('offline'), '送信結果を確認できません'],
+      [new ApiError(401, 'expired'), 'ログイン情報'],
+      [new ApiError(409, 'stale'), '参戦資格'],
+      [new ApiError(429, '一般制限'), '一般制限'],
+    ] as const) {
+      send.mockRejectedValueOnce(error);
+      buttons()[0].click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(root.textContent).toContain(reason);
+      expect(buttons()[0].disabled).toBe(false);
+    }
+    expect(refresh).toHaveBeenCalledTimes(2);
+    send.mockResolvedValue({ ok: true });
+    buttons()[0].click();
+    draw(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.textContent).not.toContain('送りました');
+    buttons()[0].click();
+    draw(2, { ...actor, id: 99 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.textContent).not.toContain('送りました');
+  });
+
   it('送信中の連打を止め、成功・429で全取得せず別宛先と別戦役を操作できる', async () => {
     const { buttons } = mount();
     let finish!: (value: { ok: boolean }) => void;
