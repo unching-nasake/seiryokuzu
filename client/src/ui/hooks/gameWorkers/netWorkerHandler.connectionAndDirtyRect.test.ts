@@ -986,3 +986,40 @@ it.each([true, false])('色だけの10差分は包囲取得を予約せず、不
   send(12, false);
   expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledTimes(2);
 });
+
+it.each([true, false])('中核化で即座に補給復旧し、領土喪失と重複差分は演出しない SAB=%s', sab => {
+  const { deps, buffers } = makeDeps();
+  buffers.sabEnabled = sab;
+  const cut = new Map([0, 1, 2].map(i => [i, { ownerFactionId: 2, ticks: 3 }]));
+  deps.params.supplyCutTicksMapRef = { current: cut };
+  const handler = createNetWorkerMessageHandler(deps, vi.fn());
+  const stride = sab ? 12 : FALLBACK_PATCH_STRIDE;
+  const bytes = new Uint8Array(stride * 2);
+  for (let x = 0; x < 2; x++) {
+    bytes.set([x, 0, 0, 0, 1, 1, 1, 1, 2 + x, 0, 0, 0], x * stride);
+    if (sab) buffers.rawCells.set(bytes.subarray(x * stride + 4, x * stride + 12), x * 8);
+  }
+  const send = () => handler({ data: {
+    type: sab ? 'dirtyRect' : 'dirtyRectFallback', bufferGen: 1, boardWidth: 4, boardHeight: 4,
+    minX: 0, minY: 0, maxX: 1, maxY: 0, count: 2, writtenSeq: 2, boardVersion: 2,
+    dirtyCells: bytes.buffer.slice(0), patchBytes: bytes.buffer.slice(0),
+  }} as MessageEvent);
+  send();
+  send();
+  expect([...cut.keys()]).toEqual([2]);
+  expect(deps.params.fxListRef.current).toMatchObject([{ kind: 'supply', x: 0, text: '補給復旧' }]);
+  expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledWith(false, true);
+});
+
+it('補給切れだけがある大量差分でも比較元を保持して即時再取得する', () => {
+  const { deps, buffers } = makeDeps();
+  buffers.sabEnabled = true;
+  deps.params.encirclementTicksMapRef.current.clear();
+  deps.params.supplyCutTicksMapRef = { current: new Map([[0, { ownerFactionId: 2, ticks: 3 }]]) };
+  createNetWorkerMessageHandler(deps, vi.fn())({ data: {
+    type: 'dirtyRect', bufferGen: 1, boardWidth: 4, boardHeight: 4,
+    minX: 0, minY: 0, maxX: 3, maxY: 3, writtenSeq: 2, boardVersion: 2,
+  }} as MessageEvent);
+  expect(deps.params.supplyCutTicksMapRef.current.size).toBe(1);
+  expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledWith(false, true);
+});
