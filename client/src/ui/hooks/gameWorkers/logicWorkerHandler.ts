@@ -381,6 +381,23 @@ export function createLogicWorkerMessageHandler(
   };
 }
 
+/** 自動再試行の上限は維持し、保存操作から現行版だけを一度要求する。 */
+export function retryMapLabels(deps: Pick<LogicWorkerHandlerDeps,
+  'logicWorkerRef' | 'timelapseModeRef' | 'labelRecomputeInFlightRef' | 'labelFailRetryCountRef' |
+  'boardLabelVersionRef' | 'acceptedLabelVersionRef' | 'inFlightLabelBoardVersionRef' |
+  'labelGenRef' | 'labelsStaleRef' | 'clearScheduledLabelRecompute' | 'clearLabelFailRetry'>) {
+  const worker = deps.logicWorkerRef.current;
+  const version = deps.boardLabelVersionRef.current;
+  if (!worker || deps.timelapseModeRef.current || deps.labelFailRetryCountRef.current < 5 ||
+      deps.labelRecomputeInFlightRef.current || deps.acceptedLabelVersionRef.current === version) return;
+  deps.clearScheduledLabelRecompute();
+  deps.clearLabelFailRetry();
+  deps.labelsStaleRef.current = false;
+  deps.labelRecomputeInFlightRef.current = true;
+  deps.inFlightLabelBoardVersionRef.current = version;
+  worker.postMessage({ type: 'recomputeLabels', labelGen: ++deps.labelGenRef.current });
+}
+
 /** 盤面サイズに応じたデバウンス・最大待機時間付き勢力ラベル再計算スケジューラを生成する */
 export function createScheduleLabelRecompute(
   logicWorker: Worker,

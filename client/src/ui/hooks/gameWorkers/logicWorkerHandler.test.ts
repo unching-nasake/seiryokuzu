@@ -3,6 +3,7 @@ import { inspectContexts } from './inspectSync';
 import { expect, it, vi } from 'vitest';
 import {
   createLogicWorkerMessageHandler,
+  retryMapLabels,
   createScheduleLabelRecompute,
   type LogicWorkerHandlerDeps,
 } from './logicWorkerHandler';
@@ -177,6 +178,31 @@ it('外交の旧版を破棄し、同座標の新版ホバーを選択結果と�
   inspectContexts.delete(worker);
   reply(11, 11, true);
   expect(selectedInfoRef.current).toMatchObject({ canExecute: false });
+});
+
+it('PNG手動再要求は上限後の連打を合流し現行ラベルだけを受理する', () => {
+  const postMessage = vi.fn();
+  const deps = {
+    logicWorkerRef: { current: { postMessage } }, timelapseModeRef: { current: false },
+    labelRecomputeInFlightRef: { current: false }, labelFailRetryCountRef: { current: 5 },
+    boardLabelVersionRef: { current: 8 }, acceptedLabelVersionRef: { current: 7 },
+    inFlightLabelBoardVersionRef: { current: 7 }, labelGenRef: { current: 11 },
+    labelsStaleRef: { current: true }, clearScheduledLabelRecompute: vi.fn(), clearLabelFailRetry: vi.fn(),
+    inFlightTimelapseLabelsRef: { current: new Map() }, resolveTimelapseLabelWaiter: vi.fn(),
+    factionLabelsRef: { current: [] }, labelDirtyRef: { current: false }, renderer: { requestRender: vi.fn() },
+    pendingFocusFactionRef: { current: null },
+  } as unknown as LogicWorkerHandlerDeps;
+  const handle = createLogicWorkerMessageHandler(deps);
+  retryMapLabels(deps);
+  retryMapLabels(deps);
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'recomputeLabels', labelGen: 12 });
+  const reply = (labelGen: number) => handle({ data: { type: 'factionLabels', labelGen, labels: [] } } as MessageEvent);
+  reply(11);
+  expect(deps.acceptedLabelVersionRef.current).toBe(7);
+  reply(12);
+  expect(deps.acceptedLabelVersionRef.current).toBe(8);
+  retryMapLabels(deps);
+  expect(postMessage).toHaveBeenCalledTimes(1);
 });
 
 it('旧世代のラベル応答は現在の待機と表示を更新しない', () => {

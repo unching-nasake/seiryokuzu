@@ -41,6 +41,7 @@ import {
   resolveNextOverlayMode,
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
+import { retryMapLabels } from './hooks/gameWorkers/logicWorkerHandler';
 import { mapAnchorsReady, mapDisplayReady, mapDiplomacyReady, saveLiveMapImage } from './liveMapImage';
 import { TopNavBar } from './TopNavBar';
 import { useCompactViewport } from './useCompactViewport';
@@ -2059,6 +2060,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
     if (!mapAnchorsReady(showFactionNames, effectiveOverlayMode, diplomacy.protectorates?.length ?? 0,
         version, acceptedLabelVersionRef.current)) {
+      retryMapLabels({ logicWorkerRef, timelapseModeRef, labelRecomputeInFlightRef, labelFailRetryCountRef,
+        boardLabelVersionRef, acceptedLabelVersionRef, inFlightLabelBoardVersionRef, labelGenRef,
+        labelsStaleRef, clearScheduledLabelRecompute, clearLabelFailRetry });
       setMapSaveError('勢力名・保護国線の位置を計算中です。少し待って再試行してください。');
       return;
     }
