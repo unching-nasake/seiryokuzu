@@ -656,3 +656,23 @@ it.each(['滅亡', '別中核', '自国港', '別の共同敵'])('最後の敵�
     expect(plan.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
   }
 });
+
+it.each([false, true])('最終手で両海域に面した旧中核を奪還すると追加層に補給できる（履歴 %s）', history => {
+  const raw = createLandBoard(16);
+  for (let x = 0; x < 16; x++) {
+    setCell(raw, 16, x, 2, { land: false });
+    if (x >= 9) setCell(raw, 16, x, 4, { land: false });
+  }
+  for (const [x, y, factionId, isCore] of [
+    [14, 5, 1, true], [3, 3, 1, false], [4, 3, 3, false], [3, 1, 2, true], [12, 12, 3, true],
+  ] as const) setCell(raw, 16, x, y, { factionId, layers: 1, isCore });
+  if (history) setCell(raw, 16, 10, 3, { oldCoreFaction: 1, oldCoreTtl: 3 });
+  const plan = planMultiSelectExecution(raw, 16, [4, 10].map(x => ({ x, y: 3 })),
+    baseParams({ targetLayers: 2, warFactionIds: new Set([3]),
+      support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
+    (x, y, fid) => naiveNearestOwnedDist(raw, 16, x, y, fid));
+  expect(plan.executable.map(c => [c.x, c.targetLayers])).toEqual([[4, history ? 2 : 1], [10, 2]]);
+  const steps = buildMultiSelectExecutionSteps(plan.executable, plan.targetLayers);
+  expect(plan.totalActionCount).toBe(history ? 4 : 3);
+  expect(plan.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
+});

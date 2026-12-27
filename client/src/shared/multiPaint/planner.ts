@@ -1010,7 +1010,8 @@ export function planMultiSelectExecution(
       virtualCoreCoords.push({ x, y, owner });
       if (owner === params.myFactionId) {
         cachedHasExistingCore = true;
-        return (remainingCount > 0 || (firstCoreOwners.has(owner) && needsFinalSupply())) && propagateVirtualCoreConnected(key);
+        // 最後に奪還した中核から開く港も、追加層の実行時には利用できる。
+        return (remainingCount > 0 || needsFinalSupply()) && propagateVirtualCoreConnected(key);
       }
     }
     return false;
