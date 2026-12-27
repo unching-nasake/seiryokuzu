@@ -114,6 +114,8 @@ impl SimConfig {
 pub(super) struct SimCaches {
     #[cfg(test)]
     pub(super) overseas_evaluations: usize,
+    #[cfg(test)]
+    pub(super) adjacent_evaluations: usize,
     pub(super) borders: super::borders::Borders,
     pub(super) faction_ownership_rev: HashMap<u16, u64>,
     // 全域侵攻の無補給候補だけを保持し、同じ港集合では再抽選しない。

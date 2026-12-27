@@ -124,6 +124,8 @@ pub(super) fn run_all_mode_for_user(
             let check_fallback = pass == 1 && defense_pending && !include_support_only
                 && turn.budget >= cfg.cost_cfg.reinforce_cost as i64
                 && caches.borders.friendly_only(user.fid);
+            // 保留中の合法候補が1件あれば防衛を見送れる。取得可能な種類の探索だけ続ける。
+            let need_evidence = check_fallback && deferred_set.is_empty();
             let step_min_adj_cost = turn.attack_discount_state.min_adj_cost(
                 is_invade,
                 cfg.cost_cfg.claim_cost as i64,
@@ -135,7 +137,7 @@ pub(super) fn run_all_mode_for_user(
                 && turn.remaining_ap >= step_min_adj_cost
                 && (phase_budget_rem >= step_min_adj_cost
                     || (allow_first_over_cap && expanded_in_phase == 0));
-            if (!can_expand && !check_fallback) || !adj_attempts.available() {
+            if (!can_expand && !need_evidence) || !adj_attempts.available() {
                 break;
             }
             attempts += 1;
@@ -150,9 +152,13 @@ pub(super) fn run_all_mode_for_user(
             } else {
                 phase_budget_rem.min(turn.budget)
             };
-            // 空き地の最小コスト未満しか残っていない場合は敵候補のみを対象にし、空き地の空振りを防ぐ
-            let enemy_only = is_invade
-                || (!check_fallback && max_cost_for_step.min(turn.remaining_ap) < claim_cost_i64);
+            let cannot_claim = max_cost_for_step.min(turn.remaining_ap) < claim_cost_i64;
+            if check_fallback && !need_evidence && cannot_claim
+                && !cfg.has_live_war(user.fid, &world.extinct_set)
+            {
+                break;
+            }
+            let enemy_only = is_invade || (!need_evidence && cannot_claim);
             let mut from_overseas = false;
             let popped = if enemy_only {
                 if candidates.has_enemy_for(effective_target_fid, include_support_only) {
@@ -228,7 +234,6 @@ pub(super) fn run_all_mode_for_user(
                 if !overseas_port_cache.prepare_allies(board_ref, user.fid, &world.owned_cells_by_faction, &caches.faction_ownership_rev, cfg.sim_started) { break; }
                 let discount_state = turn.attack_discount_state;
                 let cap = max_cost_for_step.min(turn.remaining_ap);
-                let check_unaffordable = check_fallback && deferred_set.is_empty();
                 let picked_overseas = pick_best_overseas_candidate(
                     board_ref,
                     sea_coastal_index,
@@ -245,7 +250,7 @@ pub(super) fn run_all_mode_for_user(
                     effective_target_fid,
                     &deferred_set,
                     cap,
-                    check_unaffordable,
+                    need_evidence,
                     &cfg.cost_cfg,
                     cfg.max_normal_discount_pct,
                     discount_state,
@@ -268,7 +273,7 @@ pub(super) fn run_all_mode_for_user(
                         if ev.target_faction == user.fid {
                             return None;
                         }
-                        if !check_unaffordable && discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct) > cap
+                        if !need_evidence && discount_state.minimum_capture_cost(&ev, cfg.max_normal_discount_pct) > cap
                         {
                             return None;
                         }
@@ -294,7 +299,7 @@ pub(super) fn run_all_mode_for_user(
                     from_overseas = true;
                     (pos, 3, 0)
                 } else {
-                    exhausted = check_fallback && picked_overseas.is_ok() && deferred_set.is_empty();
+                    exhausted = need_evidence && picked_overseas.is_ok();
                     break;
                 }
             } else {
@@ -373,6 +378,10 @@ pub(super) fn run_all_mode_for_user(
                 }
             }
 
+            #[cfg(test)]
+            if !from_overseas {
+                caches.adjacent_evaluations += 1;
+            }
             let evaluation = world.board.evaluate_action_with_all(
                 tx,
                 ty,

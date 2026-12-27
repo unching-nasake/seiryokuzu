@@ -220,3 +220,78 @@ fn extinction_refreshes_fallback_borders_in_the_same_turn() {
         }
     }
 }
+
+#[test]
+fn unaffordable_frontier_preserves_candidates_for_the_next_member() {
+    // 長さ600の本土2本の両側に、合計2,399マスの合法な空き地を置く。
+    let mut board = Board::from_terrain(600, 50, &vec![1; 600 * 50]);
+    for y in [10, 30] {
+        for x in 0..600 {
+            own(&mut board, x, y, 1, true);
+        }
+    }
+    own(&mut board, 0, 9, 2, true);
+    let (mut cfg, mut world, mut candidates) = setup(board);
+    cfg.cost_cfg.claim_cost = 5;
+    let mut caches = SimCaches::default();
+    let run = |uid,
+               ap,
+               support: bool,
+               world: &mut SimWorld,
+               candidates: &mut FactionCandidates,
+               caches: &mut SimCaches| {
+        world.board.disable_alliance_support = !support;
+        let user = make_user(
+            uid,
+            1,
+            AutoPaintMode::All,
+            AutoPaintStrategy::Default,
+            Some(support),
+            ap,
+        );
+        let mut turn = UserTurnState::new(ap, ap);
+        run_all_mode_for_user(
+            &cfg,
+            world,
+            caches,
+            &user,
+            2,
+            AutoPaintStrategy::Default,
+            None,
+            candidates,
+            &mut turn,
+            &mut rand::rngs::StdRng::seed_from_u64(uid as u64),
+        );
+        turn
+    };
+    for uid in 1..=4 {
+        let turn = run(uid, 1, false, &mut world, &mut candidates, &mut caches);
+        assert_eq!(
+            (turn.remaining_ap, turn.painted, turn.reinforced),
+            (1, 0, 0)
+        );
+        assert!(world.changed_cells.is_empty());
+        assert!(world
+            .board
+            .cells
+            .iter()
+            .filter(|c| c.faction_id == 1)
+            .all(|c| c.layers == 1));
+        for y in [9, 11, 29, 31] {
+            for x in 0..600 {
+                if (x, y) != (0, 9) {
+                    assert!(candidates.contains(&(x, y)));
+                }
+            }
+        }
+    }
+    let calls = caches.adjacent_evaluations;
+    eprintln!("measure=adjacent users=4 evaluations={calls}");
+    let next = run(5, 5, true, &mut world, &mut candidates, &mut caches);
+    assert_eq!(
+        (next.remaining_ap, next.painted, next.reinforced),
+        (0, 1, 0)
+    );
+    assert_eq!(next.acquired_cells[&1].len(), 1);
+    assert_eq!(calls, 4);
+}
