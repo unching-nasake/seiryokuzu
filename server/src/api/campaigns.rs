@@ -69,6 +69,23 @@ pub(super) async fn change(
         }
         _ => None,
     };
+    let acceptance = if let WarAction::Respond {
+        offer_id, accept: true, expected_terms_version: Some(expected),
+    } = &action {
+        let role = fetch_user_faction_role_ex(&state.pool, season, uid).await?;
+        verify_confirmed_actor(headers, uid, role.faction_id)?;
+        if !role.is_leader && !role.is_vice_leader { return Err(stale()); }
+        let (sender, raw, expires, effective): (i64, String, i64, i64) = sqlx::query_as(
+            "SELECT sender,terms_json,expires_tick,effective_tick FROM war_offers o
+             JOIN campaigns c ON c.id=o.war_id CROSS JOIN membership_clock
+             WHERE c.season_id=? AND o.war_id=? AND o.id=? AND recipient=? AND expires_tick>ticks
+             AND EXISTS(SELECT 1 FROM war_joint j WHERE j.war_id=o.war_id
+               AND j.rep_a IN (sender,recipient) AND j.rep_b IN (sender,recipient))",
+        ).bind(season).bind(war).bind(offer_id).bind(role.faction_id)
+            .fetch_optional(&state.pool).await.map_err(db)?.ok_or_else(stale)?;
+        let evaluation = super::diplomacy::evaluate_joint_acceptance(state, &raw, expected).await?;
+        Some((sender, role.faction_id, raw, expires, effective, evaluation))
+    } else { None };
     let mut tx = crate::db::begin_immediate(&state.pool).await.map_err(db)?;
     verify_write_session(&mut tx, headers, uid).await?;
     ensure_active_phase(state.current_phase(), "戦争操作")?;
@@ -300,14 +317,22 @@ pub(super) async fn change(
                 }
                 "一括停戦取消"
             }
-            WarAction::Respond { offer_id, accept, ref expected_terms_version } => {
-                let (effective, raw): (i64, String) = sqlx::query_as(
-                    "DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=? AND recipient=? AND expires_tick>(SELECT ticks FROM membership_clock) RETURNING effective_tick,terms_json")
+            WarAction::Respond { offer_id, accept, .. } => {
+                let (effective, raw, expires): (i64, String, i64) = sqlx::query_as(
+                    "DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=? AND recipient=? AND expires_tick>(SELECT ticks FROM membership_clock) RETURNING effective_tick,terms_json,expires_tick")
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
                 if accept {
-                    super::diplomacy::validate_joint_acceptance(
-                        state, &mut tx, season, war, effective, &raw, expected_terms_version.as_deref(),
-                    ).await?;
+                    // 同じ提案ID・戦役・代表組・期限・条件の完全一致時だけ事前評価を使う。
+                    match acceptance {
+                        Some((from,to,original,expiry,due,evaluation))
+                            if (from,to,expiry,due)==(other,fid,expires,effective) && original==raw => {
+                            super::diplomacy::validate_joint_acceptance(
+                                state, &mut tx, season, war, effective, evaluation,
+                            ).await?;
+                        }
+                        None if raw == "[]" => {}
+                        _ => return Err(api_err(StatusCode::CONFLICT, "一括停戦の条件を再確認してください")),
+                    }
                     sqlx::query("DELETE FROM war_offers WHERE war_id=? AND sender=? AND recipient=?").bind(war).bind(fid).bind(other).execute(&mut *tx).await.map_err(db)?;
                     // 署名時の代表が同じでも、全署名席が失効した予約は一意制約の対象から外す。
                     // 別代表に継承された有効な予約や旧形式の予約は上書きしない。

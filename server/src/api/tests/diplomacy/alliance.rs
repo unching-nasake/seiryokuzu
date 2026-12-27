@@ -1934,3 +1934,42 @@ async fn joint_protectorate_excludes_only_signed_ally_battles() {
         assert_eq!(result, if mode=="signed" {(1,0)} else {(0,2)}, "{mode}");
     }
 }
+
+#[tokio::test]
+async fn joint_evaluation_releases_writer_and_rechecks_offer() {
+    for mutation in [
+        "UPDATE war_offers SET terms_json='[]'",
+        "UPDATE war_offers SET id=9",
+        "UPDATE alliance_members SET designated=(faction_id=3)",
+        "UPDATE war_offers SET effective_tick=90",
+        "UPDATE factions SET territory_count=99 WHERE id=2",
+    ] {
+        let (state, addr, _) = alliance_fixture().await;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&state.pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+        let r = change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers("tok_x"),Path(war),
+            Json(WarAction::ProposeTo { recipient:2,terms:vec![
+                crate::db::ceasefire_terms::CeasefireTermInput::Protectorate { suzerain_faction_id:1,protectorate_faction_id:2 }
+            ] })).await;
+        assert_eq!(r.status(),StatusCode::OK);
+        let raw: String = sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(&state.pool).await.unwrap();
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        *state.joint_evaluation_gate.lock() = Some((ready.clone(),resume.clone()));
+        let mut task = tokio::spawn(change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers("tok_y"),Path(war),
+            Json(WarAction::Respond { offer_id:1,accept:true,
+                expected_terms_version:Some(crate::db::ceasefire_terms::terms_version_token(&raw)) })));
+        tokio::select! {
+            _ = ready.notified() => {},
+            result = &mut task => panic!("事前評価前に終了: {:?}",result.unwrap().status()),
+        }
+        // 事前評価側が接続を保持していれば、単一接続のテストDBでこの更新は進まない。
+        let write = sqlx::query(mutation).execute(&state.pool).await;
+        resume.notify_one();
+        assert_eq!(write.unwrap().rows_affected().min(1),1);
+        assert!(!task.await.unwrap().status().is_success(), "{mutation}");
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM ceasefire_schedules").fetch_one(&state.pool).await.unwrap(),0);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_offers").fetch_one(&state.pool).await.unwrap(),1);
+    }
+}

@@ -659,19 +659,43 @@ mod tests {
     }
 }
 
-pub(super) async fn validate_joint_acceptance(
-    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    season: i64, war: i64, effective: i64, raw: &str, expected: Option<&str>,
-) -> Result<(), Response> {
+pub(super) struct JointEvaluation {
+    terms: Vec<crate::db::ceasefire_terms::CeasefireTerm>,
+    evaluated: TermSnapshot,
+}
+
+// 盤面走査・港の連結探索は SQLite の書き込み権を取る前に終える。
+pub(super) async fn evaluate_joint_acceptance(
+    state: &AppState, raw: &str, expected: &str,
+) -> Result<JointEvaluation, Response> {
     use crate::db::ceasefire_terms as ct;
-    if raw == "[]" && expected.is_none() { return Ok(()); }
-    if expected != Some(ct::terms_version_token(raw).as_str()) {
+    if expected.is_empty() || expected != ct::terms_version_token(raw) {
         return Err(api_err(StatusCode::CONFLICT, "一括停戦の条件を再確認してください"));
     }
     let terms = ct::parse_terms_json_strict(raw).map_err(|msg| api_err(StatusCode::CONFLICT, msg))?;
     let evaluated = evaluate_terms(state, &terms, false, false).await?;
     if let Some(reason) = evaluated.cessions.values().find_map(|v| v.block_reason.clone()) {
         return Err(api_err(StatusCode::CONFLICT, reason));
+    }
+    #[cfg(test)]
+    {
+        let gate = state.joint_evaluation_gate.lock().take();
+        if let Some((ready, resume)) = gate {
+            ready.notify_one();
+            resume.notified().await;
+        }
+    }
+    Ok(JointEvaluation { terms, evaluated })
+}
+
+pub(super) async fn validate_joint_acceptance(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    season: i64, war: i64, effective: i64, evaluation: JointEvaluation,
+) -> Result<(), Response> {
+    use crate::db::ceasefire_terms as ct;
+    let JointEvaluation { terms, evaluated } = evaluation;
+    if state.current_season_id() != season || term_version(state) != evaluated.version {
+        return Err(api_err(StatusCode::CONFLICT, "盤面が更新されました。停戦条件を再確認してください"));
     }
     let rules = state.current_game_rules();
     let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
