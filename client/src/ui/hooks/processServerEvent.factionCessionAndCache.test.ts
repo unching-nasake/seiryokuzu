@@ -1051,7 +1051,7 @@ describe('processServerEvent (faction, cession & cache)', () => {
     expect(onlyRelation.protectorate_proposals?.map((p) => p.id)).toEqual([12]);
   });
 
-  it('hourly_tick・開戦・停戦・ルール変更でセルメタキャッシュを無効化し、包囲陥落数をトースト表示する', () => {
+  it('hourly_tick・開戦・停戦・ルール変更でセルメタキャッシュを無効化し、定期Tickは通知しない', () => {
     const deps = createMockDeps();
     clearCellMetaCacheSpy.mockClear();
 
@@ -1068,10 +1068,8 @@ describe('processServerEvent (faction, cession & cache)', () => {
       deps
     );
     expect(clearCellMetaCacheSpy).toHaveBeenCalledTimes(1);
-    expect(deps.pushNotification).toHaveBeenCalledWith(
-      'info', '定期Tick', '(#12): AP配布・中核昇格 2マス・包囲陥落 4マス', 'success',
-      expect.objectContaining({ localOnly: true, read: true, periodic: true })
-    );
+    expect(deps.pushNotification).not.toHaveBeenCalled();
+    expect(deps.addToast).not.toHaveBeenCalled();
 
     processServerEvent(
       {
