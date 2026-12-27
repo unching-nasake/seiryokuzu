@@ -523,6 +523,27 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
 }
 
 #[tokio::test]
+async fn late_allies_frozen_board_resumes_once() {
+    for same in [true,false] {
+        let (state, _, _) = alliance_fixture().await;
+        crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,1,"2026").await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2)")
+            .execute(&state.pool).await.unwrap();
+        *state.phase_override.write()=Some(SeasonPhase::Frozen);
+        *state.pending_alliance_sync.write()=Some((1,state.map_generation.load(Ordering::Acquire)));
+        if !same { state.map_generation.fetch_add(1,Ordering::SeqCst); }
+        assert_eq!(crate::db::wars::load_pairs(&state.pool,1).await.unwrap().len(),1);
+        for phase in [SeasonPhase::Active,SeasonPhase::Frozen,SeasonPhase::Active] {
+            let result=crate::api::apply_phase_override_change_with_clock(&state,Some(phase),chrono::Utc::now).await.unwrap();
+            assert_eq!(result,phase);
+            assert_eq!(crate::db::wars::load_pairs(&state.pool,1).await.unwrap().len(),if same {2} else {1});
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM timelapse_events WHERE kind='war_joined'")
+                .fetch_one(&state.pool).await.unwrap(),i64::from(same));
+        }
+    }
+}
+
+#[tokio::test]
 async fn late_allies_supply_recovery_is_atomic() {
     for (port, wait, rollback) in [(true,false,false),(false,false,false),(true,true,false),(true,false,true)] {
         let (state, _, _) = alliance_fixture().await;
@@ -552,7 +573,7 @@ async fn late_allies_supply_recovery_is_atomic() {
         sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,606,2,9)")
             .execute(&state.pool).await.unwrap();
         let mut tx=state.pool.begin().await.unwrap();
-        let plan=alliances::reconcile_alliance_wars(&state,&mut tx,1).await.unwrap();
+        let (plan,_)=alliances::reconcile_alliance_wars(&state,&mut tx,1).await.unwrap();
         assert_eq!(state.board.read().cell_encirclement[&606].ticks,9);
         if rollback { tx.rollback().await.unwrap(); } else {
             tx.commit().await.unwrap();

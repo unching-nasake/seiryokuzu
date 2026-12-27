@@ -189,6 +189,8 @@ pub struct AppState {
     pub batch_log_retry_slots: Arc<tokio::sync::Semaphore>,
     pub season_cycle_id: AtomicI64,
     pub auto_frozen_season_id: AtomicI64,
+    /// 凍結したまま復元した盤面に限る。開催への復帰をコミットしてから消費する。
+    pub pending_alliance_sync: RwLock<Option<(i64, u64)>>,
     pub endgame_boost_active: AtomicBool,
     pub phase_override: RwLock<Option<SeasonPhase>>,
     pub prep_auto_start_at: AtomicI64,
@@ -560,6 +562,7 @@ impl AppState {
             batch_log_retry_slots: Arc::new(tokio::sync::Semaphore::new(64)),
             season_cycle_id: AtomicI64::new(season_id),
             auto_frozen_season_id: AtomicI64::new(0),
+            pending_alliance_sync: RwLock::new(None),
             endgame_boost_active: AtomicBool::new(false),
             phase_override: RwLock::new(None),
             prep_auto_start_at: AtomicI64::new(0),
