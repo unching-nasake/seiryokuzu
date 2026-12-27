@@ -9,7 +9,7 @@ import {
   MAX_LAYERS,
   OverlayMode,
 } from '../../shared/protocol';
-import { captureBoardId, createBoardBuffers, isLiveBoardBufferReady, MAX_BOARD_SIZE } from '../../shared/sab';
+import { sabTrySnapshotRead, captureBoardId, createBoardBuffers, isLiveBoardBufferReady, MAX_BOARD_SIZE } from '../../shared/sab';
 import {
   buildSiegeSoundKey,
   playEncirclementSound,
@@ -331,7 +331,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
                 cur.boardWidth,
                 cur.boardHeight
               );
-          const fxItems = useTickMode
+          const candidates = useTickMode
             ? diffEncirclementTransitions(
                 prevMap,
                 nextMap,
@@ -349,31 +349,24 @@ export function useGameWorkers(params: UseGameWorkersParams) {
                 performance.now(),
                 existingClusters
               );
+          // 先行分類の領域が現在の確定盤面でも同じ所有者・形状のときだけ演出する。
+          const buf = buffersRef.current;
+          const valid = buf && candidates.length && sabTrySnapshotRead(buf.ctrl, () =>
+            candidates.filter(item => item.spans.every(([y, left, right]) => {
+              for (let x = left; x <= right; x++) {
+                const idx = y * buf.boardWidth + x;
+                const owner = useTickMode ? nextMap.get(idx)?.ownerFactionId : nextActiveMap?.get(idx);
+                const offset = idx * CELL_BYTES;
+                if (owner !== item.ownerFactionId || !(buf.rawCells[offset] & 1) ||
+                    (buf.rawCells[offset + 4] | (buf.rawCells[offset + 5] << 8)) !== owner) return false;
+              }
+              return true;
+            })), 2);
+          const fxItems = valid && valid.ok ? valid.value : [];
           if (fxItems.length > 0) {
             siegeFxListRef.current.push(...fxItems);
             const myFid = cur.user?.faction_id ?? 0;
-            let involvesMine = false;
-            if (myFid > 0) {
-              if (useTickMode) {
-                for (const [idx, entry] of nextMap) {
-                  const prev = prevMap.get(idx);
-                  if (
-                    entry.ownerFactionId === myFid &&
-                    (!prev || prev.ownerFactionId !== myFid || entry.ticks > prev.ticks)
-                  ) {
-                    involvesMine = true;
-                    break;
-                  }
-                }
-              } else if (nextActiveMap) {
-                for (const [idx, ownerFactionId] of nextActiveMap) {
-                  if (ownerFactionId === myFid && prevActiveMap?.get(idx) !== myFid) {
-                    involvesMine = true;
-                    break;
-                  }
-                }
-              }
-            }
+            const involvesMine = myFid > 0 && fxItems.some(item => item.ownerFactionId === myFid);
             const renderer = rendererRef.current;
             const visibleInCam =
               renderer !== null &&
@@ -399,7 +392,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
                 () => playEncirclementSound(),
                 {
                   canPlay: () =>
-                    !timelapseModeRef.current &&
+                    !timelapseModeRef.current && buffersRef.current === buf &&
+                    encirclementTicksMapRef.current === nextMap &&
                     (involvesMine || visibleInCam),
                 }
               );

@@ -16,6 +16,33 @@ describe('createEncirclementSyncController', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['http', 'ws', 'reset', 'relieved', 'disconnect'])('包囲演出は対応版到達後に一度だけ開始する %s', async order => {
+    const effect = vi.fn();
+    const map = { current: new Map() as EncirclementTicksMap };
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: map, encirclementActiveMapRef: { current: new Map() },
+      logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+      onEncirclementUpdated: (_, next, transition) => { if (transition && next.size) effect(); },
+    });
+    ctrl.noteSnapshotBoardVersion(1, 1, true, 1);
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(makeJsonResponse({ board_version: 1, cells: [] }))
+      .mockResolvedValueOnce(makeJsonResponse({ board_version: 2, cells: [[5, 2, 1]] }))
+      .mockResolvedValueOnce(makeJsonResponse({ board_version: 3, cells: [] })));
+    await ctrl.refreshEncirclementTicks();
+    if (order === 'ws') ctrl.noteDiffBoardVersion(2);
+    await ctrl.refreshEncirclementTicks();
+    expect(map.current.has(5)).toBe(true);
+    expect(effect).toHaveBeenCalledTimes(order === 'ws' ? 1 : 0);
+    if (order === 'reset') ctrl.noteSnapshotBoardVersion(2, 1, true, 1);
+    if (order === 'disconnect') ctrl.resetAdoptedBoardVersion();
+    if (order === 'relieved') await ctrl.refreshEncirclementTicks();
+    ctrl.noteDiffBoardVersion(2);
+    ctrl.noteDiffBoardVersion(3);
+    expect(effect).toHaveBeenCalledTimes(order === 'ws' || order === 'http' ? 1 : 0);
+  });
+
   it('補給復旧は部分・最終の空配列だけを扱い包囲移行と旧形式を除く', async () => {
     const restored = vi.fn();
     const ctrl = createEncirclementSyncController({
@@ -439,6 +466,7 @@ describe('createEncirclementSyncController', () => {
     expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 1 });
 
     // 2. 実際の進行（通知あり）
+    ctrl.noteDiffBoardVersion(11);
     await ctrl.refreshEncirclementTicks();
     expect(transitions).toEqual([false, true]);
     expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 2 });
@@ -451,6 +479,7 @@ describe('createEncirclementSyncController', () => {
     expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 2 });
 
     // 4. 再同期後の実進行（通知あり）
+    ctrl.noteDiffBoardVersion(13);
     await ctrl.refreshEncirclementTicks();
     expect(transitions).toEqual([false, true, false, true]);
     expect(encirclementTicksMapRef.current.get(5)).toEqual({ ownerFactionId: 2, ticks: 3 });

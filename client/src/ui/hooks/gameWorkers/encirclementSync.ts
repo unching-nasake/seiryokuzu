@@ -168,6 +168,23 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   let urgentRequest = false;
   let diplomacyRevision = 0;
   let appliedBoardVersion = -1;
+  // HTTP が複数版先行しても、未演出の起点と最新の分類だけを保持する。
+  let pendingSiege: {
+    version: number;
+    prev: EncirclementTicksMap;
+    prevActive?: EncirclementActiveMap;
+    next: EncirclementTicksMap;
+    active: EncirclementActiveMap;
+  } | undefined;
+  const flushSiege = () => {
+    const pending = pendingSiege;
+    if (!pending || pending.version > appliedBoardVersion) return;
+    pendingSiege = undefined;
+    if (deps.unmountedRef.current || awaitingBaseline || pending.version < fullInvalidatedBoardVersion ||
+        deps.encirclementTicksMapRef.current !== pending.next ||
+        (deps.encirclementActiveMapRef && deps.encirclementActiveMapRef.current !== pending.active)) return;
+    deps.onEncirclementUpdated?.(pending.prev, pending.next, true, pending.prevActive, pending.active);
+  };
   const pendingRestorations = new Map<number, EncirclementTicksMap>();
   // 中核昇格を先に描画した版は、後着の HTTP では追加セルの波紋だけを出す。
   const coreLabels = new Set<number>();
@@ -254,6 +271,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       lastAcceptedBufferGen = bufferGen;
     }
     forgetTicks();
+    pendingSiege = undefined;
     pendingRestorations.clear();
     coreLabels.clear();
     appliedBoardVersion = -1;
@@ -274,6 +292,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   const resetAdoptedBoardVersion = () => {
     invalidateRequest();
     forgetTicks();
+    pendingSiege = undefined;
     pendingRestorations.clear();
     coreLabels.clear();
     appliedBoardVersion = -1;
@@ -318,6 +337,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       lastAcceptedBufferGen = bufferGen;
     }
     forgetTicks();
+    pendingSiege = undefined;
     pendingRestorations.clear();
     coreLabels.clear();
     appliedBoardVersion = -1;
@@ -351,6 +371,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     // HTTP分類は先に採用し、演出だけを同じ盤面版の適用まで保留する。
     if (typeof boardVersion === 'number' && Number.isFinite(boardVersion)) {
       appliedBoardVersion = Math.max(appliedBoardVersion, boardVersion);
+      flushSiege();
       for (const [version, cells] of pendingRestorations) {
         if (version > appliedBoardVersion) continue;
         pendingRestorations.delete(version);
@@ -638,13 +659,18 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
             playRestoration(restored, nextSupplyCutMap, respVer);
           }
         }
-        deps.onEncirclementUpdated?.(
-          prevMap,
-          deps.encirclementTicksMapRef.current,
-          isTransition,
-          prevActiveMap,
-          deps.encirclementActiveMapRef?.current ?? nextActiveMap
-        );
+        const next = deps.encirclementTicksMapRef.current;
+        const active = deps.encirclementActiveMapRef?.current ?? nextActiveMap;
+        const changed = !ticksEqual || !activeEqual;
+        if (changed && isTransition && respVer !== null && respVer > appliedBoardVersion &&
+            (next.size || active.size)) {
+          pendingSiege = { version: respVer, prev: pendingSiege?.prev ?? prevMap,
+            prevActive: pendingSiege?.prevActive ?? prevActiveMap, next, active };
+          deps.onEncirclementUpdated?.(prevMap, next, false, prevActiveMap, active);
+        } else {
+          if (changed) pendingSiege = undefined;
+          deps.onEncirclementUpdated?.(prevMap, next, isTransition && changed, prevActiveMap, active);
+        }
         deps.refreshActiveInspectRef.current();
         deps.scheduleMultiSelectPlanRef.current();
       }
@@ -679,7 +705,10 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       fullInvalidatedBoardVersion = Math.max(fullInvalidatedBoardVersion, boardVersion);
     }
     // 同世代の外交変更は取得を中断せず、本文の採用だけを失効させる。
-    if (reset && urgent) diplomacyRevision++;
+    if (reset && urgent) {
+      diplomacyRevision++;
+      pendingSiege = undefined;
+    }
     else if (reset || (urgent && hasInFlight && !urgentRequest && boardVersion === undefined)) {
       invalidateRequest(true);
     }
