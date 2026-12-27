@@ -676,3 +676,35 @@ it.each([false, true])('最終手で両海域に面した旧中核を奪還す�
   expect(plan.totalActionCount).toBe(history ? 4 : 3);
   expect(plan.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
 });
+
+it.each([0, 1])('中核0で仮取得した両面沿岸から敵領だけに出撃でき、初中核で失効する（距離加算 %d）', rate => {
+  for (const scenario of ['敵領', '中立', '初中核']) {
+    const raw = createLandBoard(16);
+    for (let x = 0; x < 16; x++) {
+      setCell(raw, 16, x, 2, { land: false });
+      if (x >= 4) setCell(raw, 16, x, 4, { land: false });
+    }
+    const q = { x: 4, y: 3 };
+    const r = { x: 12, y: 5 };
+    const t = { x: 1, y: 1 };
+    setCell(raw, 16, 3, 3, { factionId: 1, layers: 1 });
+    setCell(raw, 16, q.x, q.y, { factionId: 3, layers: 1 });
+    setCell(raw, 16, 14, 14, { factionId: 3, layers: 1, isCore: true });
+    if (scenario !== '中立') setCell(raw, 16, r.x, r.y, { factionId: 3, layers: 1 });
+    if (scenario === '初中核') {
+      setCell(raw, 16, t.x, t.y, { factionId: 3, layers: 1, oldCoreFaction: 1, oldCoreTtl: 3 });
+    }
+    const params = baseParams({ initialCoreRemaining: 0, warFactionIds: new Set([3]),
+      costConfig: { ...DEFAULT_COST_CONFIG, core_distance_rate: rate } });
+    const plan = (cells: typeof q[]) => planMultiSelectExecution(raw, 16, cells, params,
+      (x, y, fid) => naiveNearestOwnedDist(raw, 16, x, y, fid));
+    const batch = plan(scenario === '初中核' ? [q, t, r] : [q, r]);
+    expect(batch.executable.map(c => c.x)).toEqual(
+      scenario === '初中核' ? [4, 1] : scenario === '中立' ? [4] : [4, 12]);
+    setCell(raw, 16, q.x, q.y, { factionId: 1, layers: 1 });
+    if (scenario === '初中核') setCell(raw, 16, t.x, t.y, { factionId: 1, layers: 1, isCore: true });
+    const single = plan([r]);
+    const costs = (items: typeof batch.executable) => items.map(c => [c.x, c.costAp, c.isEnclave, c.coreDistance]);
+    expect(costs(batch.executable.filter(c => c.x === r.x))).toEqual(costs(single.executable));
+  }
+});

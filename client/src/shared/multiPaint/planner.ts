@@ -449,6 +449,8 @@ export function planMultiSelectExecution(
       ? params.encirclementCache
       : createEncirclementScanCache(boardWidth, boardHeight);
   const virtualCoastalCellsBySea = new Map<number, number[]>();
+  // 中核0の仮沿岸は敵地への出撃専用。中立地取得・海上補給の港一覧には加えない。
+  const temporaryAttackSeas = new Set<number>();
   let virtualCoastalVersion = 0;
   const virtualCoreConnected = new Set<number>();
   const virtualCorePortSeas = new Set<number>();
@@ -996,6 +998,7 @@ export function planMultiSelectExecution(
         firstCoreOwners.add(owner);
         domestic.delete(owner);
         if (owner === params.myFactionId) {
+          temporaryAttackSeas.clear();
           virtualSupplied.clear();
           virtualUnsupplied.clear();
         } else {
@@ -1279,6 +1282,9 @@ export function planMultiSelectExecution(
     if (targetSeas.length === 0) return null;
 
     if (!corePenaltyEnabled && !params.support?.allies[c.targetFactionId]) {
+      if (targetSeas.some(sea => temporaryAttackSeas.has(sea))) {
+        return { dist: 0, ports: [], owner: params.myFactionId };
+      }
       // 中核距離ペナルティ無効時は距離・港一覧が不要なため、発進港（または中核0例外の既存沿岸）の到達可否のみ判定する
       if (
         hasOwnCoreConnectedSeaSupply(
@@ -1371,6 +1377,9 @@ export function planMultiSelectExecution(
         for (let j = startJ; j < list.length; j++) {
           const pIdx = list[j];
           const portOwner = ownerAt(pIdx);
+          // 初中核後は、仮沿岸のうち正規港に昇格したものだけを残す。
+          if (portOwner === params.myFactionId && firstCoreOwners.has(portOwner) &&
+              !virtualCoreConnected.has(pIdx)) continue;
           if (
             portOwner !== params.myFactionId &&
             !params.support?.allies[c.targetFactionId]?.includes(portOwner)
@@ -1633,6 +1642,15 @@ export function planMultiSelectExecution(
       }
       if (touchesCoreConnected) {
         addedNewPortSea = propagateVirtualCoreConnected(chosen.key);
+      } else if (remainingCount > 0 && !baseConnected.size && !firstCoreOwners.has(owner)) {
+        const seas = getCellAdjacentSeaRegions(rawCells, boardWidth, chosen.x, chosen.y, encScanCache, boardHeight);
+        for (const sea of seas) {
+          temporaryAttackSeas.add(sea);
+          const ports = virtualCoastalCellsBySea.get(sea);
+          if (ports) ports.push(chosen.key);
+          else virtualCoastalCellsBySea.set(sea, [chosen.key]);
+        }
+        if (seas.length) virtualCoastalVersion++;
       }
       // 取得したマスが補給可能（中核連結・海上補給・補給済み隣接）なら連結クラスタ全体を解放
       propagateVirtualSupplied(chosen.key);
