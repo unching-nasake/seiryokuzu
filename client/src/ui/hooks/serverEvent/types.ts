@@ -116,7 +116,7 @@ export interface ServerEventDeps {
   clearAutoPaintDraft?: () => void;
   resetPrivateStateOnAuthLoss: () => void;
   refreshMetadata: (force?: boolean) => Promise<void>;
-  refreshEncirclementTicks?: (reset?: boolean) => void;
+  refreshEncirclementTicks?: (reset?: boolean, urgent?: boolean, boardVersion?: number) => void;
   refreshActiveInspect?: () => void;
   scheduleMultiSelectPlan?: () => void;
   updateBatchDiscountDebt?: (

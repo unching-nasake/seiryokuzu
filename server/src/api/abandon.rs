@@ -825,6 +825,9 @@ pub async fn confirm_abandon_territory(
             }
         }
 
+        if sync_plan.changed() {
+            state.broadcast_encirclement_changed();
+        }
         let mut affected = vec![faction_id];
         if rules.protectorate_point_tribute_pct > 0 {
             affected.extend(suzerain);

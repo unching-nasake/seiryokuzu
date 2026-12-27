@@ -52,6 +52,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   }
   if (e.type === 'campaign_changed') {
     clearCellMetaCache();
+    if (e.scope_changed !== false) deps.refreshEncirclementTicks?.(true, true);
     deps.scheduleJitteredMetadataRefresh();
     return true;
   }
@@ -96,14 +97,14 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     deps.setPendingWar(null);
     deps.scheduleJitteredDiplomacyRefresh();
     // 敵同盟・保護関係の変化は陥落有効時も包囲/補給切れ分類に直結するため常に再取得し、古い応答を破棄する
-    deps.refreshEncirclementTicks?.(true);
+    deps.refreshEncirclementTicks?.(true, true);
     return true;
   }
   if (e.type === 'alliance_changed') {
     clearCellMetaCache();
     deps.setPendingWar(null);
     deps.scheduleJitteredDiplomacyRefresh();
-    deps.refreshEncirclementTicks?.(true);
+    deps.refreshEncirclementTicks?.(true, true);
     return true;
   }
   if (e.type === 'war_declared') {
@@ -233,7 +234,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     } else {
       deps.scheduleJitteredDiplomacyRefresh();
     }
-    deps.refreshEncirclementTicks?.(true);
+    deps.refreshEncirclementTicks?.(true, true);
     return true;
   }
 
@@ -813,7 +814,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     }
     deps.scheduleJitteredDiplomacyRefresh();
     if (e.resumed) {
-      deps.refreshEncirclementTicks?.(true);
+      deps.refreshEncirclementTicks?.(true, true);
     }
     return true;
   }

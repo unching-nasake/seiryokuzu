@@ -16,6 +16,7 @@ import {
   getCachedSiegeClusters,
   getCachedSupplyCutClusters, registerSupplyShape,
   resolveVisibleOngoingSiege,
+  isCurrentSiegeFx,
   isPointVisibleInCamera,
 } from './siegeEffects';
 
@@ -428,4 +429,17 @@ it('補給切れ1万セルは通常包囲20更新と残Tickだけの変更で形
   registerSupplyShape(changed);
   expect(read(changed, 24)).toHaveLength(2);
   expect(stats.spanBuilds).toBe(4);
+});
+
+it('解囲した範囲の演出だけを終了し、別の包囲と陥落を保持する', () => {
+  const active = new Map([[0, 2], [1, 2], [7, 3]]);
+  const [first, other] = diffActiveEncirclementTransitions(null, active, 4, 2, 0);
+  active.delete(1);
+  expect(isCurrentSiegeFx(first, 4, new Map(), active)).toBe(false);
+  expect(isCurrentSiegeFx(other, 4, new Map(), active)).toBe(true);
+  expect(isCurrentSiegeFx({ ...first, kind: 'collapse' }, 4, new Map())).toBe(true);
+  const ticks = new Map([[0, { ownerFactionId: 2, ticks: 2 }]]);
+  const [fx] = diffEncirclementTransitions(new Map(), ticks, 4, 2, 5, 0);
+  expect(isCurrentSiegeFx(fx, 4, ticks)).toBe(true);
+  expect(isCurrentSiegeFx(fx, 4, new Map())).toBe(false);
 });

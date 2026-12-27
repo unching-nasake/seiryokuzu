@@ -28,6 +28,17 @@ const ONLINE_USERS_MODAL_REFRESH_EVENTS = new Set([
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function processServerEvent(e: any, deps: ServerEventDeps): void {
+  if (e.type === 'encirclement_changed') {
+    if (Number.isSafeInteger(e.board_version)) {
+      deps.refreshEncirclementTicks?.(false, true, e.board_version);
+    } else {
+      deps.refreshEncirclementTicks?.(true, true);
+    }
+    return;
+  }
+  if (['faction_extinct', 'faction_seceded', 'cession_accepted', 'faction_deleted'].includes(e.type)) {
+    deps.refreshEncirclementTicks?.(true, true);
+  }
   if (
     deps.modalRef.current === 'logs' &&
     e.type !== 'resync_required' &&

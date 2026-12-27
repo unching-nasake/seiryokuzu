@@ -1303,6 +1303,8 @@ function handleBinaryMessage(
                 ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
                 hasTerritoryLogChange,
                 hasFactionChange, hasTerrainChange, hasMinimapChange, numeric, changes, transfers,
+              geographyChanged: geographyChanged || baseVer === null || appliedCount !== count ||
+                bytes.length !== CELL_DIFF_HEADER_BYTES + count * 12,
               recolorOnly: recolorOnly && appliedCount === count,
                 changedFactionIds,
                 coreQuotaFactionIds,
@@ -1328,6 +1330,8 @@ function handleBinaryMessage(
               ...(splitDirtyRects ? { dirtyRects: splitDirtyRects } : {}),
               hasTerritoryLogChange,
               hasFactionChange, hasTerrainChange, hasMinimapChange, numeric, changes, transfers,
+              geographyChanged: geographyChanged || baseVer === null || appliedCount !== count ||
+                bytes.length !== CELL_DIFF_HEADER_BYTES + count * 12,
               recolorOnly: recolorOnly && appliedCount === count,
               changedFactionIds,
               coreQuotaFactionIds,
@@ -1360,6 +1364,8 @@ function handleBinaryMessage(
               maxLayers,
               hasTerritoryLogChange,
               hasFactionChange, hasTerrainChange, hasMinimapChange, numeric, changes, transfers,
+              geographyChanged: geographyChanged || baseVer === null || appliedCount !== count ||
+                bytes.length !== CELL_DIFF_HEADER_BYTES + count * 12,
               recolorOnly: recolorOnly && appliedCount === count,
               changedFactionIds,
               coreQuotaFactionIds,

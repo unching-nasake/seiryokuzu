@@ -1,3 +1,5 @@
+import { restoreSupply } from '../../mapEffects';
+import { createEncirclementSyncController } from './encirclementSync';
 import { replayPendingUserEvents } from '../useMetadataSync';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -985,4 +987,121 @@ it.each([true, false])('色だけの10差分は包囲取得を予約せず、不
   send(11);
   send(12, false);
   expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])('中核化で即座に補給復旧し、領土喪失と重複差分は演出しない SAB=%s', sab => {
+  const { deps, buffers } = makeDeps();
+  buffers.sabEnabled = sab;
+  const cut = new Map([0, 1, 2].map(i => [i, { ownerFactionId: 2, ticks: 3 }]));
+  deps.params.supplyCutTicksMapRef = { current: cut };
+  const handler = createNetWorkerMessageHandler(deps, vi.fn());
+  const stride = sab ? 12 : FALLBACK_PATCH_STRIDE;
+  const bytes = new Uint8Array(stride * 2);
+  for (let x = 0; x < 2; x++) {
+    bytes.set([x, 0, 0, 0, 1, 1, 1, 1, 2 + x, 0, 0, 0], x * stride);
+    if (sab) buffers.rawCells.set(bytes.subarray(x * stride + 4, x * stride + 12), x * 8);
+  }
+  const send = () => handler({ data: {
+    type: sab ? 'dirtyRect' : 'dirtyRectFallback', bufferGen: 1, boardWidth: 4, boardHeight: 4,
+    minX: 0, minY: 0, maxX: 1, maxY: 0, count: 2, writtenSeq: 2, boardVersion: 2,
+    dirtyCells: bytes.buffer.slice(0), patchBytes: bytes.buffer.slice(0),
+  }} as MessageEvent);
+  send();
+  send();
+  expect([...cut.keys()]).toEqual([2]);
+  expect(deps.params.fxListRef.current).toMatchObject([{ kind: 'supply', x: 0, text: '補給復旧' }]);
+  expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledWith(false, true);
+});
+
+it('補給切れだけがある大量差分でも比較元を保持して即時再取得する', () => {
+  const { deps, buffers } = makeDeps();
+  buffers.sabEnabled = true;
+  deps.params.encirclementTicksMapRef.current.clear();
+  deps.params.supplyCutTicksMapRef = { current: new Map([[0, { ownerFactionId: 2, ticks: 3 }]]) };
+  createNetWorkerMessageHandler(deps, vi.fn())({ data: {
+    type: 'dirtyRect', bufferGen: 1, boardWidth: 4, boardHeight: 4,
+    minX: 0, minY: 0, maxX: 3, maxY: 3, writtenSeq: 2, boardVersion: 2,
+  }} as MessageEvent);
+  expect(deps.params.supplyCutTicksMapRef.current.size).toBe(1);
+  expect(deps.scheduleJitteredEncirclementTicksRefresh).toHaveBeenCalledWith(false, true);
+});
+
+it.each([true, false])('50万マス・4閲覧者で重ね塗りの優先GETを省き橋には追随する SAB=%s', async sab => {
+  vi.useFakeTimers();
+  const get = vi.fn(async () => ({ ok: true, json: async () => ({ cells: [] }) }));
+  vi.stubGlobal('fetch', get);
+  try {
+    const viewers = Array.from({ length: 4 }, () => {
+      const { deps, buffers } = makeDeps();
+      Object.assign(buffers, { sabEnabled: sab, boardWidth: 1000, boardHeight: 500,
+        rawCells: new Uint8Array(4000000), gpuTex: new Uint8Array(2000000) });
+      buffers.rawCells.set([1, 1, 1, 0, 1]);
+      Object.assign(deps.params.stateRef.current.season, {
+        game_rules: { encirclement_capture_ticks: 0 },
+        cost_config: { encirclement_attack_discount_pct: 20 },
+      });
+      const ctrl = createEncirclementSyncController({
+        encirclementTicksMapRef: { current: new Map() }, logicWorkerRef: { current: null },
+        refreshActiveInspectRef: { current: vi.fn() }, scheduleMultiSelectPlanRef: { current: vi.fn() },
+        unmountedRef: { current: false },
+      });
+      deps.scheduleJitteredEncirclementTicksRefresh = ctrl.scheduleJitteredEncirclementTicksRefresh;
+      const handler = createNetWorkerMessageHandler(deps, vi.fn());
+      return (v: number, geographyChanged: boolean) => {
+        const bytes = new Uint8Array(sab ? 12 : FALLBACK_PATCH_STRIDE);
+        bytes.set([0, 0, 0, 0, 1, 1, v + 1, 0, geographyChanged ? 2 : 1]);
+        if (sab) buffers.rawCells.set(bytes.subarray(4, 12));
+        handler({ data: { type: sab ? 'dirtyRect' : 'dirtyRectFallback', boardVersion: v,
+          bufferGen: 1, boardWidth: 1000, boardHeight: 500, minX: 0, minY: 0, maxX: 0, maxY: 0,
+          count: 1, writtenSeq: v * 2, recolorOnly: false, geographyChanged,
+          dirtyCells: bytes.buffer, patchBytes: bytes.buffer } } as MessageEvent);
+      };
+    });
+    for (let v = 1; v <= 10; v++) {
+      viewers.forEach(send => send(v, false));
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    const layers = get.mock.calls.length;
+    viewers.forEach(send => send(11, true));
+    await vi.advanceTimersByTimeAsync(150);
+    expect([layers, get.mock.calls.length - layers]).toEqual([0, 4]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])('同じ復旧の中核と隣接セルは波紋2個・ラベル1個 HTTP先着=%s', async httpFirst => {
+  const { deps, buffers } = makeDeps();
+  const supply = { current: new Map() };
+  deps.params.supplyCutTicksMapRef = supply;
+  const fx = deps.params.fxListRef.current;
+  buffers.rawCells.set([1, 1, 1, 0, 2, 0, 0, 0, 1, 1, 1, 0, 2]);
+  const ctrl = createEncirclementSyncController({
+    encirclementTicksMapRef: deps.params.encirclementTicksMapRef, supplyCutTicksMapRef: supply,
+    logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+    scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    onSupplyRestored: (prev, next, label) => restoreSupply(fx, prev, next, buffers, 0, label),
+  });
+  deps.noteCoreLabel = ctrl.noteCoreLabel;
+  deps.noteEncirclementDiffVersion = ctrl.noteDiffBoardVersion;
+  deps.shouldSkipEncirclementPruning = ctrl.shouldSkipEncirclementPruning;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, json: async () =>
+    ({ board_version: 1, supply_cut_cells: [[0, 2, 3], [1, 2, 3]] }) })
+    .mockResolvedValue({ ok: true, json: async () => ({ board_version: 2, supply_cut_cells: [] }) }));
+  try {
+    await ctrl.refreshEncirclementTicks();
+    if (httpFirst) await ctrl.refreshEncirclementTicks();
+    const bytes = new Uint8Array(FALLBACK_PATCH_STRIDE);
+    bytes.set([0, 0, 0, 0, 1, 1, 1, 1, 2]);
+    createNetWorkerMessageHandler(deps, vi.fn())({ data: {
+      type: 'dirtyRectFallback', bufferGen: 1, boardWidth: 4, boardHeight: 4,
+      minX: 0, minY: 0, maxX: 0, maxY: 0, count: 1, boardVersion: 2, patchBytes: bytes.buffer,
+    }} as MessageEvent);
+    if (!httpFirst) await ctrl.refreshEncirclementTicks();
+    expect(fx.filter(f => f.kind === 'supply').map(f => f.x).sort()).toEqual([0, 1]);
+    expect(fx.filter(f => f.text === '補給復旧')).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

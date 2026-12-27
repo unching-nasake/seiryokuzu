@@ -260,7 +260,12 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
     board.cells[island].color_id = 1;
     board.cells[island].layers = 1;
 
+    let unrelated = board.idx(25, 9);
+    board.cells[unrelated].faction_id = 2;
+    board.cells[unrelated].layers = 1;
+    board.cell_encirclement.insert(unrelated, crate::board::CellEncirclement { owner_faction_id: 2, ticks: 2 });
     let state = setup_abandon_state(board).await;
+    let mut events = state.broadcast_tx.subscribe();
     let addr: SocketAddr = "127.0.0.1:12346".parse().unwrap();
     let (st, prev) = response_json(
         preview_abandon_territory(
@@ -348,6 +353,9 @@ async fn abandon_port_warns_isolation_and_shows_increased_overseas_upkeep() {
     )
     .await;
     assert_eq!(st_ok, StatusCode::OK);
+    while let Ok(frame) = events.try_recv() {
+        assert!(!String::from_utf8_lossy(&frame).contains("encirclement_changed"));
+    }
     assert_eq!(state.board.read().cells[state.board.read().idx(10, 6)].faction_id, 0);
     assert!(
         state.snapshot_cache.read().is_none(),

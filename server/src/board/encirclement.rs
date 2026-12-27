@@ -554,8 +554,15 @@ pub enum CellSupplyStatus {
 /// 盤面変更後に同期すべき `cell_encirclement` の削除・更新差分
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SupplyTickSyncPlan {
+    pub classification_changed: bool,
     pub removed: Vec<usize>,
     pub upserts: Vec<(usize, CellEncirclement)>,
+}
+
+impl SupplyTickSyncPlan {
+    pub fn changed(&self) -> bool {
+        self.classification_changed || !self.removed.is_empty() || !self.upserts.is_empty()
+    }
 }
 
 /// 盤面全体から「補給のない非中核クラスタ（完全包囲または補給切れ）」を抽出する（計算済みの発進港海域を再利用可）
@@ -2068,6 +2075,9 @@ fn plan_supply_from_seeds(
 
         let mut comp_cells: Vec<usize> = Vec::new();
         let mut comp_enc_cells: Vec<usize> = Vec::new();
+        let mut old_enemies = HashSet::new();
+        let mut old_blocked = false;
+        let mut border_changed = false;
         let mut queue: VecDeque<usize> = VecDeque::new();
         let mut has_core = false;
         let mut blocked_by_non_enemy = false;
@@ -2107,6 +2117,18 @@ fn plan_supply_from_seeds(
                     }
                     let nidx = row_start + nx;
                     let nc = cell_at(nidx);
+                    // 同じ経過のまま包囲と補給切れが切り替わる場合だけ旧境界も比較する。
+                    if supply_cut_enabled && !overrides.is_empty() && nc.faction_id != owner {
+                        let old = board.cells[nidx];
+                        border_changed |= old.faction_id != nc.faction_id || old.is_land() != nc.is_land();
+                        if old.is_land() && old.faction_id != owner && !old_blocked {
+                            if old.faction_id != 0 && wars.contains(&war_pair_u16(owner, old.faction_id)) {
+                                old_enemies.insert(old.faction_id);
+                            } else {
+                                old_blocked = true;
+                            }
+                        }
+                    }
                     if !nc.is_land() {
                         continue;
                     }
@@ -2172,6 +2194,11 @@ fn plan_supply_from_seeds(
 
         let is_encircled = !blocked_by_non_enemy
             && are_enemies_same_faction_or_alliance(owner, &border_enemy_fids, support);
+        if border_changed && !supplied {
+            let was_encircled = !old_blocked
+                && are_enemies_same_faction_or_alliance(owner, &old_enemies, support);
+            plan.classification_changed |= was_encircled != is_encircled;
+        }
         if supplied || (!supply_cut_enabled && !is_encircled) {
             for idx in comp_enc_cells {
                 removed_set.insert(idx);
@@ -2198,7 +2225,7 @@ fn plan_supply_from_seeds(
     removed.sort_unstable();
     let mut upserts: Vec<(usize, CellEncirclement)> = upsert_map.into_iter().collect();
     upserts.sort_unstable_by_key(|&(idx, _)| idx);
-    SupplyTickSyncPlan { removed, upserts }
+    SupplyTickSyncPlan { removed, upserts, ..plan }
 }
 
 impl Board {

@@ -2,13 +2,14 @@ import { noteDevelopmentSequence } from '../../../shared/developmentSequence';
 import { beginMapDevelopment, noteMapDevelopment } from '../../../renderer/mapDevelopment';
 import { inspectContexts } from './inspectSync';
 import { isAtWarInDiplomacy } from '../serverEvent/helpers';
-import { boardChanges, emit, level, tint } from '../../mapEffects';
+import { boardChanges, emit, level, restoreSupply, tint } from '../../mapEffects';
 import { LAYER_HEATMAP_VALUE_MIN_ZOOM } from '../../../shared/layerHeatmap';
 import { autoPaintTargetsIntersectDirtyRects } from '../../../shared/autoPaint';
 import { pendingSupportQuotas, resolveSupport } from '../../../shared/diplomacy';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
 import { formatAp, formatApInText } from '../../../shared/apFormat';
 import {
+  type EncirclementTicksMap,
   pruneEncirclementActiveOnCellBytes,
   pruneEncirclementTicksOnCellBytes,
 } from '../../../shared/encirclement';
@@ -110,13 +111,14 @@ export interface NetWorkerHandlerDeps {
   clearLabelFailRetry: () => void;
   scheduleLabelRecompute: () => void;
   scheduleActiveInspectRefresh: () => void;
-  scheduleJitteredEncirclementTicksRefresh: (reset?: boolean) => void;
+  scheduleJitteredEncirclementTicksRefresh: (reset?: boolean, urgent?: boolean, boardVersion?: number) => void;
   noteEncirclementSnapshotVersion?: (
     boardVersion?: number,
     wsConnSeq?: number,
     authoritativeOrBufferGen?: boolean | number,
     bufferGen?: number
   ) => void;
+  noteCoreLabel?: (version?: number) => void;
   noteEncirclementDiffVersion?: (
     boardVersion?: number,
     invalidatedCells?: number[],
@@ -886,6 +888,23 @@ function showChanges(deps: NetWorkerHandlerDeps, msg: NetWorkerMsg) {
   );
   renderer.requestRender();
 }
+
+// 同じ所有者の中核化は差分だけで復旧が確定する。削除前に演出対象を残す。
+function pruneSupplyCut(
+  map: EncirclementTicksMap, idx: number, bytes: Uint8Array, off: number,
+  restored: EncirclementTicksMap
+): boolean {
+  const entry = map.get(idx);
+  if (!entry) return false;
+  const sameOwner = (bytes[off] & 1) &&
+    (bytes[off + 4] | (bytes[off + 5] << 8)) === entry.ownerFactionId;
+  if (sameOwner) {
+    if (!(bytes[off + 3] & 1)) return false;
+    if (restored.size < 32) restored.set(idx, entry);
+  }
+  return map.delete(idx);
+}
+
 function handleDirtyRectMessage(
   deps: NetWorkerHandlerDeps,
   state: NetWorkerHandlerState,
@@ -900,7 +919,7 @@ const msgH = msg.boardHeight;
 if (msgW && (msgW !== curBuf.boardWidth || msgH !== curBuf.boardHeight)) return;
 showChanges(deps, msg);
 const preserveEncirclementTicks =
-  !msg.repackOnly && Boolean(deps.shouldSkipEncirclementPruning?.(msg.boardVersion));
+  !msg.repackOnly && (msg.geographyChanged === false || Boolean(deps.shouldSkipEncirclementPruning?.(msg.boardVersion)));
 const prevEncSize = params.encirclementTicksMapRef.current.size;
 const prevEncRef = params.encirclementTicksMapRef.current;
 const syncRes = reconcileSabDirtyRectEncirclement(
@@ -920,6 +939,7 @@ if (params.encirclementActiveMapRef && syncRes.nextActiveMap !== undefined) {
   params.encirclementActiveMapRef.current = syncRes.nextActiveMap;
 }
 let supplyCutChanged = false;
+let refreshSupply = false;
 if (
   !msg.repackOnly &&
   !preserveEncirclementTicks &&
@@ -927,6 +947,7 @@ if (
   params.supplyCutTicksMapRef.current.size > 0
 ) {
   const scMap = params.supplyCutTicksMapRef.current;
+  const restored: EncirclementTicksMap = new Map();
   if (msg.dirtyCells instanceof ArrayBuffer) {
     const dirtyBytes = new Uint8Array(msg.dirtyCells);
     const dirtyCount = Math.floor(dirtyBytes.byteLength / 12);
@@ -937,13 +958,19 @@ if (
       const y = dirtyView.getUint16(recOff + 2, true);
       if (x >= curBuf.boardWidth || y >= curBuf.boardHeight) continue;
       const idx = y * curBuf.boardWidth + x;
-      if (pruneEncirclementTicksOnCellBytes(scMap, idx, dirtyBytes, recOff + 4)) {
+      if (pruneSupplyCut(scMap, idx, dirtyBytes, recOff + 4, restored)) {
         supplyCutChanged = true;
       }
     }
+    if (restored.size) {
+      deps.noteCoreLabel?.(msg.boardVersion);
+      restoreSupply(params.fxListRef.current, restored, scMap, curBuf, performance.now());
+      deps.renderer.requestRender();
+    }
+    refreshSupply = restored.size > 0;
   } else if (curBuf.sabEnabled) {
-    params.supplyCutTicksMapRef.current = new Map();
-    supplyCutChanged = true;
+    // 大量差分で個別セルが省略された場合も復旧判定用の比較元を保持する。
+    refreshSupply = true;
   }
 }
 if (
@@ -984,10 +1011,10 @@ const activeOnlySiegeMode =
   (params.stateRef.current.season.game_rules?.encirclement_capture_ticks ?? 1) === 0 &&
   (params.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0;
 if (
-  syncRes.needsEncirclementRefresh ||
+  refreshSupply || syncRes.needsEncirclementRefresh ||
   (!msg.repackOnly && !preserveEncirclementTicks && activeOnlySiegeMode && msg.recolorOnly !== true)
 ) {
-  deps.scheduleJitteredEncirclementTicksRefresh();
+  deps.scheduleJitteredEncirclementTicksRefresh(false, refreshSupply || activeOnlySiegeMode);
 }
 if (params.logicWorkerRef.current && syncRes.logicMessage) {
   if (syncRes.logicMessage.type === 'patchSabDirty') {
@@ -1030,11 +1057,13 @@ const expectedMaxLayers =
 const needsRepack =
   msg.assimilationRequiredTicks !== expectedReq ||
   msg.maxLayers !== expectedMaxLayers;
-const preserveEncirclementTicks = Boolean(
+const preserveEncirclementTicks = msg.geographyChanged === false || Boolean(
   deps.shouldSkipEncirclementPruning?.(msg.boardVersion)
 );
 const view = new DataView(patchBuf);
 const bytes = new Uint8Array(patchBuf);
+const supply = !preserveEncirclementTicks ? params.supplyCutTicksMapRef?.current : undefined;
+const restored: EncirclementTicksMap | undefined = supply?.size ? new Map() : undefined;
 const computedInvalidatedCells: number[] | null = Array.isArray(
   msg.encirclementInvalidatedCells
 )
@@ -1087,14 +1116,8 @@ for (let i = 0; i < count; i++) {
       bytes,
       off + 4
     );
-    const prunedSupplyCut = params.supplyCutTicksMapRef
-      ? pruneEncirclementTicksOnCellBytes(
-          params.supplyCutTicksMapRef.current,
-          cellIdx,
-          bytes,
-          off + 4
-        )
-      : false;
+    const prunedSupplyCut = supply && restored &&
+      pruneSupplyCut(supply, cellIdx, bytes, off + 4, restored);
     if (prunedTicks || prunedActive || prunedSupplyCut) {
       if (params.encirclementVersionRef) {
         params.encirclementVersionRef.current += 1;
@@ -1111,8 +1134,13 @@ deps.noteEncirclementDiffVersion?.(
 const activeOnlySiegeMode =
   (params.stateRef.current.season.game_rules?.encirclement_capture_ticks ?? 1) === 0 &&
   (params.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0;
-if (!preserveEncirclementTicks && activeOnlySiegeMode && count > 0 && msg.recolorOnly !== true) {
-  deps.scheduleJitteredEncirclementTicksRefresh();
+if (restored?.size && supply) {
+  deps.noteCoreLabel?.(msg.boardVersion);
+  restoreSupply(params.fxListRef.current, restored, supply, curBuf, performance.now());
+  deps.renderer.requestRender();
+}
+if (restored?.size || (!preserveEncirclementTicks && activeOnlySiegeMode && count > 0 && msg.recolorOnly !== true)) {
+  deps.scheduleJitteredEncirclementTicksRefresh(false, true);
 }
 showChanges(deps, msg);
 curBuf.fallbackRev = (curBuf.fallbackRev ?? 0) + 1;

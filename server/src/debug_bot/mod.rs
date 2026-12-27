@@ -22,6 +22,51 @@ use tactics::{run_tactical_step, TacticalPlan, TacticalStepReport};
 
 use crate::state::AppState;
 
+// TX確定後に全チャンクを公開し、補給状態の変更はバッチ単位で一度だけ通知する。
+fn publish_tactical_board(state: &AppState, tactical_plan: &TacticalPlan) -> Option<u64> {
+    let chunk_count = tactical_plan.cell_diffs.chunks(4000).len() as u64;
+    let (start_ver, dev_ver) = {
+        let mut board = state.board.write();
+        let sv = if !tactical_plan.cell_diffs.is_empty() {
+            let mut dirty_cids: Vec<usize> = tactical_plan
+                .cell_diffs
+                .iter()
+                .map(|&(x, y, _)| board.chunk_id(x as usize, y as usize))
+                .collect();
+            dirty_cids.sort_unstable();
+            dirty_cids.dedup();
+            board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
+            board.apply_supply_tick_sync_in_place(&tactical_plan.supply);
+            board.remove_encirclement_cleared_cells(&tactical_plan.supply.removed);
+            board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
+            board.mark_index_dirty_ids(&dirty_cids);
+            state.bump_encirclement_port_seas_version();
+            Some(state.bump_board_version_n(chunk_count).0)
+        } else {
+            None
+        };
+        let dv = if !tactical_plan.dev_diffs.is_empty() {
+            board.apply_development_diffs_in_place(&tactical_plan.dev_diffs, &[]);
+            Some(state.bump_dev_version())
+        } else {
+            None
+        };
+        (sv, dv)
+    };
+    if let Some(sv) = start_ver {
+        state.invalidate_encirclement_cache();
+        state.invalidate_factions_only_cache();
+        for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
+            let ver = sv + i as u64;
+            state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
+        }
+        if tactical_plan.supply.changed() {
+            state.broadcast_encirclement_changed();
+        }
+    }
+    dev_ver
+}
+
 /// `POST /api/admin/debug/bot/step` のリクエスト（期待する盤面・フェーズ・Tick の照合用）
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -389,43 +434,7 @@ async fn run_step_checked_inner(
 
     // TX コミット後にのみ、同一の盤面ライトロック内で盤面・塗り主・開発度・版を更新し、解放後に WS 配信する
     if !tactical_plan.cell_diffs.is_empty() || !tactical_plan.dev_diffs.is_empty() {
-        let chunk_count = tactical_plan.cell_diffs.chunks(4000).len() as u64;
-        let (start_ver, dev_ver) = {
-            let mut board = state.board.write();
-            let sv = if !tactical_plan.cell_diffs.is_empty() {
-                let mut dirty_cids: Vec<usize> = tactical_plan
-                    .cell_diffs
-                    .iter()
-                    .map(|&(x, y, _)| board.chunk_id(x as usize, y as usize))
-                    .collect();
-                dirty_cids.sort_unstable();
-                dirty_cids.dedup();
-                board.apply_cell_diffs_in_place(&tactical_plan.cell_diffs);
-                board.apply_supply_tick_sync_in_place(&tactical_plan.supply);
-                board.remove_encirclement_cleared_cells(&tactical_plan.supply.removed);
-                board.apply_painter_diffs_in_place(&tactical_plan.painter_diffs, &[]);
-                board.mark_index_dirty_ids(&dirty_cids);
-                state.bump_encirclement_port_seas_version();
-                Some(state.bump_board_version_n(chunk_count).0)
-            } else {
-                None
-            };
-            let dv = if !tactical_plan.dev_diffs.is_empty() {
-                board.apply_development_diffs_in_place(&tactical_plan.dev_diffs, &[]);
-                Some(state.bump_dev_version())
-            } else {
-                None
-            };
-            (sv, dv)
-        };
-        if let Some(sv) = start_ver {
-            state.invalidate_encirclement_cache();
-            state.invalidate_factions_only_cache();
-            for (i, chunk) in tactical_plan.cell_diffs.chunks(4000).enumerate() {
-                let ver = sv + i as u64;
-                state.broadcast_diff_frame(crate::protocol::encode_cell_diff_batch(ver, chunk));
-            }
-        }
+        let dev_ver = publish_tactical_board(state, &tactical_plan);
         if let Some(dv) = dev_ver {
             state.clear_dev_snapshot_cache();
             state.invalidate_factions_only_cache();

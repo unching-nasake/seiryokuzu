@@ -11,6 +11,7 @@ const MAX_COLLAPSE_FX_CLUSTERS = 12;
 
 export interface SiegeFxItem {
   kind: 'encircled' | 'collapse';
+  ownerFactionId?: number;
   startedAt: number;
   durationMs: number;
   spans: ReadonlyArray<CessionSpan>;
@@ -27,6 +28,19 @@ export interface SiegeFxItem {
   isVictim?: boolean;
   cellCount?: number;
   seed: number;
+}
+
+/** 解囲された範囲に古い「包囲!」を残さず、陥落演出は最後まで再生する。 */
+export function isCurrentSiegeFx(
+  fx: SiegeFxItem, width: number, ticks: EncirclementTicksMap, active?: EncirclementActiveMap
+): boolean {
+  if (fx.kind === 'collapse' || !fx.ownerFactionId) return true;
+  for (const [y, left, right] of fx.spans) {
+    for (let i = y * width + left; i <= y * width + right; i++) {
+      if ((ticks.get(i)?.ownerFactionId ?? active?.get(i)) !== fx.ownerFactionId) return false;
+    }
+  }
+  return true;
 }
 
 export interface SiegeClusterGeometry {
@@ -837,6 +851,7 @@ export function diffActiveEncirclementTransitions(
     );
     items.push({
       kind: 'encircled',
+      ownerFactionId: rc.ownerFactionId,
       startedAt: now,
       durationMs: ENCIRCLEMENT_FX_DURATION_MS,
       spans,
@@ -905,6 +920,7 @@ export function diffEncirclementTransitions(
     );
     items.push({
       kind: 'encircled',
+      ownerFactionId: rc.ownerFactionId,
       startedAt: now,
       durationMs: ENCIRCLEMENT_FX_DURATION_MS,
       spans,

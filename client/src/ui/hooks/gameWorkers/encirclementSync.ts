@@ -133,7 +133,8 @@ export interface EncirclementSyncDeps {
   logicWorkerRef: RefBox<Worker | null>;
   refreshActiveInspectRef: RefBox<() => void>;
   scheduleMultiSelectPlanRef: RefBox<() => void>;
-  onSupplyRestored?: (prev: EncirclementTicksMap, next: EncirclementTicksMap) => void;
+  ownsSupplyCell?: (idx: number, owner: number) => boolean;
+  onSupplyRestored?: (prev: EncirclementTicksMap, next: EncirclementTicksMap, showLabel: boolean) => void;
   onEncirclementUpdated?: (
     prevMap: EncirclementTicksMap,
     nextMap: EncirclementTicksMap,
@@ -162,6 +163,27 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   let unknownDiff = false;
   let hasInFlight = false;
   let followUp = false;
+  let urgentFollowUp = false;
+  let urgentTimer = false;
+  let urgentRequest = false;
+  let diplomacyRevision = 0;
+  let appliedBoardVersion = -1;
+  const pendingRestorations = new Map<number, EncirclementTicksMap>();
+  // 中核昇格を先に描画した版は、後着の HTTP では追加セルの波紋だけを出す。
+  const coreLabels = new Set<number>();
+  const noteCoreLabel = (version?: number) => {
+    if (version !== undefined && Number.isSafeInteger(version)) coreLabels.add(version);
+  };
+  const playRestoration = (cells: EncirclementTicksMap, next: EncirclementTicksMap, version: number | null) => {
+    for (const [idx, entry] of cells) {
+      if (next.has(idx) || deps.encirclementTicksMapRef.current.has(idx) ||
+          deps.encirclementActiveMapRef?.current.has(idx) ||
+          (deps.ownsSupplyCell && !deps.ownsSupplyCell(idx, entry.ownerFactionId))) {
+        cells.delete(idx);
+      }
+    }
+    if (cells.size) deps.onSupplyRestored?.(cells, next, version === null || !coreLabels.has(version));
+  };
   let activeRequest: AbortController | null = null;
   let retryDelay = 0;
   const invalidateRequest = (keepScheduled = false) => {
@@ -172,6 +194,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     activeRequest = null;
     hasInFlight = false;
     followUp = false;
+    urgentFollowUp = false;
     inFlightOverflow = false;
     inFlightInvalidatedCells.clear();
   };
@@ -231,6 +254,9 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       lastAcceptedBufferGen = bufferGen;
     }
     forgetTicks();
+    pendingRestorations.clear();
+    coreLabels.clear();
+    appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
     awaitingBaseline = true;
     invalidateRequest();
@@ -248,6 +274,9 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   const resetAdoptedBoardVersion = () => {
     invalidateRequest();
     forgetTicks();
+    pendingRestorations.clear();
+    coreLabels.clear();
+    appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
   };
 
@@ -289,7 +318,11 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       lastAcceptedBufferGen = bufferGen;
     }
     forgetTicks();
+    pendingRestorations.clear();
+    coreLabels.clear();
+    appliedBoardVersion = -1;
     adoptedHttpBoardVersion = null;
+    if (hasBoardVer) appliedBoardVersion = boardVersion;
     // 全量盤面受理後は一時的に空へクリアされるため、次の有効HTTP応答を新しい基準にする
     awaitingBaseline = true;
     if (isNewPhysicalConn || isNewBufferGen || isVersionRollback) {
@@ -315,6 +348,15 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     invalidatedCells?: number[],
     overflow = false
   ) => {
+    // HTTP分類は先に採用し、演出だけを同じ盤面版の適用まで保留する。
+    if (typeof boardVersion === 'number' && Number.isFinite(boardVersion)) {
+      appliedBoardVersion = Math.max(appliedBoardVersion, boardVersion);
+      for (const [version, cells] of pendingRestorations) {
+        if (version > appliedBoardVersion) continue;
+        pendingRestorations.delete(version);
+        playRestoration(cells, deps.supplyCutTicksMapRef?.current ?? new Map(), version);
+      }
+    }
     if (hasInFlight && (overflow || invalidatedCells?.length) &&
         (typeof boardVersion !== 'number' || !Number.isFinite(boardVersion))) {
       unknownDiff = true;
@@ -365,16 +407,18 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     }
   };
 
-  const refreshEncirclementTicks = async () => {
+  const refreshEncirclementTicks = async (urgent = false) => {
     clearScheduledEncirclementRefresh();
     if (hasInFlight) {
       followUp = true;
       return;
     }
     const myGen = ++gen;
+    const requestedRevision = diplomacyRevision;
     const request = new AbortController();
     activeRequest = request;
     hasInFlight = true;
+    urgentRequest = urgent;
     unknownDiff = false;
     inFlightOverflow = false;
     inFlightInvalidatedCells.clear();
@@ -411,6 +455,12 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       };
       if (deps.unmountedRef.current || myGen !== gen) return;
       receiving = false;
+      // 盤面版を進めない外交変更では、変更前に開始した本文を適用しない。
+      if (requestedRevision !== diplomacyRevision) {
+        urgentFollowUp = followUp = true;
+        accepted = true; // 通信障害のバックオフ対象外
+        return;
+      }
       const rawCells = Array.isArray(data?.cells) ? data.cells : [];
       const rawSupplyCutCells = Array.isArray(data?.supply_cut_cells) ? data.supply_cut_cells : [];
       const rawActiveCells = Array.isArray(data?.active_cells) ? data.active_cells : [];
@@ -580,7 +630,13 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
               restored.set(idx, entry);
             }
           }
-          if (restored.size) deps.onSupplyRestored(restored, nextSupplyCutMap);
+          if (restored.size && respVer !== null && respVer > appliedBoardVersion) {
+            const pending = pendingRestorations.get(respVer);
+            if (pending) restored.forEach((entry, idx) => pending.set(idx, entry));
+            else pendingRestorations.set(respVer, restored);
+          } else if (restored.size) {
+            playRestoration(restored, nextSupplyCutMap, respVer);
+          }
         }
         deps.onEncirclementUpdated?.(
           prevMap,
@@ -592,6 +648,9 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         deps.refreshActiveInspectRef.current();
         deps.scheduleMultiSelectPlanRef.current();
       }
+      if (respVer !== null) {
+        for (const version of coreLabels) if (version <= respVer) coreLabels.delete(version);
+      }
     } catch {
       if (receiving && myGen === gen) followUp = true;
     } finally {
@@ -601,7 +660,8 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         hasInFlight = false;
         if (followUp && !deps.unmountedRef.current) {
           followUp = false;
-          scheduleJitteredEncirclementTicksRefresh(false, retryAfter);
+          scheduleJitteredEncirclementTicksRefresh(false, urgentFollowUp, undefined, retryAfter);
+          urgentFollowUp = false;
           // 初回は通常のジッターだけで追従し、連続棄却・通信失敗時は次回から間隔を広げる。
           if (!accepted) retryDelay = Math.min(30_000, retryDelay * 2 || 1000);
         }
@@ -612,18 +672,34 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   };
 
   // 定期 Tick 時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
-  const scheduleJitteredEncirclementTicksRefresh = (reset = false, minimumDelay = 0) => {
-    if (reset) invalidateRequest(true);
+  const scheduleJitteredEncirclementTicksRefresh = (
+    reset = false, urgent = false, boardVersion?: number, minimumDelay = 0
+  ) => {
+    if (boardVersion !== undefined && Number.isSafeInteger(boardVersion)) {
+      fullInvalidatedBoardVersion = Math.max(fullInvalidatedBoardVersion, boardVersion);
+    }
+    // 同世代の外交変更は取得を中断せず、本文の採用だけを失効させる。
+    if (reset && urgent) diplomacyRevision++;
+    else if (reset || (urgent && hasInFlight && !urgentRequest && boardVersion === undefined)) {
+      invalidateRequest(true);
+    }
     if (hasInFlight) {
+      urgentFollowUp ||= urgent;
       followUp = true;
       return;
     }
-    if (timerId !== null) return;
-    const delay = Math.max(minimumDelay, retryDelay) + Math.floor(Math.random() * 2000);
+    // 解囲通知は定期取得を前倒しし、連続した塗りを短い窓でまとめる。再試行待ちは守る。
+    if (timerId !== null) {
+      if (!urgent || urgentTimer || retryDelay > 0) return;
+      clearScheduledEncirclementRefresh();
+    }
+    urgentTimer = urgent;
+    const delay = Math.max(minimumDelay, retryDelay) +
+      (urgent ? 50 + Math.floor(Math.random() * 100) : Math.floor(Math.random() * 2000));
     timerId = setTimeout(() => {
       timerId = null;
       if (deps.unmountedRef.current) return;
-      void refreshEncirclementTicks();
+      void refreshEncirclementTicks(urgent);
     }, delay);
   };
 
@@ -635,6 +711,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     resetAdoptedBoardVersion,
     shouldSkipEncirclementPruning,
     noteSnapshotBoardVersion,
+    noteCoreLabel,
     noteDiffBoardVersion,
   };
 }

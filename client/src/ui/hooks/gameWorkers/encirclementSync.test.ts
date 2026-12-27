@@ -39,6 +39,153 @@ describe('createEncirclementSyncController', () => {
     expect(restored.mock.calls.map(([map]) => [...map.keys()])).toEqual([[1], [3]]);
   });
 
+  it('補給路の復旧通知で次Tick前に遠隔地の表示を消し、復旧演出を一度だけ出す', async () => {
+    vi.useFakeTimers();
+    const supply = { current: new Map() };
+    const restored = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: supply,
+      supplyCutAbandonTicksRef: { current: 10 }, onSupplyRestored: restored,
+      logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(makeJsonResponse({ board_version: 1, supply_cut_cells: [[90, 2, 3]] }))
+      .mockResolvedValue(makeJsonResponse({ board_version: 2, supply_cut_cells: [] })));
+    await ctrl.refreshEncirclementTicks();
+    ctrl.noteDiffBoardVersion(2, [1]);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(supply.current.size).toBe(0);
+    expect(restored).toHaveBeenCalledWith(new Map([[90, { ownerFactionId: 2, ticks: 3 }]]), new Map(), true);
+    await ctrl.refreshEncirclementTicks();
+    expect(restored).toHaveBeenCalledTimes(1);
+  });
+
+  it('解囲通知は定期予約を前倒しし、連続通知を集約してTick前に表示を更新する', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const map = { current: new Map([[2, { ownerFactionId: 1, ticks: 3 }]]) };
+    const updated = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: map, onEncirclementUpdated: updated,
+      logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    });
+    const fetcher = vi.fn(async () => makeJsonResponse({ board_version: 11, cells: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    ctrl.scheduleJitteredEncirclementTicksRefresh();
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(50);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(map.current.size).toBe(0);
+    expect(updated).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('解囲通知は停止中の定期取得を中断し、優先取得中の追加通知は次の一回にまとめる', async () => {
+    const { ctrl, postMessage } = timedController();
+    const fetcher = vi.fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue(makeJsonResponse({ board_version: 2, cells: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    const old = ctrl.refreshEncirclementTicks();
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await old;
+    vi.advanceTimersByTime(100);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(postMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('橋V11の通知後に到着したV10本文から包囲表示・音の処理を開始しない', async () => {
+    vi.useFakeTimers();
+    const updated = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: { current: new Map() },
+      onEncirclementUpdated: updated, logicWorkerRef: { current: null },
+      refreshActiveInspectRef: { current: vi.fn() }, scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const get = vi.fn().mockResolvedValueOnce(makeJsonResponse({ board_version: 9, supply_cut_cells: [[90, 2, 2]] }))
+      .mockResolvedValueOnce({ ok: true, json: async () => {
+        started(); await gate; return { board_version: 10, cells: [[90, 2, 2]], supply_cut_cells: [] };
+      } }).mockResolvedValue(makeJsonResponse({ board_version: 11, cells: [], supply_cut_cells: [] }));
+    vi.stubGlobal('fetch', get);
+    await ctrl.refreshEncirclementTicks();
+    updated.mockClear();
+    const old = ctrl.refreshEncirclementTicks(true);
+    await reading;
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true, 11);
+    release();
+    await old;
+    expect(updated).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(updated).toHaveBeenCalledTimes(1);
+    expect(updated.mock.calls[0][1].size).toBe(0);
+    expect(ctrl.shouldSkipEncirclementPruning(11)).toBe(true);
+  });
+
+  it.each([429, 503])('外交変更を集約し%sのRetry-Afterを尊重する', async status => {
+    const { ctrl } = timedController();
+    let release!: (r: unknown) => void;
+    const get = vi.fn().mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue(makeJsonResponse({ board_version: 2, cells: [] }));
+    vi.stubGlobal('fetch', get);
+    const old = ctrl.refreshEncirclementTicks(true);
+    for (let i = 0; i < 20; i++) ctrl.scheduleJitteredEncirclementTicksRefresh(true, true);
+    expect(get.mock.calls[0][1].signal.aborted).toBe(false);
+    release({ ok: false, status, headers: { get: () => '3' } });
+    await old;
+    ctrl.scheduleJitteredEncirclementTicksRefresh(true, true);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('放棄・奪取・遠隔復旧の所有者を確定版で照合する HTTP先着=%s', async httpFirst => {
+    for (const owner of [0, 3, 2]) {
+      for (const swap of [false, true]) {
+        const restored = vi.fn();
+        let current = 2;
+        const supply = { current: new Map() };
+        const ctrl = createEncirclementSyncController({
+          encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: supply,
+          ownsSupplyCell: (_, fid) => current === fid, onSupplyRestored: restored,
+          logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+          scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+        });
+        ctrl.noteSnapshotBoardVersion(1, 1, true, 1);
+        vi.stubGlobal('fetch', vi.fn()
+          .mockResolvedValueOnce(makeJsonResponse({ board_version: 1, supply_cut_cells: [[90, 2, 3]] }))
+          .mockResolvedValue(makeJsonResponse({ board_version: 2, supply_cut_cells: [] })));
+        await ctrl.refreshEncirclementTicks();
+        const apply = () => {
+          current = owner;
+          ctrl.noteDiffBoardVersion(2, [owner === 2 ? 1 : 90]);
+        };
+        if (!httpFirst) apply();
+        await ctrl.refreshEncirclementTicks();
+        expect(supply.current.size).toBe(0);
+        if (httpFirst) {
+          expect(restored).not.toHaveBeenCalled();
+          if (swap) ctrl.resetForBoardSwap(2);
+          apply();
+        }
+        expect(restored).toHaveBeenCalledTimes(owner === 2 && !(httpFirst && swap) ? 1 : 0);
+      }
+    }
+  });
+
   function timedController() {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
