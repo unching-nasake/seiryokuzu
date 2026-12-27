@@ -165,6 +165,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   let urgentFollowUp = false;
   let urgentTimer = false;
   let urgentRequest = false;
+  let diplomacyRevision = 0;
   let activeRequest: AbortController | null = null;
   let retryDelay = 0;
   const invalidateRequest = (keepScheduled = false) => {
@@ -376,6 +377,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       return;
     }
     const myGen = ++gen;
+    const requestedRevision = diplomacyRevision;
     const request = new AbortController();
     activeRequest = request;
     hasInFlight = true;
@@ -416,6 +418,12 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
       };
       if (deps.unmountedRef.current || myGen !== gen) return;
       receiving = false;
+      // 盤面版を進めない外交変更では、変更前に開始した本文を適用しない。
+      if (requestedRevision !== diplomacyRevision) {
+        urgentFollowUp = followUp = true;
+        accepted = true; // 通信障害のバックオフ対象外
+        return;
+      }
       const rawCells = Array.isArray(data?.cells) ? data.cells : [];
       const rawSupplyCutCells = Array.isArray(data?.supply_cut_cells) ? data.supply_cut_cells : [];
       const rawActiveCells = Array.isArray(data?.active_cells) ? data.active_cells : [];
@@ -606,7 +614,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         hasInFlight = false;
         if (followUp && !deps.unmountedRef.current) {
           followUp = false;
-          scheduleJitteredEncirclementTicksRefresh(false, urgentFollowUp, retryAfter);
+          scheduleJitteredEncirclementTicksRefresh(false, urgentFollowUp, undefined, retryAfter);
           urgentFollowUp = false;
           // 初回は通常のジッターだけで追従し、連続棄却・通信失敗時は次回から間隔を広げる。
           if (!accepted) retryDelay = Math.min(30_000, retryDelay * 2 || 1000);
@@ -618,9 +626,17 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   };
 
   // 定期 Tick 時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
-  const scheduleJitteredEncirclementTicksRefresh = (reset = false, urgent = false, minimumDelay = 0) => {
-    // 古い定期応答は待たない。連続する解囲通知で優先取得を中断し続けない。
-    if (reset || (urgent && hasInFlight && !urgentRequest)) invalidateRequest(true);
+  const scheduleJitteredEncirclementTicksRefresh = (
+    reset = false, urgent = false, boardVersion?: number, minimumDelay = 0
+  ) => {
+    if (boardVersion !== undefined && Number.isSafeInteger(boardVersion)) {
+      fullInvalidatedBoardVersion = Math.max(fullInvalidatedBoardVersion, boardVersion);
+    }
+    // 同世代の外交変更は取得を中断せず、本文の採用だけを失効させる。
+    if (reset && urgent) diplomacyRevision++;
+    else if (reset || (urgent && hasInFlight && !urgentRequest && boardVersion === undefined)) {
+      invalidateRequest(true);
+    }
     if (hasInFlight) {
       urgentFollowUp ||= urgent;
       followUp = true;

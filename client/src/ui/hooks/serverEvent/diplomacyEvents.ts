@@ -52,7 +52,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
   }
   if (e.type === 'campaign_changed') {
     clearCellMetaCache();
-    deps.refreshEncirclementTicks?.(true, true);
+    if (e.scope_changed !== false) deps.refreshEncirclementTicks?.(true, true);
     deps.scheduleJitteredMetadataRefresh();
     return true;
   }

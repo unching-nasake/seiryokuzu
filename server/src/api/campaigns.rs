@@ -319,7 +319,12 @@ async fn change(
     } else {
         state.invalidate_diplomacy_cache();
     }
-    state.broadcast_event_frame(encode_event_json(r#"{"type":"campaign_changed"}"#));
+    // 停戦交渉だけでは現時点の交戦関係は変化しない。
+    state.broadcast_event_frame(encode_event_json(if joining {
+        r#"{"type":"campaign_changed","scope_changed":true}"#
+    } else {
+        r#"{"type":"campaign_changed","scope_changed":false}"#
+    }));
     state.send_event_to_users(
         &recipients,
         encode_event_json(

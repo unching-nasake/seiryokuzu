@@ -102,6 +102,56 @@ describe('createEncirclementSyncController', () => {
     expect(postMessage).toHaveBeenCalledTimes(2);
   });
 
+  it('橋V11の通知後に到着したV10本文から包囲表示・音の処理を開始しない', async () => {
+    vi.useFakeTimers();
+    const updated = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: { current: new Map() }, supplyCutTicksMapRef: { current: new Map() },
+      onEncirclementUpdated: updated, logicWorkerRef: { current: null },
+      refreshActiveInspectRef: { current: vi.fn() }, scheduleMultiSelectPlanRef: { current: vi.fn() },
+      unmountedRef: { current: false },
+    });
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const get = vi.fn().mockResolvedValueOnce(makeJsonResponse({ board_version: 9, supply_cut_cells: [[90, 2, 2]] }))
+      .mockResolvedValueOnce({ ok: true, json: async () => {
+        started(); await gate; return { board_version: 10, cells: [[90, 2, 2]], supply_cut_cells: [] };
+      } }).mockResolvedValue(makeJsonResponse({ board_version: 11, cells: [], supply_cut_cells: [] }));
+    vi.stubGlobal('fetch', get);
+    await ctrl.refreshEncirclementTicks();
+    updated.mockClear();
+    const old = ctrl.refreshEncirclementTicks(true);
+    await reading;
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true, 11);
+    release();
+    await old;
+    expect(updated).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(updated).toHaveBeenCalledTimes(1);
+    expect(updated.mock.calls[0][1].size).toBe(0);
+    expect(ctrl.shouldSkipEncirclementPruning(11)).toBe(true);
+  });
+
+  it.each([429, 503])('外交変更を集約し%sのRetry-Afterを尊重する', async status => {
+    const { ctrl } = timedController();
+    let release!: (r: unknown) => void;
+    const get = vi.fn().mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue(makeJsonResponse({ board_version: 2, cells: [] }));
+    vi.stubGlobal('fetch', get);
+    const old = ctrl.refreshEncirclementTicks(true);
+    for (let i = 0; i < 20; i++) ctrl.scheduleJitteredEncirclementTicksRefresh(true, true);
+    expect(get.mock.calls[0][1].signal.aborted).toBe(false);
+    release({ ok: false, status, headers: { get: () => '3' } });
+    await old;
+    ctrl.scheduleJitteredEncirclementTicksRefresh(true, true);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   function timedController() {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);

@@ -111,7 +111,7 @@ export interface NetWorkerHandlerDeps {
   clearLabelFailRetry: () => void;
   scheduleLabelRecompute: () => void;
   scheduleActiveInspectRefresh: () => void;
-  scheduleJitteredEncirclementTicksRefresh: (reset?: boolean, urgent?: boolean) => void;
+  scheduleJitteredEncirclementTicksRefresh: (reset?: boolean, urgent?: boolean, boardVersion?: number) => void;
   noteEncirclementSnapshotVersion?: (
     boardVersion?: number,
     wsConnSeq?: number,
