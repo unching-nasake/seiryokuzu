@@ -363,6 +363,9 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
     drop(conn);
 
     // 宗主同盟国(3)が任意参戦を実行 → (3, 4) で攻撃側=4 として交戦開始
+    sqlx::query("UPDATE factions SET protection_remaining_ticks=4 WHERE id=3")
+        .execute(&state.pool).await.unwrap();
+    let mut events = state.broadcast_tx.subscribe();
     let join_resp = change_campaign(
         ConnectInfo(addr),
         State(state.clone()),
@@ -375,6 +378,12 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
     )
     .await;
     assert_eq!(join_resp.status(), StatusCode::OK);
+    let frame = events.try_recv().unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+    assert_eq!(event["type"], "campaign_changed");
+    assert_eq!(event["protection_broken_faction_ids"], serde_json::json!([3]));
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT protection_remaining_ticks FROM factions WHERE id=3")
+        .fetch_one(&state.pool).await.unwrap(), 0);
 
     let after_pairs: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT faction_a, faction_b, attacker_faction_id FROM diplomacy_wars WHERE season_id=1 ORDER BY faction_a, faction_b",
