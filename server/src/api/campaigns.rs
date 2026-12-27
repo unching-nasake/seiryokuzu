@@ -122,7 +122,8 @@ pub(super) async fn change(
         crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         // 要請では戦況を更新しない。宛先以外への再取得通知も不要。
-        send_campaign_notice(state, war, &recipients, title, body, "war", true);
+        send_campaign_notice(state, format!("campaign-join-{season}-{war}-{recipient}"),
+            &recipients, title, body, "war", true);
         return Ok(Json(serde_json::json!({"ok":true, "retry_after_ms":interval})).into_response());
     }
     let now = crate::db::now_rfc3339();
@@ -382,12 +383,12 @@ pub(super) async fn change(
         state.invalidate_diplomacy_cache();
     }
     state.broadcast_event_frame(encode_event_json(r#"{"type":"campaign_changed"}"#));
-    send_campaign_notice(state, war, &recipients, title, body, kind, should_send_push);
+    send_campaign_notice(state, format!("campaign-{war}"), &recipients, title, body, kind, should_send_push);
     Ok(Json(serde_json::json!({"ok":true})).into_response())
 }
 
 fn send_campaign_notice(
-    state: &AppState, war: i64, recipients: &[i64], title: &str, body: String,
+    state: &AppState, tag: String, recipients: &[i64], title: &str, body: String,
     kind: &str, should_send_push: bool,
 ) {
     state.send_event_to_users(
@@ -402,7 +403,7 @@ fn send_campaign_notice(
             title,
             body,
             kind,
-            format!("campaign-{war}"),
+            tag,
         );
     }
 }

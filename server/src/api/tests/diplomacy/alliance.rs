@@ -213,6 +213,61 @@ async fn replacement_front_needs_a_new_signature_and_effective_tick() {
 }
 
 #[tokio::test]
+async fn optional_join_without_request_follows_original_seat_after_declarer_leaves() {
+    for rejoin in [false, true] {
+        let (state, _, _) = alliance_fixture().await;
+        let mut db = state.pool.acquire().await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&mut *db).await.unwrap();
+        let war = crate::db::wars::declare(&mut db,1,1,2,"2026").await.unwrap();
+        if rejoin {
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=3").execute(&mut *db).await.unwrap();
+            sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+                .execute(&mut *db).await.unwrap();
+        }
+        sqlx::query("DELETE FROM alliance_members WHERE faction_id=1").execute(&mut *db).await.unwrap();
+        assert_eq!(crate::db::wars::join_invited(&mut db,1,war,3,"2026").await.unwrap(), !rejoin);
+    }
+}
+
+#[tokio::test]
+async fn join_request_push_is_independent_of_ceasefire_for_unjoined_representative() {
+    for request_first in [false, true] {
+        let (state, addr, _) = alliance_fixture().await;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&state.pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,2,"2026").await.unwrap();
+        state.init_vapid_keys().await.unwrap();
+        let mut queue = state.take_push_receiver().unwrap();
+        for request in [request_first, !request_first] {
+            let (token, action, title, kind, tag) = if request {
+                ("tok_z", WarAction::RequestJoin { recipient: 1 }, "参戦要請", "war",
+                    format!("campaign-join-1-{war}-1"))
+            } else {
+                ("tok_y", WarAction::ProposeTo { recipient: 1 }, "一括停戦提案", "ceasefire",
+                    format!("campaign-{war}"))
+            };
+            let result = change_campaign(ConnectInfo(addr), State(state.clone()), auth_headers(token),
+                Path(war), Json(action)).await;
+            assert_eq!(result.status(), StatusCode::OK);
+            let job = queue.try_recv().unwrap();
+            assert_eq!(job.user_ids, vec![1]);
+            assert_eq!(job.payload.tag, tag);
+            assert_eq!(job.payload.title, title);
+            assert_eq!(job.payload.kind, kind);
+            assert_eq!(job.payload.url, "/");
+        }
+        let history: Vec<String> = sqlx::query_scalar(
+            "SELECT title FROM user_notifications WHERE user_id=1 AND title IN ('参戦要請','一括停戦提案') ORDER BY title",
+        ).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(history, vec!["一括停戦提案","参戦要請"]);
+        assert!(crate::db::wars::has_invitation(&state.pool,1,1,Some(war),None).await.unwrap());
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM war_offers WHERE war_id=? AND recipient=1")
+            .bind(war).fetch_one(&state.pool).await.unwrap(),1);
+    }
+}
+
+#[tokio::test]
 async fn join_request_cooldown_survives_restart_and_rolls_back_with_notice() {
     let (state, _, _) = alliance_fixture().await;
     for id in [4, 5] {
