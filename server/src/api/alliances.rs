@@ -452,6 +452,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     let mut invitation_alliance = own;
     let mut recipient = None;
     let mut join = None;
+    let mut defense_started = false;
     let mut before = None;
     let private = matches!(
         action,
@@ -987,7 +988,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
-        crate::db::wars::merge_related(&mut tx, season, Some(&crate::db::now_rfc3339()), Some(id))
+        crate::db::wars::merge_related(&mut tx, season, Some(&ev_now), Some(id))
             .await.map_err(db_err)?;
         sqlx::query("DELETE FROM alliance_invites WHERE season_id=? AND faction_id=?")
             .bind(season)
@@ -1019,6 +1020,10 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .map_err(db_err)?;
         }
     }
+    if let Some((id, _)) = join {
+        defense_started = crate::db::wars::sync_alliance(&mut tx, season, Some(id), &ev_now, ev_tick)
+            .await.map_err(db_err)?;
+    }
     let mut log = PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &summary);
     if let Some(target) = recipient {
         log = log.with_target(target);
@@ -1045,11 +1050,23 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
             .fetch_all(&mut *tx).await.map_err(db_err)?)
     } else { None };
-    let sync = sync_after_exit(state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0)
-        .await.map_err(db_err)?;
+    let sync = if defense_started && !state.board.read().cell_encirclement.is_empty() {
+        let (wars, support) = super::abandon::load_supply_diplomacy_in_tx(&mut tx, season).await.map_err(db_err)?;
+        let plan = crate::board::plan_supply_after_diplomacy(
+            &state.board.read(), None, &wars, &support.unwrap_or_default(), rules.supply_cut_abandon_ticks > 0,
+        );
+        crate::db::delete_encirclement_cells_in_tx(&mut tx, season, &plan.removed).await.map_err(db_err)?;
+        crate::db::upsert_encirclement_cells_in_tx(&mut tx, season, &plan.upserts).await.map_err(db_err)?;
+        Some(plan)
+    } else {
+        sync_after_exit(state, &mut tx, season, before, rules.supply_cut_abandon_ticks > 0)
+            .await.map_err(db_err)?
+    };
     tx.commit().await.map_err(db_err)?;
     if let Some(plan) = sync {
-        state.board.write().apply_supply_tick_sync_in_place(&plan);
+        if state.board.write().apply_supply_tick_sync_in_place(&plan) {
+            state.invalidate_encirclement_cache();
+        }
     }
     if !private {
         state.invalidate_diplomacy_cache();

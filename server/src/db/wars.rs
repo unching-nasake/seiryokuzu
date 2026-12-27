@@ -327,7 +327,7 @@ pub async fn declare_with_protection_changes(
             .await?;
         }
     }
-    let (joined_count, broken) = join(db, war, attacker, now).await?;
+    let (joined_count, broken) = join(db, war, attacker, now, false).await?;
     let (attack_name, defense_name): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT attack_name, defense_name FROM campaigns WHERE id = ?",
     )
@@ -427,13 +427,20 @@ pub async fn join_invited_at_tick(
     now: &str,
     tick: i64,
 ) -> Result<bool, sqlx::Error> {
-    // 宣戦国の脱退後も、開戦時から在籍する勢力には未使用の参戦権が残る。
+    // 宣戦国の脱退後も、有効な加盟席には未使用の参戦権が残る。
     let eligible = has_invitation(&mut *db, season, fid, Some(war), None).await?;
     if !eligible {
         return Ok(false);
     }
+    enter_war(db, season, war, fid, now, tick, false).await
+}
+
+async fn enter_war(
+    db: &mut SqliteConnection, season: i64, war: i64, fid: i64,
+    now: &str, tick: i64, auto_defense: bool,
+) -> Result<bool, sqlx::Error> {
     let before = active_factions(db, war).await?;
-    let (joined_count, _) = join(db, war, fid, now).await?;
+    let (joined_count, _) = join(db, war, fid, now, auto_defense).await?;
     if joined_count == 0 {
         return Ok(false);
     }
@@ -455,7 +462,7 @@ pub async fn join_invited_at_tick(
     let payload = serde_json::json!({
         "faction_id": fid,
         "war_id": war,
-        "reason": "invited",
+        "reason": if auto_defense { "alliance_defense" } else { "invited" },
         "targets": targets,
         "entrants": entrants,
     });
@@ -504,6 +511,7 @@ async fn join(
     war: i64,
     joiner: i64,
     now: &str,
+    auto_defense: bool,
 ) -> Result<(u64, Vec<i64>), sqlx::Error> {
     let joiner_attacking: bool = sqlx::query_scalar(
         "SELECT attacking FROM war_members WHERE war_id=?1 AND fid=?2",
@@ -542,7 +550,8 @@ async fn join(
         .await?
         .rows_affected();
     let mut broken = Vec::new();
-    if n > 0 {
+    // 防衛側の途中加盟は、全相手が停戦中でも待機に入る。単独の宣戦国も待機先に含める。
+    if n > 0 || auto_defense {
         let insert_wait_sql = format!(
             "INSERT OR IGNORE INTO war_wait(war_id,attacker,defender)
              SELECT d.war_id,
@@ -553,7 +562,7 @@ async fn join(
              JOIN diplomacy_truces t ON t.season_id=c.season_id
                AND t.faction_a=min(?2,d.fid) AND t.faction_b=max(?2,d.fid)
              WHERE d.war_id=?1 AND d.attacking!=?3 AND NOT EXISTS(SELECT 1 FROM closed_opponents x WHERE x.war_id=d.war_id AND x.fid=?2 AND x.opponent=d.fid) AND d.joined=1 AND d.alive
-               AND ((d.protectorate_id IS NULL AND d.alliance_id IS NOT NULL) OR d.protectorate_active)
+               AND ((d.protectorate_id IS NULL AND (d.alliance_id IS NOT NULL OR (?4 AND d.seat IS NULL))) OR d.protectorate_active)
                AND EXISTS(SELECT 1 FROM factions ef WHERE ef.season_id=c.season_id AND ef.id=d.fid AND ef.is_extinct=0)
                AND NOT {non_aggression}"
         );
@@ -561,6 +570,7 @@ async fn join(
             .bind(war)
             .bind(joiner)
             .bind(joiner_attacking)
+            .bind(auto_defense)
             .execute(&mut *db)
             .await?;
         sqlx::query("UPDATE war_members SET joined=1 WHERE war_id=? AND fid=?")
@@ -568,6 +578,8 @@ async fn join(
             .bind(joiner)
             .execute(&mut *db)
             .await?;
+    }
+    if n > 0 {
         broken = sqlx::query_scalar("UPDATE factions SET protection_remaining_ticks=0 WHERE protection_remaining_ticks>0 AND id IN
              (SELECT faction_a FROM diplomacy_wars WHERE war_id=?1 UNION SELECT faction_b FROM diplomacy_wars WHERE war_id=?1) RETURNING id")
             .bind(war).fetch_all(&mut *db).await?;
@@ -759,6 +771,8 @@ async fn save_event(
 }
 
 mod groups;
+mod alliance;
+pub(crate) use alliance::sync_alliance;
 pub(crate) use groups::merge_related;
 
 async fn record_participation(

@@ -523,6 +523,33 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
 }
 
 #[tokio::test]
+async fn late_allies_approval_updates_cached_campaign_and_defends_against_solo() {
+    use AllianceAction::*;
+    for attacking in [true, false] {
+        let (state, addr, generation) = alliance_fixture().await;
+        let (a, b) = if attacking { (1, 3) } else { (3, 1) };
+        let war = crate::db::wars::declare(
+            &mut *state.pool.acquire().await.unwrap(), 1, a, b, &crate::db::now_rfc3339(),
+        ).await.unwrap();
+        let read = || async {
+            let response = get_diplomacy(ConnectInfo(addr), State(state.clone()), HeaderMap::new()).await;
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        assert_eq!(read().await["campaigns"][0]["members"].as_array().unwrap().len(), 2);
+        let run = |t, action| alliance_op(&state, addr, &generation, t, action);
+        assert_eq!(run("tok_y", Apply { alliance_id: 1 }).await.status(), StatusCode::OK);
+        assert_eq!(run("tok_x", Review { request_id: 1, approve: true }).await.status(), StatusCode::OK);
+        let data = read().await;
+        let members = data["campaigns"][0]["members"].as_array().unwrap();
+        let late = members.iter().find(|m| m["id"] == 2).unwrap();
+        assert_eq!(late["joined"], i64::from(!attacking));
+        assert_eq!(data["wars"].as_array().unwrap().len(), if attacking { 1 } else { 2 });
+        assert_eq!(crate::db::wars::has_invitation(&state.pool, 1, 2, Some(war), Some(3)).await.unwrap(), attacking);
+    }
+}
+
+#[tokio::test]
 async fn alliance_approval_rechecks_generation_role_war_and_cooldown() {
     use AllianceAction::*;
     let (state, addr, generation) = alliance_fixture().await;

@@ -114,7 +114,8 @@ export function worldCampaigns(campaigns: Campaign[]) {
     for (const c of [...info.archived, ...live]) {
       for (const m of c.members) {
         const prev = members.get(m.id);
-        const entry = prev?.joined && !m.joined ? prev : m;
+        const entry = prev && !m.joined && (prev.joined ||
+          (prev.alive && prev.leader && (!m.alive || !m.leader))) ? prev : m;
         members.set(m.id, {
           ...entry, captured: (prev?.captured ?? 0) + m.captured, lost: (prev?.lost ?? 0) + m.lost,
         });
@@ -259,10 +260,18 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
         otherWars.add(b.id);
       }
     }
+    // 統合戦争では、現在も参戦権のある戦線が一つでも残っている国だけを候補にする。
+    const eligible = new Set<number>();
+    for (const source of sources) {
+      for (const m of source.members) {
+        if (!m.joined && m.alive && m.leader && hasJoinInvitation(source, m.id, diplomacy)) eligible.add(m.id);
+      }
+    }
     const side = (attacking: boolean) => {
       const primary = attacking ? c.attacker : c.defender;
       const primaries = attacking ? attackers : defenders;
-      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, primary));
+      const { visible, candidates } = splitCampaignMembers(campaignSideMembers(members, attacking, primary)
+        .filter(m => m.joined || eligible.has(m.id)));
       if (primaries.size > 1) {
         visible.sort((a, b) => Number(primaries.has(b.id)) - Number(primaries.has(a.id)));
       }

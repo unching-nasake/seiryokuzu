@@ -1,0 +1,110 @@
+use sqlx::SqliteConnection;
+
+// 交戦が続く陣営だけを補う。離脱で失効した席や、一括停戦済みの個別戦は復活させない。
+pub(crate) async fn sync_alliance(
+    db: &mut SqliteConnection,
+    season: i64,
+    alliance: Option<i64>,
+    now: &str,
+    tick: i64,
+) -> Result<bool, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (i64, i64, bool, i64, String, String)>(
+        "SELECT DISTINCT r.war_id, f.id, r.attacking, m.id, f.name, a.name
+         FROM campaigns c
+         JOIN war_roster r ON r.war_id=c.id AND r.joined AND r.alive
+         JOIN factions owner ON owner.season_id=c.season_id AND owner.id=r.fid AND NOT owner.is_extinct
+         JOIN alliance_members src ON src.season_id=c.season_id AND src.faction_id=r.fid
+           AND (r.seat=src.id OR r.seat IS NULL)
+         JOIN alliances a ON a.id=src.alliance_id AND a.season_id=c.season_id
+         JOIN alliance_members m ON m.alliance_id=a.id AND m.season_id=c.season_id
+         JOIN factions f ON f.id=m.faction_id AND f.season_id=c.season_id AND NOT f.is_extinct
+         WHERE c.season_id=?1 AND (?2 IS NULL OR a.id=?2)
+           AND r.protectorate_id IS NULL AND r.defense_protectorate_id IS NULL
+           AND EXISTS(SELECT 1 FROM diplomacy_wars w JOIN war_roster enemy ON enemy.war_id=w.war_id
+             AND enemy.fid IN (w.faction_a,w.faction_b) AND enemy.attacking!=r.attacking
+             WHERE w.war_id=c.id AND r.fid IN (w.faction_a,w.faction_b)
+               AND enemy.representative IS NOT NULL AND enemy.alive)
+           AND NOT EXISTS(SELECT 1 FROM war_members old WHERE old.war_id=c.id AND old.fid=f.id)
+           AND NOT EXISTS(SELECT 1 FROM war_members enemy JOIN alliance_members am
+             ON am.faction_id=enemy.fid AND am.season_id=c.season_id
+             WHERE enemy.war_id=c.id AND enemy.attacking!=r.attacking AND enemy.joined AND am.alliance_id=a.id)
+           AND NOT EXISTS(SELECT 1 FROM campaign_groups g JOIN campaign_groups other ON other.parent=g.parent
+             JOIN war_members opposite ON opposite.war_id=other.war_id
+             WHERE g.war_id=c.id AND opposite.fid=f.id AND opposite.attacking!=r.attacking)
+           AND NOT EXISTS(SELECT 1 FROM campaign_groups g JOIN campaign_groups other ON other.parent=g.parent
+             JOIN json_each(json_extract(other.archived,'$.members')) j
+             WHERE g.war_id=c.id AND j.value->>'$.id'=f.id AND j.value->>'$.attacking'!=r.attacking)
+         ORDER BY r.war_id, r.attacking DESC, f.id",
+    ).bind(season).bind(alliance).fetch_all(&mut *db).await?;
+    let mut changed = false;
+    for (war, fid, attacking, seat, name, alliance_name) in rows {
+        // 開戦後に同盟を結成した場合だけ、未設定の陣営名を補う。
+        sqlx::query("UPDATE campaigns SET
+            attack_name=CASE WHEN ?2 THEN coalesce(attack_name,?3) ELSE attack_name END,
+            defense_name=CASE WHEN NOT ?2 THEN coalesce(defense_name,?3) ELSE defense_name END
+            WHERE id=?1")
+            .bind(war).bind(attacking).bind(alliance_name).execute(&mut *db).await?;
+        sqlx::query("INSERT INTO war_members(war_id,fid,name,seat,attacking,joined)
+                     VALUES(?1,?2,?3,?4,?5,0)")
+            .bind(war).bind(fid).bind(name).bind(seat).bind(attacking).execute(&mut *db).await?;
+        // 先に戦線を離れた相手との交戦を、後発の同盟員が再開しないようにする。
+        sqlx::query("INSERT OR IGNORE INTO closed_opponents(war_id,fid,opponent)
+            SELECT ?1,?2,d.fid FROM war_members d
+            WHERE d.war_id=?1 AND d.attacking!=?3 AND d.joined
+              AND NOT EXISTS(SELECT 1 FROM diplomacy_wars w WHERE w.war_id=?1
+                AND d.fid IN (w.faction_a,w.faction_b))
+              AND NOT EXISTS(SELECT 1 FROM war_wait t WHERE t.war_id=?1
+                AND d.fid IN (t.attacker,t.defender))")
+            .bind(war).bind(fid).bind(attacking).execute(&mut *db).await?;
+        if !attacking {
+            changed |= super::enter_war(db, season, war, fid, now, tick, true).await?;
+        }
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::wars;
+
+    #[tokio::test]
+    async fn late_allies_choose_attack_and_automatically_defend_once() {
+        let pool = crate::db::init_memory_db().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'A',1),(2,1,'B',2)",
+            "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+             SELECT value,1,value,value,value,'2026' FROM json_each('[1,2,3,4,5,6]')",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,2,2)",
+        ] {
+            sqlx::query(sql).execute(&mut *db).await.unwrap();
+        }
+        let war = wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+        for sql in [
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id)
+             VALUES(1,1,3),(1,2,4),(1,2,5),(1,2,6)",
+            "UPDATE factions SET is_extinct=1 WHERE id=6",
+            "INSERT INTO diplomacy_truces VALUES(1,1,5,1,'2026')",
+        ] {
+            sqlx::query(sql).execute(&mut *db).await.unwrap();
+        }
+        assert!(!sync_alliance(&mut db, 1, Some(1), "2027", 1).await.unwrap());
+        assert!(wars::has_invitation(&mut *db, 1, 3, Some(war), Some(2)).await.unwrap());
+        assert!(sync_alliance(&mut db, 1, Some(2), "2027", 1).await.unwrap());
+        assert!(!sync_alliance(&mut db, 1, None, "2028", 2).await.unwrap());
+        let list = wars::list(&mut *db, 1).await.unwrap();
+        let members = list[0]["members"].as_array().unwrap();
+        assert_eq!(members.len(), 5);
+        assert!(members.iter().any(|m| m["id"] == 3 && m["joined"] == 0));
+        assert!(members.iter().any(|m| m["id"] == 4 && m["joined"] == 1));
+        assert_eq!(list[0]["waiting"], serde_json::json!([[1,5]]));
+        assert_eq!(list[0]["history"].as_array().unwrap().len(), 2);
+        assert_eq!(wars::load_pairs(&mut *db, 1).await.unwrap().len(), 2);
+        assert!(wars::join_invited(&mut db, 1, war, 3, "2028").await.unwrap());
+        assert_eq!(wars::load_pairs(&mut *db, 1).await.unwrap().len(), 5);
+        sqlx::query("DELETE FROM diplomacy_truces").execute(&mut *db).await.unwrap();
+        assert!(wars::resume(&mut db, 1, 1, 5).await.unwrap());
+        assert_eq!(wars::load_pairs(&mut *db, 1).await.unwrap().len(), 6);
+    }
+}

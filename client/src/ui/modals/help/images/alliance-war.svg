@@ -21,6 +21,6 @@
     <text x="151" y="201" fill="#ffe38a">任意参戦</text>
     <text x="489" y="201" fill="#90ebd6">自動参戦</text>
   </g>
-  <text x="151" y="257">開戦時から所属を継続</text>
-  <text x="489" y="257">停戦中の相手を除く</text>
+  <text x="151" y="257">途中加盟でも参戦可</text>
+  <text x="489" y="257">途中加盟も対象</text>
 </svg>

@@ -501,6 +501,14 @@ pub(super) async fn bootstrap_server_with_clock_and_push_flag(
         return Err("起動時整合性リカバリに失敗しました: AppState の排他参照を取得できません".to_string());
     }
     if is_resumed_existing_season {
+        // 更新前に加盟済みの同盟員も、進行中の戦役に一度だけ反映する。
+        if state.phase_at(clock()) == SeasonPhase::Active {
+            let sync_err = |e: sqlx::Error| format!("戦役の同盟員同期に失敗しました: {e}");
+            let mut tx = state.pool.begin().await.map_err(sync_err)?;
+            db::wars::sync_alliance(&mut tx, season_id, None, &db::now_rfc3339(),
+                i64::from(state.current_tick_number())).await.map_err(sync_err)?;
+            tx.commit().await.map_err(sync_err)?;
+        }
         let recovered = crate::ws::recover_pending_batch_logs_on_startup(&state.pool, season_id).await?;
         if recovered > 0 {
             info!("未公開の一括塗りログ {} 件を起動時に復元公開しました", recovered);
