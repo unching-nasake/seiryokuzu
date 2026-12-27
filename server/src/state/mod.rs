@@ -265,6 +265,8 @@ pub struct AppState {
     pub ceasefire_accept_cooldown: DashMap<(i64, i64), Instant>,
     pub ceasefire_cancel_cooldown: DashMap<(i64, i64), Instant>,
     pub campaign_ceasefire_reject_cooldown: DashMap<(i64, i64, i64), Instant>,
+    /// 同じ戦役・宛先への参戦要請は送信元を問わず制限する。
+    pub campaign_join_request_cooldown: DashMap<(i64, i64), Instant>,
     pub campaign_ceasefire_cancel_cooldown: DashMap<(i64, i64, i64), Instant>,
     pub cession_reject_cooldown: DashMap<(i64, i64, bool), Instant>,
     pub cession_accept_cooldown: DashMap<(i64, i64), Instant>,
@@ -650,6 +652,7 @@ impl AppState {
             ceasefire_accept_cooldown: DashMap::new(),
             ceasefire_cancel_cooldown: DashMap::new(),
             campaign_ceasefire_reject_cooldown: DashMap::new(),
+            campaign_join_request_cooldown: DashMap::new(),
             campaign_ceasefire_cancel_cooldown: DashMap::new(),
             cession_reject_cooldown: DashMap::new(),
             cession_accept_cooldown: DashMap::new(),

@@ -1246,6 +1246,7 @@ export interface Campaign {
 export type WarAction =
   | { action: 'join'; expected_immediate?: number[]; expected_waiting?: number[] }
   | { action: 'propose' }
+  | { action: 'request_join'; recipient: number }
   | { action: 'propose_to'; recipient: number }
   | { action: 'respond'; offer_id: number; accept: boolean }
   | { action: 'cancel'; offer_id: number };

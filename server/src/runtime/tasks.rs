@@ -756,6 +756,8 @@ async fn maintain_database(
             .retain(|_, t| t.elapsed() < Duration::from_secs(crate::state::CEASEFIRE_CANCEL_COOLDOWN_SECS));
         st.campaign_ceasefire_reject_cooldown
             .retain(|_, t| t.elapsed() < Duration::from_secs(crate::state::CEASEFIRE_REJECT_COOLDOWN_SECS));
+        st.campaign_join_request_cooldown
+            .retain(|_, t| t.elapsed() < Duration::from_secs(crate::state::CAMPAIGN_JOIN_REQUEST_COOLDOWN_SECS));
         st.campaign_ceasefire_cancel_cooldown
             .retain(|_, t| t.elapsed() < Duration::from_secs(crate::state::CEASEFIRE_CANCEL_COOLDOWN_SECS));
         st.cession_reject_cooldown

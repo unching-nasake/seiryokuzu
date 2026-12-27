@@ -362,6 +362,16 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
     assert!(join_wait.is_empty());
     drop(conn);
 
+    let request = change_campaign(
+        ConnectInfo(addr), State(state.clone()), auth_headers("tok_pd_suz"),
+        Path(war_id), Json(WarAction::RequestJoin { recipient: 3 }),
+    ).await;
+    assert_eq!(request.status(), StatusCode::OK);
+    let message: String = sqlx::query_scalar(
+        "SELECT message FROM user_notifications WHERE user_id=? AND title='防衛参戦要請'",
+    ).bind(u3).fetch_one(&state.pool).await.unwrap();
+    assert!(message.contains("「宗主国」") && message.contains(&format!("戦争#{war_id}")));
+
     // 宗主同盟国(3)が任意参戦を実行 → (3, 4) で攻撃側=4 として交戦開始
     let join_resp = change_campaign(
         ConnectInfo(addr),

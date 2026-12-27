@@ -9,6 +9,7 @@ pub enum WarAction {
         #[serde(default)]
         expected_waiting: Option<Vec<i64>>,
     },
+    RequestJoin { recipient: i64 },
     Propose,
     ProposeTo { recipient: i64 },
     Respond { offer_id: i64, accept: bool },
@@ -62,6 +63,60 @@ async fn change(
             StatusCode::FORBIDDEN,
             "勢力主・副主のみ操作できます",
         ));
+    }
+    if let WarAction::RequestJoin { recipient } = action {
+        // 開戦時の同盟席が残り、この戦線で交戦中の同陣営からだけ要請できる。
+        let (attacking, name, target): (bool, String, String) = sqlx::query_as(
+            "SELECT a.attacking, f.name, t.name FROM war_roster a
+             JOIN war_roster b ON b.war_id=a.war_id AND b.attacking=a.attacking
+                 AND b.alliance_id=a.alliance_id
+             JOIN factions f ON f.id=a.fid AND f.season_id=?1 AND f.is_extinct=0
+             JOIN factions t ON t.id=b.fid AND t.season_id=?1 AND t.is_extinct=0
+             WHERE a.war_id=?2 AND a.fid=?3 AND a.joined AND b.fid=?4 AND NOT b.joined
+               AND EXISTS(SELECT 1 FROM diplomacy_wars w WHERE w.season_id=?1
+                   AND w.war_id=?2 AND ?3 IN (w.faction_a,w.faction_b))",
+        )
+        .bind(season).bind(war).bind(fid).bind(recipient)
+        .fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
+        if !crate::db::wars::has_invitation(&mut *tx, season, recipient, Some(war), None)
+            .await.map_err(db)?
+            || crate::db::wars::preview_join_opponents(&mut tx, season, war, recipient)
+                .await.map_err(db)?.0.is_empty()
+        {
+            return Err(stale());
+        }
+        let key = (war, recipient);
+        if let Some(remain) = remaining_cooldown_secs(
+            &state.campaign_join_request_cooldown, &key,
+            crate::state::CAMPAIGN_JOIN_REQUEST_COOLDOWN_SECS,
+        ) {
+            return Err(api_err(StatusCode::TOO_MANY_REQUESTS, format!(
+                "この同盟国には要請済みです。あと{}で再送できます", format_cooldown_remaining(remain)
+            )));
+        }
+        let recipients: Vec<i64> = sqlx::query_scalar(
+            "SELECT m.user_id FROM faction_members m JOIN factions f ON f.id=m.faction_id
+             WHERE f.id=? AND (m.user_id=f.leader_user_id OR m.is_vice_leader)",
+        ).bind(recipient).fetch_all(&mut *tx).await.map_err(db)?;
+        if recipients.is_empty() {
+            return Err(stale());
+        }
+        let (title, side) = if attacking { ("参戦要請", "侵略側") } else { ("防衛参戦要請", "防衛側") };
+        let body = format!("同盟国「{name}」から戦争#{war}（{side}）への参戦要請が届きました。参戦は任意です。");
+        let log = format!("戦争#{war} 「{name}」から「{target}」へ{title}");
+        insert_player_log(
+            &mut *tx,
+            PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &log),
+        ).await.map_err(db)?;
+        let notices = AppState::build_bulk_user_notifications(
+            &recipients, "war", title, &body, None, None, None,
+        );
+        crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        state.campaign_join_request_cooldown.insert(key, std::time::Instant::now());
+        // 要請では戦況を更新しない。宛先以外への再取得通知も不要。
+        send_campaign_notice(state, war, &recipients, title, body, "war", true);
+        return Ok(Json(serde_json::json!({"ok":true})).into_response());
     }
     let now = crate::db::now_rfc3339();
     let joining = matches!(action, WarAction::Join { .. });
@@ -239,7 +294,7 @@ async fn change(
                     "一括停戦拒否"
                 }
             }
-            WarAction::Join { .. } => unreachable!(),
+            WarAction::Join { .. } | WarAction::RequestJoin { .. } => unreachable!(),
         }
     };
     let should_invalidate_all = joining || matches!(action, WarAction::Respond { accept: true, .. });
@@ -320,22 +375,29 @@ async fn change(
         state.invalidate_diplomacy_cache();
     }
     state.broadcast_event_frame(encode_event_json(r#"{"type":"campaign_changed"}"#));
+    send_campaign_notice(state, war, &recipients, title, body, kind, should_send_push);
+    Ok(Json(serde_json::json!({"ok":true})).into_response())
+}
+
+fn send_campaign_notice(
+    state: &AppState, war: i64, recipients: &[i64], title: &str, body: String,
+    kind: &str, should_send_push: bool,
+) {
     state.send_event_to_users(
-        &recipients,
+        recipients,
         encode_event_json(
             &serde_json::json!({"type":"campaign_notice","title":title,"message":body,"kind":kind,"push_target":should_send_push}).to_string(),
         ),
     );
     if should_send_push {
         state.enqueue_push_to_users(
-            &recipients,
+            recipients,
             title,
             body,
             kind,
             format!("campaign-{war}"),
         );
     }
-    Ok(Json(serde_json::json!({"ok":true})).into_response())
 }
 
 #[cfg(test)]

@@ -94,6 +94,8 @@ pub const MAX_PENDING_JOIN_REQUESTS_PER_USER: i64 = 1;
 pub const CEASEFIRE_REJECT_COOLDOWN_SECS: u64 = 180;
 /// 停戦成立後の同ペア再提案クールダウン（秒）
 pub const CEASEFIRE_ACCEPT_COOLDOWN_SECS: u64 = 300;
+/// 戦役ごとの同一宛先への参戦要請間隔（秒）
+pub const CAMPAIGN_JOIN_REQUEST_COOLDOWN_SECS: u64 = 300;
 /// 停戦取り下げ後の再提案クールダウン（秒）
 pub const CEASEFIRE_CANCEL_COOLDOWN_SECS: u64 = 30;
 /// 割譲却下後の再提案クールダウン（秒）

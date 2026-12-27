@@ -233,6 +233,24 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
         ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
     );
     use WarAction::*;
+    let vice = insert_test_user(&state.pool, "ally_vice", "tok_ally_vice").await;
+    let member = insert_test_user(&state.pool, "ally_member", "tok_ally_member").await;
+    for (user, officer) in [(vice, true), (member, false)] {
+        sqlx::query("UPDATE users SET faction_id=3 WHERE id=?")
+            .bind(user).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO faction_members(faction_id,user_id,is_vice_leader,joined_at) VALUES(3,?,?,'2026')")
+            .bind(user).bind(officer).execute(&state.pool).await.unwrap();
+    }
+    let request = || RequestJoin { recipient: 3 };
+    assert_eq!(run("tok_y", request()).await.status(), StatusCode::CONFLICT);
+    assert_eq!(run("tok_x", request()).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", request()).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    let notified: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM user_notifications WHERE title='参戦要請' ORDER BY user_id",
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_eq!(notified, vec![3, vice]);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT joined FROM war_members WHERE war_id=? AND fid=3")
+        .bind(war).fetch_one(&state.pool).await.unwrap(), 0);
     for (expected_immediate, expected_waiting) in [
         (None, None), (Some(vec![2]), None), (None, Some(vec![])), (Some(vec![]), Some(vec![2])),
     ] {
@@ -244,6 +262,7 @@ async fn invited_ally_can_join_and_representatives_can_end_joint_war() {
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(), 1);
     }
     assert_eq!(run("tok_z", Join { expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
+    assert_eq!(run("tok_x", request()).await.status(), StatusCode::CONFLICT);
     assert_eq!(run("tok_z", Propose).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(run("tok_x", Propose).await.status(), StatusCode::OK);
     assert_eq!(run("tok_y", Respond { offer_id: 1, accept: true }).await.status(), StatusCode::OK);

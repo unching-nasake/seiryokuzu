@@ -69,6 +69,21 @@ export function buildCampaignJoinConfirmMessage(
   return { immediate, deferred, immediateIds, deferredIds, message };
 }
 
+function campaignJoinPlan(c: Campaign, fid: number, diplomacy: DiplomacyState) {
+  const members = c.members.filter(m => !c.closed?.some(([who, opp]) => who === fid && opp === m.id));
+  return buildCampaignJoinConfirmMessage(members, fid, diplomacy);
+}
+
+export function canRequestJoin(
+  c: Campaign, diplomacy: DiplomacyState,
+  sender: (WarParticipant & { enemies: number[] }) | undefined, ally: WarParticipant,
+) {
+  return !!sender?.joined && sender.enemies.length > 0 && !!sender.alliance_id &&
+    sender.alliance_id === ally.alliance_id && sender.attacking === ally.attacking &&
+    !!ally.alive && !!ally.leader && !ally.joined && hasJoinInvitation(c, ally.id, diplomacy) &&
+    campaignJoinPlan(c, ally.id, diplomacy) !== null;
+}
+
 export function campaignSideMembers<T extends Pick<WarParticipant, 'id' | 'attacking'>>(
   members: T[], attacking: boolean, primary: number
 ) {
@@ -223,7 +238,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       setBusy(true);
       try {
         await api.changeCampaign(c.id, action, actor);
-        onToast?.('戦況を更新しました', 'success');
+        onToast?.(action.action === 'request_join' ? '参戦要請を送りました' : '戦況を更新しました', 'success');
       } catch (err) {
         onToast?.((err as Error).message, 'error');
       } finally {
@@ -235,7 +250,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
       const m = roster.get(id);
       return m ? (m.current_name ?? m.name) : '#' + id;
     };
-    const joinPlan = canJoin && fid ? buildCampaignJoinConfirmMessage(members.filter(m => !c.closed?.some(([who, opp]) => who === fid && opp === m.id)), fid, diplomacy) : null;
+    const joinPlan = canJoin && fid ? campaignJoinPlan(c, fid, diplomacy) : null;
     const cease = '承認後も発効まで交戦は続きます。承認時に合意した交戦・参戦待機のうち、発効時も双方の参戦資格が有効な組だけを終了します。後から加わった交戦・待機は続きます。';
     const otherWars = new Set<number>();
     const checkOtherWars = members.some(m => m.joined && !m.enemies.length);
@@ -269,13 +284,18 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast}: Props)
           : attacking ? 'campaign-row campaign-declarer' : 'campaign-row campaign-target';
         return <div class={rowClass} key={m.id}>
           <span>{m.current_name ?? m.name}</span><small class="muted-note">{isPrimary && status !== primaryLabel ? `${primaryLabel}・${status}` : status}</small>
+          {canRequestJoin(c, diplomacy, me, m) && <button class="btn" disabled={disabled}
+            onClick={() => act({ action: 'request_join', recipient: m.id },
+              `「${name(m.id)}」の勢力主・副主に戦争#${c.id}への参戦要請を送りますか？参戦は任意です。`)}>
+            参戦要請を送る
+          </button>}
         </div>;
       };
       return <div class="campaign-side">
         <b class={attacking ? 'war-col-attacker' : 'war-col-defender'}>{attacking ? '侵略側' : '防衛側'}</b>
         {visible.map(row)}
         {candidates.length > 0 && <details class="campaign-result">
-          <summary>参戦可能性国（{candidates.length}か国）</summary>
+          <summary>任意参戦候補（{candidates.length}か国）</summary>
           {candidates.map(row)}
         </details>}
       </div>;

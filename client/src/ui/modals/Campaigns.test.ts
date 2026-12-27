@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { campaignStats, warCount, hasJoinInvitation, pendingDiplomacy, resolveSupport } from '../../shared/diplomacy';
 import type { Campaign, DiplomacyState } from '../../shared/protocol';
-import { ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
+import { canRequestJoin, ceasefireScope, buildCampaignJoinConfirmMessage, campaignSideMembers, campaignTitle, splitCampaignMembers, worldCampaigns } from './Campaigns';
 
 it('侵略側は宣戦国、防衛側は被侵略国を先頭に移し、元の名簿と他の並び順を保つ', () => {
   const members = [1, 2, 3, 4, 5].map(id => ({ id, attacking: Number(id === 2 || id === 5) }));
@@ -68,6 +68,27 @@ describe('buildCampaignJoinConfirmMessage', () => {
     { id: 4, name: '防衛同盟D', attacking: 0, alive: 1, leader: 3, alliance_id: 20 },
     { id: 5, name: '離脱済み防衛E', attacking: 0, alive: 1, leader: null, alliance_id: null },
   ];
+
+  it('同じ戦線で交戦中の同盟国から、今すぐ任意参戦できる同陣営にだけ要請できる', () => {
+    const c: Campaign = {
+      id: 1, attacker: 1, defender: 3, attack_name: '同盟', defense_name: null, started_at: '',
+      members: baseMembers.map(m => ({ ...m, joined: Number(m.id !== 2), captured: 0, lost: 0 })),
+      waiting: [], offers: [],
+    };
+    const d: DiplomacyState = {
+      alliances: [{ id: 10, name: '同盟', members: [1, 2], color_id: 1 }],
+      wars: [{ faction_a: 1, faction_b: 3, war_id: 1, started_at: '' }],
+      truces: [], ceasefire_proposals: [],
+    };
+    const [sender, ally] = campaignStats(c, d.wars).members;
+    expect(canRequestJoin(c, d, sender, ally)).toBe(true);
+    expect(canRequestJoin(c, d, { ...sender, enemies: [] }, ally)).toBe(false);
+    expect(canRequestJoin(c, d, { ...sender, attacking: 0 }, ally)).toBe(false);
+    expect(canRequestJoin(c, d, { ...sender, alliance_id: null }, ally)).toBe(false);
+    c.closed = [[2, 3]];
+    d.truces.push({ faction_a: 2, faction_b: 4, remaining_ticks: 1, started_at: '' });
+    expect(canRequestJoin(c, d, sender, ally)).toBe(false);
+  });
 
   it('案内資格を残し、停戦と別戦役が解消したら再判定し、受信提案は常に数える', () => {
     const campaign: Campaign = {
