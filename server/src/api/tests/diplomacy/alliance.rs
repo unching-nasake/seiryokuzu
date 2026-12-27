@@ -523,6 +523,49 @@ async fn alliance_requests_follow_current_leader_and_allow_reapplication() {
 }
 
 #[tokio::test]
+async fn late_allies_supply_recovery_is_atomic() {
+    for (port, wait, rollback) in [(true,false,false),(false,false,false),(true,true,false),(true,false,true)] {
+        let (state, _, _) = alliance_fixture().await;
+        state.game_rules.write().supply_cut_abandon_ticks = 10;
+        crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,3,1,"2026").await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2)")
+            .execute(&state.pool).await.unwrap();
+        if wait {
+            sqlx::query("INSERT INTO diplomacy_truces VALUES(1,2,3,10,'2026')").execute(&state.pool).await.unwrap();
+        }
+        {
+            let mut b = state.board.write();
+            for i in [505,506,507,605,606,607,705,706,707,406] {
+                let fid = if i==606 {2} else if i==406 {1} else {3};
+                b.cells[i].faction_id=fid;
+                b.cells[i].color_id=fid as u8;
+                b.cells[i].layers=1;
+                b.cells[i].set_core(i==406 && port);
+            }
+            b.cells[506]=Default::default();
+            b.cells[506].terrain=0;
+            b.clear_terrain_topology();
+            let chunks: Vec<_> = (0..b.total_chunks).collect();
+            b.mark_index_dirty_ids(&chunks);
+            b.cell_encirclement.insert(606,crate::board::CellEncirclement { owner_faction_id:2,ticks:9 });
+        }
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,606,2,9)")
+            .execute(&state.pool).await.unwrap();
+        let mut tx=state.pool.begin().await.unwrap();
+        let plan=alliances::reconcile_alliance_wars(&state,&mut tx,1).await.unwrap();
+        assert_eq!(state.board.read().cell_encirclement[&606].ticks,9);
+        if rollback { tx.rollback().await.unwrap(); } else {
+            tx.commit().await.unwrap();
+            alliances::publish_alliance_supply(&state,plan);
+        }
+        let expected=(!port || wait || rollback).then_some(9);
+        assert_eq!(state.board.read().cell_encirclement.get(&606).map(|e|e.ticks),expected);
+        assert_eq!(sqlx::query_scalar::<_,u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=606")
+            .fetch_optional(&state.pool).await.unwrap(),expected);
+    }
+}
+
+#[tokio::test]
 async fn late_allies_solo_support_keeps_original_representative() {
     use crate::db::support;
     let (state, addr, generation) = alliance_fixture().await;

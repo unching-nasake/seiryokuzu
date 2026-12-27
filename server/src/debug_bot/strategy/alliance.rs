@@ -613,6 +613,7 @@ pub(super) async fn step_alliance_formations(
                     crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid))
                         .await?;
                     if crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await? {
+                        report.defense_started = true;
                         (ctx.active_wars, ctx.enemies_by_fid) = super::context::reload_active_wars(&mut **tx, season_id).await?;
                     }
                     for fid in [founder, partner] {
@@ -822,6 +823,7 @@ pub(super) async fn step_alliance_joins(
             .await?;
             crate::db::wars::merge_related(&mut **tx, season_id, Some(&ctx.now), Some(aid)).await?;
             if crate::db::wars::sync_alliance(&mut **tx, season_id, Some(aid), &ctx.now, ctx.ev_tick).await? {
+                report.defense_started = true;
                 (ctx.active_wars, ctx.enemies_by_fid) = super::context::reload_active_wars(&mut **tx, season_id).await?;
             }
             sqlx::query("DELETE FROM alliance_invites WHERE season_id = ? AND faction_id = ?")

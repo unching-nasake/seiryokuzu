@@ -311,6 +311,7 @@ use session_rotation::{rotate_session, SessionOwner};
 mod cession;
 mod campaigns;
 mod alliances;
+pub(crate) use alliances::{plan_alliance_supply, publish_alliance_supply, reconcile_alliance_wars};
 mod protectorates;
 mod diplomacy;
 mod points;

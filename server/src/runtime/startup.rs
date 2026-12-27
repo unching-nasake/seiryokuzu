@@ -505,9 +505,9 @@ pub(super) async fn bootstrap_server_with_clock_and_push_flag(
         if state.phase_at(clock()) == SeasonPhase::Active {
             let sync_err = |e: sqlx::Error| format!("戦役の同盟員同期に失敗しました: {e}");
             let mut tx = state.pool.begin().await.map_err(sync_err)?;
-            db::wars::sync_alliance(&mut tx, season_id, None, &db::now_rfc3339(),
-                i64::from(state.current_tick_number())).await.map_err(sync_err)?;
+            let plan = crate::api::reconcile_alliance_wars(&state, &mut tx, season_id).await.map_err(sync_err)?;
             tx.commit().await.map_err(sync_err)?;
+            crate::api::publish_alliance_supply(&state, plan);
         }
         let recovered = crate::ws::recover_pending_batch_logs_on_startup(&state.pool, season_id).await?;
         if recovered > 0 {
