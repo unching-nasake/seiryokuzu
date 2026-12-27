@@ -240,7 +240,7 @@ async fn admin_update_all_config_with_clock_and_preserve_all(
             }
         };
         let mut merged_rules = match payload.game_rules_patch.as_ref() {
-            Some(patch) => match merge_rules_patch_with_conflict_check(&cur_rules, patch) {
+            Some(patch) => match merge_rules_patch_with_conflict_check(&cur_rules, patch, reset_max_ticks_auto, state_clone.current_cycle_id()) {
                 Ok(r) => r,
                 Err(resp) => return resp,
             },

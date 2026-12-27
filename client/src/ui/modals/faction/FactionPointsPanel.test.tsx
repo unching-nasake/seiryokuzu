@@ -93,7 +93,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       { id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: -2_500 },
       { id: 2, name: '青国', color_id: 2, leader_user_id: 20, leader_name: 'L2', initial_core_used: 1, territory_count: 8, core_count: 1, member_count: 1, points: 80 },
     ];
-    const diplomacy: DiplomacyState = {
+    const diplomacy: DiplomacyState = { points_generation: '7',
       wars: [],
       ceasefire_proposals: [],
       truces: [],
@@ -211,7 +211,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail,
       factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -470,7 +470,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail,
       factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -572,7 +572,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail: staleDetail,
       factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -680,7 +680,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           actor: { id: 10, faction_id: 1, logout_id: 'tok' },
           detail,
           factions: [{ id: 1, name: '赤国', color_id: 1, leader_user_id: 10, leader_name: 'L1', initial_core_used: 1, territory_count: 10, core_count: 2, member_count: 2, points: 150_000 }],
-          diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+          diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
           myFactionId: 1,
           canManage: true,
           pointUnit: 'G',
@@ -797,7 +797,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     const baseProps = {
       actor: { id: 10, faction_id: 1, logout_id: 'tok' },
       detail,
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       isPhaseLocked: false,
@@ -882,7 +882,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       actor: { id: 10, username: 'alice', logout_id: 's1', faction_id: 1, permissions: { is_leader: true, is_vice_leader: false } } as never,
       detail,
       factions: [],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [], cession_proposals: [], point_proposals: [] },
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [], cession_proposals: [], point_proposals: [] },
       isPhaseLocked: true,
       seasonId: 1,
       canManage: true,
@@ -897,7 +897,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     const pendingRef = {
       current: {
-        scopeKey: '10:1:1:0:',
+        scopeKey: '10:1:1:board:7',
         opId: 'frozen-op-1',
         expectedCost: 10_000,
         expectedRefillMin: 5,
@@ -948,7 +948,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 2) 未処理404の確認
     pendingRef.current = {
-      scopeKey: '10:1:1:0:',
+      scopeKey: '10:1:1:board:7',
       opId: 'frozen-op-2',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -976,7 +976,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
 
     // 3) 開催中は「同じ条件で再試行」が同じ操作ID・確認条件のまま checkOnly なしで送れる（凍結時は無効）
     pendingRef.current = {
-      scopeKey: '10:1:1:0:',
+      scopeKey: '10:1:1:board:7',
       opId: 'retry-op-1',
       expectedCost: 10_000,
       expectedRefillMin: 5,
@@ -1079,7 +1079,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       territory_count: 10,
       core_count: 2,
       allow_auto_paint: true,
-      points: 500,
+      points: 300,
       members: [
         { user_id: 10, username: 'leader', is_leader: true, is_vice_leader: false, joined_gen: 1 },
       ],
@@ -1094,6 +1094,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       detail: baseDetail,
       factions,
       diplomacy: {
+        points_generation: '7',
         wars: [],
         ceasefire_proposals: [],
         truces: [],
@@ -1122,8 +1123,10 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           return Response.json(request ? { ok: true, id: 42 } : { ok: true, amount: 100, remaining_points: 400 });
         });
         vi.stubGlobal('fetch', writes);
+        let sameOwner = true;
+        onToast.mockClear();
         const open = () => {
-          act(() => render(h(FactionPointsPanel, { ...baseProps, busyRef: { current: false } }), root));
+          act(() => render(h(FactionPointsPanel, { ...baseProps, isPointsOwnerCurrent: () => sameOwner, busyRef: { current: false } }), root));
           const nodes = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag);
           act(() => {
             emit(nodes('SELECT')[0], 'change', '2');
@@ -1139,22 +1142,28 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
         expect(reopened.disabled).toBe(true);
         act(() => emit(reopened, 'click'));
         expect(writes).toHaveBeenCalledOnce();
+        sameOwner = request;
         await act(async () => { release(); await gate; });
         await vi.waitFor(() => expect(reopened.disabled).toBe(false));
+        expect(onToast).toHaveBeenCalledTimes(request ? 1 : 0);
         act(() => render(null, root));
       }
       sendSpy.mockClear();
     }
     // 初回送金の確定後に応答だけが失われる。照会は同一IDの記録だけを返す。
+    let balance = 300;
+    let received = 0;
     const ledger = new Map<string, number>();
     const transport = vi.fn(async (_url: string, opts: RequestInit) => {
       const headers = new Headers(opts.headers);
       const key = headers.get('x-idempotency-key')!;
       if (headers.has('x-point-op-check-only')) {
-        return Response.json({ ok: true, amount: ledger.get(key), remaining_points: 0 });
+        return Response.json({ ok: true, amount: ledger.get(key), remaining_points: balance });
       }
       if (status === 403) return Response.json({ error: '権限なし' }, { status });
-      ledger.set(key, 500);
+      balance -= 100;
+      received += 100;
+      ledger.set(key, 100);
       if (status === 'invalid') return Response.json({ ok: true });
       return new Response('{', { status, headers: { 'Content-Type': 'application/json' } });
     });
@@ -1164,7 +1173,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     const inp = findAll(root as unknown as FakeEl, (n) => String(n.tagName ?? '').toUpperCase() === 'INPUT')[0];
     act(() => {
       emit(sel, 'change', '2');
-      emit(inp, 'input', '500');
+      emit(inp, 'input', '100');
     });
     const sendBtn = findAll(
       root as unknown as FakeEl,
@@ -1190,6 +1199,21 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(sendBtn.disabled).toBe(true);
     act(() => emit(sendBtn, 'click'));
     expect(sendSpy).toHaveBeenCalledTimes(1);
+    if (status === 200) {
+      // 送金確定後に本文だけ失われ、再読込時の外交一覧が503で未取得になる。
+      act(() => render(null, root));
+      const offline = { ...baseProps, diplomacy: { ...baseProps.diplomacy, points_generation: null } };
+      act(() => render(h(FactionPointsPanel, offline), root));
+      const button = (label: string) => findAll(root as unknown as FakeEl,
+        el => el.tagName === 'BUTTON' && el.textContent === label)[0];
+      const field = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag)[0];
+      act(() => { emit(field('SELECT'), 'change', '2'); emit(field('INPUT'), 'input', '100'); });
+      expect(button('送金する').disabled).toBe(true);
+      act(() => emit(button('送金する'), 'click'));
+      expect(transport).toHaveBeenCalledOnce();
+      act(() => render(h(FactionPointsPanel, baseProps), root));
+      expect(button('送金する').disabled).toBe(true);
+    }
     if (status !== 500) {
       await act(async () => {
         emit(checks()[0], 'click');
@@ -1197,12 +1221,27 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       });
       expect(sendSpy.mock.calls[1][3]).toMatchObject({ idempotencyKey: firstOpId, checkOnly: true });
       expect(transport).toHaveBeenCalledTimes(2);
+      expect([balance, received]).toEqual([200, 100]);
       expect([...ledger.keys()]).toEqual([firstOpId]);
       expect(checks()).toHaveLength(0);
       return;
     }
     expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('l-10');
     clearStoredPendingSendOpsForTests();
+    act(() => render(null, root));
+    act(() => render(h(FactionPointsPanel, { ...baseProps,
+      diplomacy: { ...baseProps.diplomacy, points_generation: undefined } }), root));
+    const nodes = (tag: string) => findAll(root as unknown as FakeEl, el => el.tagName === tag);
+    act(() => {
+      emit(nodes('SELECT')[0], 'change', '2');
+      emit(nodes('INPUT')[0], 'input', '100');
+    });
+    for (const button of nodes('BUTTON').filter(b => ['送金する', '要求する'].includes(b.textContent ?? ''))) {
+      expect(button.disabled).toBe(true);
+      act(() => emit(button, 'click'));
+    }
+    expect(transport).toHaveBeenCalledOnce();
+    expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, diplomacy: { ...baseProps.diplomacy, points_generation: "8" } }), root));
     expect(checks()).toHaveLength(0);
     act(() => render(h(FactionPointsPanel, { ...baseProps, seasonId: 2 }), root));
@@ -1255,7 +1294,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     ).toHaveLength(0);
 
     // 4) 元本人で残高0かつ凍結状態でも「前回の送金結果を確認」は押せて checkOnly: true で元IDを照会できる
-    sendSpy.mockResolvedValueOnce({ ok: true, amount: 500, remaining_points: 0 });
+    sendSpy.mockResolvedValueOnce({ ok: true, amount: 100, remaining_points: 0 });
     act(() =>
       render(
         h(FactionPointsPanel, {
@@ -1281,7 +1320,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
     expect(sendSpy).toHaveBeenNthCalledWith(
       3,
       2,
-      500,
+      100,
       baseProps.actor,
       expect.objectContaining({ idempotencyKey: firstOpId, checkOnly: true })
     );
@@ -1332,6 +1371,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
       detail: baseDetail,
       factions,
       diplomacy: {
+        points_generation: '7',
         wars: [],
         ceasefire_proposals: [],
         truces: [],
@@ -1468,7 +1508,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
           points: 500,
         },
       ],
-      diplomacy: { wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+      diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
       myFactionId: 1,
       canManage: true,
       pointUnit: 'G',
@@ -1508,7 +1548,7 @@ describe('FactionPointsPanel & diplomacy_updated', () => {
   });
 });
 
-it.each(['send', 'ap'] as const)('旧%sは永続世代と本人・勢力が一致するときだけ照会する', async kind => {
+it.each(['send', 'ap', 'request'] as const)('旧%sは永続世代と本人・勢力が一致するときだけ照会する', async kind => {
   onTestFinished(() => { vi.unstubAllGlobals(); });
   const scopeKey = '10:1:2:4:s2-b0123456789abcdef-m4-e7';
   await reserveOperation(kind, { scopeKey, opId: 'original' }, () => true);
@@ -1562,7 +1602,7 @@ it.each(['lost', 'invalid'])('AP確定後の %s から親モーダルを再生�
   const toast = vi.fn();
   const open = () => act(async () => render(h(FactionModal, {
     user: { id: 10, logout_id: 'tok', faction_id: 1, permissions: { is_leader: true } },
-    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], map_generation: 2 },
+    diplomacy: { points_generation: '7', wars: [], truces: [], ceasefire_proposals: [], map_generation: 2 },
     factions: [], initialTab: 'points', seasonId: 1, phase: 'active', initialCoreQuota: 0,
     apRefillMin: 10, apRefillMax: 10, onToast: toast, onRefresh: async () => {},
   } as unknown as FactionModalProps), root));
@@ -1601,7 +1641,7 @@ it.each(['承認（支払）', '却下', '取り下げ'])('%sの不明応答と4
   act(() => render(h(FactionPointsPanel, {
     actor: { id: 10, logout_id: 'tok', faction_id: 1 },
     detail: { id: 1, points: 300, members: [] } as unknown as FactionDetail, factions: [],
-    diplomacy: { wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
+    diplomacy: { points_generation: '7', wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
       { id: 7, from_faction_id: outgoing ? 2 : 1, to_faction_id: outgoing ? 1 : 2,
         amount: 100, from_faction_name: '甲', to_faction_name: '乙', created_at: '2026' },
     ] }, myFactionId: 1, canManage: true, isPhaseLocked: false, busy: false,

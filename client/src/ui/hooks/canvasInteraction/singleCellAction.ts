@@ -47,6 +47,7 @@ export interface ExecuteSingleCellActionDeps {
   abandonPreviewOpenRef?: RefBox<boolean>;
   abandonBusyRef?: RefBox<boolean>;
   boardSyncedRef?: RefBox<boolean>;
+  developmentGenRef?: RefBox<number>;
   boardSyncConnSeqRef?: RefBox<number | null>;
   stateRef: RefBox<SingleCellActionStateSnapshot>;
   glContextStatusRef?: RefBox<GlContextStatus>;
@@ -255,6 +256,12 @@ export function executeSingleCellAction(
   ) {
     // モード切替・ルール/AP上限変更直後の旧 inspect 結果は流用せず、現条件の再照合完了を安全に待つ
     deps.addToast('操作条件の変更を反映中です。少し待ってから再度お試しください', 'info');
+    return;
+  }
+  if (cur.actionMode === 2 && deps.developmentGenRef &&
+      (!sameCoordInfo?.developmentGeneration ||
+       sameCoordInfo.developmentGeneration !== deps.developmentGenRef.current)) {
+    deps.addToast('開発度を同期中です。同期完了後に再度お試しください', 'info');
     return;
   }
   const matchedInfo = sameCoordInfo;

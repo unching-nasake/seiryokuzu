@@ -97,6 +97,7 @@ export interface FactionPointsPanelProps {
   setBusy: (busy: boolean) => void;
   onReloadDetail: (fid: number, silent?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
+  isPointsOwnerCurrent?: () => boolean;
   onRefreshHistory?: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'success' | 'error' | 'war') => void;
 }
@@ -109,7 +110,7 @@ export function FactionPointsPanel({
   diplomacy,
   myFactionId,
   seasonId,
-  canManage,
+  canManage: authorized,
   pointUnit = DEFAULT_POINT_UNIT,
   pointApDistributionCost,
   pointApDistributionTicks,
@@ -125,17 +126,19 @@ export function FactionPointsPanel({
   mountedRef,
   setBusy,
   onReloadDetail,
-  onRefresh, onRefreshHistory,
-  onToast,
+  onRefresh, onRefreshHistory, isPointsOwnerCurrent = () => true,
+  onToast: showToast,
 }: FactionPointsPanelProps) {
   const [confirmDistOpen, setConfirmDistOpen] = useState(false);
   const [targetFactionId, setTargetFactionId] = useState<string>('');
   const [transferAmountInput, setTransferAmountInput] = useState('');
   const fallbackPendingDistOpRef = useRef<PendingDistributionOp | null>(null);
   const pendingDistOpRef = externalPendingDistributionOpRef ?? fallbackPendingDistOpRef;
-  const oldScope = `${actor.id}:${myFactionId}:${seasonId ?? 0}:${diplomacy.map_generation ?? 0}:${diplomacy.alliance_generation ?? ''}`;
-  const distScopeKey = diplomacy.points_generation == null ? oldScope
-    : `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`;
+  const ready = /^\d+$/.test(diplomacy.points_generation ?? '');
+  const canManage = authorized && ready;
+  const distScopeKey = ready
+    ? `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`
+    : '';
   const sendScopeKey = distScopeKey;
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
@@ -278,6 +281,9 @@ export function FactionPointsPanel({
   const incomingProposals = proposals.filter((p) => p.from_faction_id === myFactionId);
   const outgoingProposals = proposals.filter((p) => p.to_faction_id === myFactionId);
 
+  const onToast: typeof showToast = (...args) => {
+    if (isPointsOwnerCurrent()) showToast(...args);
+  };
   const runAction = async <T,>(
     fn: () => Promise<T>,
     successMsg: string | ((result: T) => string),
@@ -295,11 +301,12 @@ export function FactionPointsPanel({
     try {
       const result = await fn();
       opts?.onSuccess?.();
+      if (!isPointsOwnerCurrent()) return;
       onToast(typeof successMsg === 'function' ? successMsg(result) : successMsg, 'success');
       if (mountedRef.current) {
         await onReloadDetail(myFactionId, true).catch(() => {});
       }
-      await onRefresh().catch(() => {});
+      if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
     } catch (err) {
       if (err instanceof PendingStorageError) {
         notifyTransfers();
@@ -308,6 +315,7 @@ export function FactionPointsPanel({
       }
       if (opts?.proposalResponse && (isUnknownMutationError(err) || (err instanceof ApiError && err.status === 404))) {
         onToast('支払要求の処理結果は未確認です。履歴・要対応一覧・残高を確認してください。', 'error');
+        if (!isPointsOwnerCurrent()) return;
         await Promise.allSettled([
           onRefresh(), onRefreshHistory?.(),
           mountedRef.current ? onReloadDetail(myFactionId, true) : undefined,
@@ -324,11 +332,11 @@ export function FactionPointsPanel({
         opts?.onKnownError?.(err);
         onToast((err as Error).message, 'error');
       }
-      if (err instanceof ApiError && [401, 404, 409].includes(err.status)) {
+      if (isPointsOwnerCurrent() && err instanceof ApiError && [401, 404, 409].includes(err.status)) {
         if (mountedRef.current) {
           await onReloadDetail(myFactionId, true).catch(() => {});
         }
-        await onRefresh().catch(() => {});
+        if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
       }
     } finally {
       busyRef.current = false;
@@ -748,7 +756,8 @@ export function FactionPointsPanel({
         </div>
       </details>
 
-      {!canManage && (
+      {authorized && !ready && <p class="muted-note">盤面を確認中です。確認後にポイント操作ができます。</p>}
+      {!authorized && (
         <p class="muted-note" style={{ marginBottom: '10px' }}>
           ※ APチャージ・ポイント送金・要求・要求への応答は勢力主および副主のみ実行できます。
         </p>

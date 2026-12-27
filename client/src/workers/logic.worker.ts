@@ -202,7 +202,7 @@ interface SetEncirclementTicksMsg {
 
 type LogicInbound =
   | { type: 'captureAutoPaint'; params: CaptureRequest; reply: MessagePort }
-  | { type: 'devReady'; ready: boolean }
+  | { type: 'devReady'; ready: boolean; generation?: number }
   | { type: 'devSnapshot'; boardWidth: number; boardHeight: number; devBytes: ArrayBuffer }
   | { type: 'patchDevFallback'; boardWidth: number; boardHeight: number; count: number; patchBytes: ArrayBuffer }
   | InitMsg
@@ -226,6 +226,7 @@ let boardWidth = DEFAULT_BOARD_SIZE;
 let boardHeight = DEFAULT_BOARD_SIZE;
 let rawCells: Uint8Array<ArrayBufferLike> | null = null;
 let devReady = false;
+let developmentGeneration = 0;
 let devCells: Uint8Array<ArrayBufferLike> | null = null;
 let ctrl: Int32Array | undefined;
 let captureId: number | undefined;
@@ -616,7 +617,10 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
     }
   } else if (mode === 2) {
     actionLabel = 'マス開発';
-    if (snap.factionId !== myFactionId) {
+    if (!devReady) {
+      blockedHelp = 'develop';
+      blockedReason = '開発度を同期中です';
+    } else if (snap.factionId !== myFactionId) {
       blockedHelp = 'develop';
       blockedReason = '自勢力のマスのみ開発できます';
     } else if (!snap.isCore) {
@@ -1208,6 +1212,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
       needsWarConfirm,
       blockedReason,
       blockedHelp,
+      ...(devReady && mode === 2 ? { developmentGeneration } : {}),
       ...(devReady && cellDev > 0 ? { development: cellDev, incomePerTick, nextDevApCost } : {}),
       inspectMode: mode,
       ...(typeof msg.conditionKey === 'string' ? { inspectConditionKey: msg.conditionKey } : {}),
@@ -1617,6 +1622,7 @@ if (typeof self !== 'undefined') {
     }
     case 'devReady':
       devReady = msg.ready;
+      developmentGeneration = msg.generation ?? 0;
       break;
     case 'devSnapshot': {
       if (msg.boardWidth !== boardWidth || msg.boardHeight !== boardHeight) break;

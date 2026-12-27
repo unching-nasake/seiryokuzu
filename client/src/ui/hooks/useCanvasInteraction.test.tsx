@@ -323,6 +323,8 @@ describe('useCanvasInteraction', () => {
       confirmTapMode: false,
     });
     params.modalRef = modalRef;
+    params.boardSyncedRef = { current: false };
+    params.boardSyncConnSeqRef = { current: null };
     let api!: ReturnType<typeof useCanvasInteraction>;
     function Harness() {
       api = useCanvasInteraction(params);
@@ -331,6 +333,13 @@ describe('useCanvasInteraction', () => {
     const host = createHost();
     render(<Harness />, host);
 
+    for (const connection of [1, 2]) {
+      api.handlePointerDown(makePointerEvent('pointerdown', { clientX: 40, clientY: 40 }));
+      params.boardSyncedRef.current = true;
+      params.boardSyncConnSeqRef.current = connection;
+      api.handlePointerUp(makePointerEvent('pointerup', { clientX: 40, clientY: 40 }));
+      expect(sendMessage).not.toHaveBeenCalled();
+    }
     // 1. 押下 -> モーダル開く -> 開いたまま解放 -> 0件
     api.handlePointerDown(makePointerEvent('pointerdown', { clientX: 40, clientY: 40 }));
     modalRef.current = 'ranking';

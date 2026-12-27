@@ -349,12 +349,12 @@ it.each(['順位購読', '公開先行', '本人先行', '旧本人', 'refresh',
       await vi.advanceTimersByTimeAsync(0);
       expect(setUser).toHaveBeenCalledTimes(mode === '本人先行' ? 1 : 0);
       resolveDiplomacy({ ...stateRef.current.diplomacy, season_id: 9, map_generation: 4,
-        point_proposals: [{ id: 3 }], ceasefire_schedules: [{ id: 4 }],
+        points_generation: '7', point_proposals: [{ id: 3 }], ceasefire_schedules: [{ id: 4 }],
         ceasefire_proposals: [{ id: 5, terms: [{ amount: 10 }], terms_version: 'v' }],
         protectorates: [], viewer_user_id: 7, viewer_faction_id: 2, alliance_invites: [{ id: 1 }] } as never);
       await vi.advanceTimersByTimeAsync(0);
       expect(setDiplomacy).toHaveBeenCalledWith(expect.objectContaining({
-        alliance_invites: [], point_proposals: [], ceasefire_schedules: [],
+        alliance_invites: [], points_generation: null, point_proposals: [], ceasefire_schedules: [],
         ceasefire_proposals: [{ id: 5 }],
       }));
       for (const mode of [4,6,4,6]) sync.ensureMapMetadata(mode);
@@ -1463,6 +1463,43 @@ it('加盟承認後の全体同期とWS再取得の503を検出し、古い応�
     expect(p.stateRef.current.diplomacy.alliance_requests).toEqual([]);
     await expect(sync.refreshAlliance()).resolves.toBeUndefined();
   } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('支払要求の一覧更新をまとめ、503後に同じ本人の外交だけ再取得する', async () => {
+  const { makeDeps } = await import('./gameWorkers/netWorkerHandler.testHelpers');
+  vi.useFakeTimers();
+  vi.stubGlobal('window', globalThis);
+  try {
+    const { deps } = makeDeps({ notifSeqRef: { current: 1 } });
+    const p = deps.params;
+    const user = { id: 1, faction_id: 2, permissions: { is_leader: true } };
+    Object.assign(p.stateRef.current, { user, diplomacy: { wars: [], truces: [], ceasefire_proposals: [] } });
+    const sync = useMetadataSync({
+      ...p, authGenRef: { current: 1 }, unmountedRef: { current: false },
+      resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {},
+      appliedDiplomacySeqRef: { current: -1 }, setDiplomacy: vi.fn(),
+      reconcileCeasefireNotifications: vi.fn(), reconcileCessionNotifications: vi.fn(),
+    } as unknown as Parameters<typeof useMetadataSync>[0]);
+    const get = vi.spyOn(api, 'getDiplomacy')
+      .mockRejectedValueOnce(new ApiError(503, 'busy'))
+      .mockResolvedValueOnce({ viewer_user_id: 1, viewer_faction_id: 2,
+        wars: [], truces: [], ceasefire_proposals: [], point_proposals: [
+          { id: 8, from_faction_id: 2, to_faction_id: 3, amount: 100,
+            from_faction_name: '赤', to_faction_name: '青', created_at: '' },
+        ] });
+    sync.scheduleJitteredDiplomacyRefresh(true);
+    sync.scheduleJitteredDiplomacyRefresh(true);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(get).toHaveBeenCalledOnce();
+    expect(p.stateRef.current.diplomacy.point_proposals).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(p.stateRef.current.diplomacy.point_proposals?.[0]?.id).toBe(8);
+  } finally {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

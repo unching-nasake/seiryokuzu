@@ -287,6 +287,7 @@ export interface NotificationItem {
   /** join_request は申請者 user_id、ceasefire_offer は提案元 faction_id、cession_offer は proposal_id */
   actionTargetId?: number;
   ceasefireProposalId?: number;
+  pointProposalId?: number;
   highlightCells?: Array<[number, number]>;
 }
 
@@ -1347,6 +1348,7 @@ export interface HoverInfo {
   inspectMode?: ActionMode;
   /** この inspect 結果を算出した操作条件キー（モード・色・費用・上限変更時の照合用） */
   inspectConditionKey?: string;
+  developmentGeneration?: number;
 }
 
 /** 生セル 8B バッファから 7bit の自然中核化カウント (0..=127) を読み取る */

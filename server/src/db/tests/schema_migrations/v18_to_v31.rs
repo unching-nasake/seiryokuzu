@@ -2316,3 +2316,21 @@ async fn migrate_schema_v39_preserves_reserves_and_enabled_flags() {
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(rows, [(1, 100), (0, 0), (1, 75), (0, 100)]);
 }
+
+#[tokio::test]
+async fn migrate_schema_v40_keeps_legacy_notification_unidentified() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE user_notifications DROP COLUMN proposal_id",
+        "INSERT INTO users(id, username, password_hash, created_at) VALUES(1,'a','h','x')",
+        "INSERT INTO user_notifications(season_id,user_id,kind,title,message,created_at)
+         VALUES(1,1,'ceasefire','旧案','旧案','x')",
+        "PRAGMA user_version=39",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let (rows, _) = crate::db::list_user_notifications(&pool, 1, 1, 10).await.unwrap();
+    assert_eq!(rows[0].proposal_id, None);
+    assert!(!rows[0].read);
+}

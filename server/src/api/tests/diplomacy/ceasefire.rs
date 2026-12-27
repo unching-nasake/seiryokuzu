@@ -314,6 +314,11 @@ async fn ceasefire_events_notify_parties_with_names() {
         assert_eq!(ev["from_faction_name"], "停戦国A");
         assert_eq!(ev["to_faction_name"], "停戦国B");
         assert_eq!(ev["actor_user_id"], u_a);
+        let (rows, _) = crate::db::list_user_notifications(
+            &state.pool, state.current_season_id(), u_b, 20,
+        ).await.unwrap();
+        let ws_id = ev["id"].as_i64().unwrap();
+        assert!(rows.iter().any(|n| !n.read && n.proposal_id == Some(ws_id)));
     }
     assert!(rx_c.try_recv().is_err(), "第三者には停戦提案通知が届かない");
     let f_pub_prop = bcast_rx
@@ -390,6 +395,18 @@ async fn ceasefire_events_notify_parties_with_names() {
             .fetch_one(&state.pool)
             .await
             .unwrap();
+    // WSを消費する前に別端末が履歴を取得しても、新提案だけ未読になる。
+    let response = list_notifications(
+        ConnectInfo(addr), State(state.clone()), logout_headers("tok_cf_b"),
+        axum::extract::Query(ListNotificationsQuery { limit: None }),
+    ).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let history: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+    ).unwrap();
+    let items = history["items"].as_array().unwrap();
+    assert!(items.iter().any(|n| n["proposal_id"] == prop_id && n["read"] == true));
+    assert!(items.iter().any(|n| n["proposal_id"] == prop_id2 && n["read"] == false));
     assert_eq!(
         respond_ceasefire(
             ConnectInfo(addr),

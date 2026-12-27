@@ -173,13 +173,13 @@ it('盤面とアンカー先着時は名前・代表色が必要な保存だけ�
     sync.ready('2:3', shown), shown, { hasAppliedFactionColors: () => applied });
   expect(ready(0)).toBe(true);
   expect(ready(0, true)).toBe(false);
-  expect(ready(5)).toBe(false);
+  for (const mode of [2, 5, 7]) expect(ready(mode)).toBe(false);
   release(result);
   await Promise.resolve();
   expect(ready(0, true)).toBe(true);
-  expect(ready(5)).toBe(false);
+  for (const mode of [2, 5, 7]) expect(ready(mode)).toBe(false);
   applied = true;
-  for (const mode of [1, 3, 5]) expect(ready(mode)).toBe(true);
+  for (const mode of [1, 2, 3, 5, 7]) expect(ready(mode)).toBe(true);
   sync.acceptDetails(rows.map(row => ({ ...row })));
   expect(ready(5)).toBe(true);
   sync.change(list => list.map(row => ({ ...row, name: '変更後' })));

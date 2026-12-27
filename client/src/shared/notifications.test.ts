@@ -1345,3 +1345,16 @@ describe('notifications: 既読同期計画・WSイベント適用・バッジ�
     expect(onlyLocalLeft.needsRefetch).toBe(false);
   });
 });
+
+it('旧停戦提案の既読を同文の新提案や識別子なしの履歴へ送らない', () => {
+  const row: ServerNotificationItem = { id: 20, kind: 'ceasefire', title: '停戦提案', message: '同文', read: false,
+    action_kind: 'ceasefire_offer', action_target_id: 3, created_at: new Date().toISOString() };
+  const local = { ...mergeServerNotifications([], [{ ...row, proposal_id: 1 }]).merged[0],
+    id: 'local', serverId: undefined, read: true };
+  const result = mergeServerNotifications([local], [
+    { ...row, proposal_id: 2 }, { ...row, id: 19, proposal_id: 1, read: true },
+  ]);
+  expect(result.syncReadIds).toEqual([]);
+  expect(result.merged.filter(n => !n.read).map(n => n.ceasefireProposalId)).toEqual([2]);
+  expect(mergeServerNotifications([local], [row]).syncReadIds).toEqual([]);
+});

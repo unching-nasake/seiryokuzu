@@ -89,6 +89,7 @@ export interface FactionModalProps {
   onClose: () => void;
   refreshAlliance?: (resolved?: { id: number; generation?: string | null }) => Promise<void>;
   onRefresh: () => Promise<void>;
+  isPointsOwnerCurrent?: () => boolean;
   onRefreshHistory?: () => Promise<void>;
   onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
@@ -150,7 +151,7 @@ export function FactionModal({
   onFactionCreated,
   onClose,
   refreshAlliance,
-  onRefresh, onRefreshHistory,
+  onRefresh, onRefreshHistory, isPointsOwnerCurrent,
   onJoinRequestResolved,
   onStartCessionEdit,
   onStartAbandonEdit,
@@ -972,6 +973,7 @@ export function FactionModal({
 
             {factionTab === 'points' && (
               <FactionPointsPanel
+                isPointsOwnerCurrent={isPointsOwnerCurrent}
                 actor={user}
                 detail={detail}
                 factions={factions}

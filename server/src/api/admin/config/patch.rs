@@ -130,7 +130,23 @@ pub(super) fn merge_config_patch_with_conflict_check<T: serde::Serialize + serde
 pub(super) fn merge_rules_patch_with_conflict_check(
     cur_rules: &crate::board::GameRulesConfig,
     patch: &RulesPatchPayload,
+    reset: bool,
+    cycle: i64,
 ) -> Result<crate::board::GameRulesConfig, Response> {
+    // 旧クライアントの空パッチも受理する。新画面は数値差分なしでも編集元を送る。
+    if let Some(base) = patch.base.get("max_ticks").filter(|_| reset) {
+        let same_base = base == &serde_json::json!(cur_rules.max_ticks)
+            && patch.base.get("max_ticks_auto").and_then(|v| v.as_bool()) == cur_rules.max_ticks_auto;
+        let already_reset = cur_rules.is_max_ticks_auto_for_cycle(cycle)
+            && cur_rules.max_ticks == crate::season::SeasonSchedule::from_rules(*cur_rules).max_ticks(cycle);
+        if !same_base && !already_reset {
+            return Err(api_err_with_code(
+                StatusCode::CONFLICT,
+                "config_conflict",
+                "終了Tickが別画面で変更されました。最新の設定を確認してください",
+            ));
+        }
+    }
     let merged = merge_config_patch_with_conflict_check(
         cur_rules,
         patch,

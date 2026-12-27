@@ -14,7 +14,7 @@ import {
 import { usePlayerFilters, useAuditFilters } from './admin/useAdminFilters';
 import { confirmMapReset, phaseConfirmation, phaseResult } from './admin/confirmations';
 import { matchesPendingApGrant, runAdminApGrant } from './admin/adminApGrant';
-import { usePendingAdminOperations } from './admin/pendingAdminOperations';
+import { adminBoardScope, usePendingAdminOperations } from './admin/pendingAdminOperations';
 import {
   buildManualTickConfirmMessage,
   manualTickPayload,
@@ -153,7 +153,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
   const backupsSeqRef = useRef(0);
   // タイムアウト等で結果不明になった手動Tick・手動撮影・勢力生成の操作IDと対象（管理者・シーズン・盤面世代）を分離保持し、
   // 401再認証やゲーム画面との往復後も同じ管理者・同じ対象と確認できた場合のみ再確認に使う
-  const { pendingManualTickOpRef, pendingCaptureOpRef, pendingSeedOps, pendingApGrants } = usePendingAdminOperations();
+  const { pendingManualTickOpRef, pendingCaptures, pendingSeedOps, pendingApGrants } = usePendingAdminOperations();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -680,16 +680,8 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
           const me = await api.adminMe();
           if (!isCurrent(generation) || !matchesSession(me)) return;
           setStatus(me);
-          const previewResult = await drawPreview(me.entity_generation);
-          if (!isCurrent(generation)) return;
+          void drawPreview(me.entity_generation);
           await loadDebugAccounts();
-          if (!isCurrent(generation)) return;
-          if (previewResult === 'failed') {
-            setNotice({
-              text: `${committedSummary}。ただしプレビューの取得に失敗しました（再生成は完了しているため再実行せず、プレビューを再取得してください）。`,
-              kind: 'ok',
-            });
-          }
         },
         onCommitError: (err) => handleBoardCommitError(err, generation),
         onRefreshError: (_res, err) => {
@@ -832,14 +824,14 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     const entityGeneration = getBoardGeneration();
     if (!entityGeneration || !beginBusy()) return;
     const generation = statusGenRef.current;
-    const adminKey = `${status?.admin_id ?? ''}:${logoutIdRef.current ?? ''}`;
-    const prevOp = pendingCaptureOpRef.current;
+    const adminKey = status?.admin_id ?? `session:${logoutIdRef.current}`;
+    const scope = JSON.stringify([adminKey, adminBoardScope(entityGeneration)]);
+    const prevOp = pendingCaptures.get(scope) ?? null;
     const matchesPrev =
       prevOp !== null &&
-      prevOp.entityGeneration === entityGeneration &&
       prevOp.adminKey === adminKey;
     const op = matchesPrev
-      ? prevOp
+      ? { ...prevOp }
       : {
           entityGeneration,
           adminKey,
@@ -848,12 +840,12 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
               ? globalThis.crypto.randomUUID()
               : `tl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
         };
-    pendingCaptureOpRef.current = op;
+    pendingCaptures.set(scope, op);
     setNotice(null);
     try {
-      const res = await api.adminCaptureTimelapse(entityGeneration, op.operationId);
-      if (pendingCaptureOpRef.current === op) pendingCaptureOpRef.current = null;
-      if (!isCurrent(generation)) return;
+      const res = await api.adminCaptureTimelapse(op.entityGeneration, op.operationId);
+      if (!isCurrent(generation) || pendingCaptures.get(scope) !== op) return;
+      pendingCaptures.delete(scope);
       setNotice({
         text: res.replayed
           ? `前回のタイムラプス撮影は既に記録済みです (Tick #${res.tick_number})`
@@ -861,9 +853,8 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         kind: 'ok',
       });
     } catch (err) {
-      if (!isUncertainAdminOperation(err, matchesPrev)) {
-        if (pendingCaptureOpRef.current === op) pendingCaptureOpRef.current = null;
-      }
+      if (!isCurrent(generation) || pendingCaptures.get(scope) !== op) return;
+      if (!isUncertainAdminOperation(err, matchesPrev)) pendingCaptures.delete(scope);
       await handleBoardCommitError(err, generation);
     } finally {
       endBusy();
@@ -953,14 +944,15 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       place_initial_core: seedPlaceCore,
     };
     const adminId = status?.admin_id ?? '';
-    const key = JSON.stringify(payloadBase);
+    const key = JSON.stringify({ ...payloadBase, entity_generation: adminBoardScope(entityGeneration) });
     const scopeKey = `${adminId}:${key}`;
     const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
       prevOp && prevOp.adminId === adminId && prevOp.key === key
-        ? prevOp
+        ? { ...prevOp }
         : {
             adminId,
+            entityGeneration,
             key,
             operationId:
               typeof globalThis.crypto?.randomUUID === 'function'
@@ -972,10 +964,12 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     try {
       const res = await api.adminDebugSeedFactions({
         ...payloadBase,
+        entity_generation: op.entityGeneration,
+        ...(prevOp ? { lookup_only: true } : {}),
         operation_id: op.operationId,
       });
-      if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
-      if (!isCurrent(generation)) return;
+      if (!isCurrent(generation) || pendingSeedOps.get(scopeKey) !== op) return;
+      pendingSeedOps.delete(scopeKey);
       // 生成パスワードは汎用通知バナーではなく、明示的に閉じられる専用一時表示へ格納する
       setGeneratedPassword(res.replayed ? null : (res.generated_password ?? null));
       setNotice({
@@ -988,6 +982,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       if (!isCurrent(generation)) return;
       await drawPreview();
     } catch (err) {
+      if (!isCurrent(generation) || pendingSeedOps.get(scopeKey) !== op) return;
       if (!isUncertainAdminOperation(err, prevOp !== null && prevOp.key === key)) {
         if (pendingSeedOps.get(scopeKey) === op) pendingSeedOps.delete(scopeKey);
       }

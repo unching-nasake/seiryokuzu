@@ -148,6 +148,7 @@ function publicDiplomacy(data: DiplomacyState): DiplomacyState {
   return {
     ...publicData,
     viewer_user_id: null,
+    points_generation: null,
     viewer_faction_id: 0,
     alliance_invites: [],
     alliance_rejoin_remaining_ticks: 0,
@@ -386,6 +387,7 @@ export function useMetadataSync({
   // 空配列を含む、実際に受理した公開外交のみを画像保存に使用する。
   const acceptedDiplomacyGenRef = useRef(-1);
   const pendingDiplomacy = useRef(-1);
+  const pointRequestRetries = useRef(0);
   const refreshDiplomacyRef = useRef<() => Promise<void>>(async () => {});
   const refreshFactionsNowLocalRef = useRef<() => void>(() => {});
   const inFlightRefreshRef = useRef<Promise<void> | null>(null);
@@ -431,6 +433,7 @@ export function useMetadataSync({
       window.clearTimeout(jitteredTickRefreshTimerRef.current);
       jitteredTickRefreshTimerRef.current = null;
     }
+    pointRequestRetries.current = 0;
     pendingRefreshRef.current?.resolve();
     pendingRefreshRef.current = null;
   }, [clearFactionRetry]);
@@ -1644,8 +1647,21 @@ export function useMetadataSync({
     try {
       const d = await api.getDiplomacy();
       applyDiplomacyResponse(d, gen, seqAtStart);
-    } catch {
-      // 一時エラーは無視
+      if (gen === diplomacyGenRef.current) pointRequestRetries.current = 0;
+    } catch (error) {
+      if (error instanceof ApiError && error.status > 0 && error.status < 500 && ![408, 429].includes(error.status)) return;
+      if (pointRequestRetries.current > 0 && gen === diplomacyGenRef.current &&
+          !unmountedRef.current && diplomacyTimerRef.current === null) {
+        const auth = authGenRef.current;
+        const delay = 1000 * 2 ** (3 - pointRequestRetries.current);
+        pointRequestRetries.current--;
+        diplomacyTimerRef.current = window.setTimeout(() => {
+          diplomacyTimerRef.current = null;
+          if (!unmountedRef.current && auth === authGenRef.current && gen === diplomacyGenRef.current) {
+            void refreshDiplomacyRef.current();
+          }
+        }, delay);
+      }
     } finally {
       if (pendingDiplomacy.current === gen) pendingDiplomacy.current = -1;
     }
@@ -1668,10 +1684,12 @@ export function useMetadataSync({
   }, [refreshDiplomacyNow]);
 
   // 外交イベント集中時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで /api/diplomacy のみ再取得する
-  const scheduleJitteredDiplomacyRefresh = useCallback(() => {
+  const scheduleJitteredDiplomacyRefresh = useCallback((pointRequest = false) => {
+    // 支払要求の操作先を確認する場合だけ、通常の外交取得に最大3回の再試行を付ける。
+    if (pointRequest) pointRequestRetries.current = 3;
+    if (diplomacyTimerRef.current !== null) return;
     diplomacyGenRef.current += 1;
     acceptedDiplomacyGenRef.current = -1;
-    if (diplomacyTimerRef.current !== null) return;
     const delay = Math.floor(Math.random() * 2000);
     diplomacyTimerRef.current = window.setTimeout(() => {
       diplomacyTimerRef.current = null;

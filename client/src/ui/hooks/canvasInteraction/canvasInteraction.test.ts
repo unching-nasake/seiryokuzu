@@ -879,7 +879,13 @@ describe('executeSingleCellAction', () => {
       {},
       { actionMode: 2, user: makeUser({ faction_id: 2, ap: 500 }) }
     );
+    valid.deps.developmentGenRef = { current: 4 };
     executeSingleCellAction(valid.deps, 2, 2, {
+      ...staleInfo, x: 2, y: 2, isCore: true, canExecute: true, developmentGeneration: 2,
+    });
+    expect(valid.postMessage).not.toHaveBeenCalled();
+    executeSingleCellAction(valid.deps, 2, 2, {
+      developmentGeneration: 4,
       x: 2,
       y: 2,
       terrain: 1,
@@ -1282,5 +1288,34 @@ describe('executeSingleCellAction', () => {
     expect(handleCessionPointerMove(deps, { pointerId: 21, clientX: 0, clientY: 0 } as PointerEvent, r)).toBe(true);
     expect(selectedKeysRef.current.size).toBe(0);
     expect(handleCessionPointerUp(deps, { pointerId: 21, clientX: 0, clientY: 0 } as PointerEvent)).toBe(true);
+    const pointer = (clientX: number, clientY: number) =>
+      ({ pointerId: 22, pointerType: 'mouse', clientX, clientY } as PointerEvent);
+    for (const remove of [false, true]) {
+      handleCessionPointerDown(deps, pointer(0, 0), false);
+      for (const event of [pointer(0, -2), pointer(2, -2), pointer(2, 0)]) {
+        handleCessionPointerMove(deps, event, r);
+      }
+      expect(handleCessionPointerUp(deps, pointer(2, -2))).toBe(true);
+      expect(selectedKeysRef.current).toEqual(new Set(remove ? [] : [0, 2]));
+    }
+    handleCessionPointerDown(deps, pointer(-1e9, 0), false);
+    handleCessionPointerMove(deps, pointer(1e9, 0), r);
+    expect(selectedKeysRef.current).toEqual(new Set([0, 1, 2, 3]));
+    handleCessionPointerUp(deps, pointer(1e9, 0));
+    selectedKeysRef.current.delete(3);
+    for (const remove of [true, false]) {
+      handleCessionPointerDown(deps, pointer(0, 0), false);
+      Object.assign(r, { cameraVersion: remove ? 1 : 2 });
+      handleCessionPointerMove(deps, pointer(2, 0), r);
+      expect(selectedKeysRef.current).toEqual(new Set(remove ? [1] : [0, 2]));
+      handleCessionPointerMove(deps, pointer(1, 0), r);
+      expect(selectedKeysRef.current).toEqual(new Set(remove ? [] : [0, 1, 2]));
+      handleCessionPointerUp(deps, pointer(1, 0));
+    }
+    selectedKeysRef.current.clear();
+    deps.cessionEditToolRef.current = 'rect';
+    handleCessionPointerDown(deps, pointer(0, -4), false);
+    expect(handleCessionPointerUp(deps, pointer(3, -1))).toBe(true);
+    expect(selectedKeysRef.current.size).toBe(0);
   });
 });

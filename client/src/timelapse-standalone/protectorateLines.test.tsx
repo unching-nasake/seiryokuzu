@@ -3,6 +3,7 @@ import { act } from 'preact/test-utils';
 import { expect, it, vi } from 'vitest';
 import { FakeDocument } from '../ui/testFakeDom';
 import {
+  TimelapseFrameReconstructor,
   resolveStandaloneOverlayMode,
   uint8ArrayToBase64,
 } from '../shared/timelapse';
@@ -17,6 +18,7 @@ const {
   dispose: vi.fn(),
 }));
 
+const upload = vi.fn();
 let capturedOnAfterRender: (() => void) | null = null;
 
 vi.mock('../renderer/glRenderer', () => ({
@@ -25,7 +27,7 @@ vi.mock('../renderer/glRenderer', () => ({
     camera = { cx: 2, cy: 1, zoom: 10 };
     overlayMode = 6;
     getCssSize = () => ({ width: 800, height: 600 });
-    uploadFullBoard() {}
+    uploadFullBoard = upload;
     dispose = dispose;
     updateFactionMetadata = updateFactionMetadata;
     requestRender() {}
@@ -154,9 +156,38 @@ it('書き出しHTMLは成立前・成立後・解除後の保護関係線を確
     capturedOnAfterRender?.();
     expect(renderProtectorateLines).not.toHaveBeenCalled();
 
+    // Bの復元を保留して停止し、遅着してもAから進まない。再開はBへ一度だけ。
+    click('一時停止');
+    doc.hidden = false;
+    const original = TimelapseFrameReconstructor.prototype.reconstructAt;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const restore = vi.spyOn(TimelapseFrameReconstructor.prototype, 'reconstructAt')
+      .mockImplementationOnce(async function (this: TimelapseFrameReconstructor, ...args) {
+        await gate;
+        return original.apply(this, args);
+      });
+    upload.mockClear();
+    vi.useFakeTimers();
+    try {
+      click('▶ 再生');
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(restore).toHaveBeenCalledOnce();
+      click('一時停止');
+      release();
+      await act(async () => { await restore.mock.results[0].value; });
+      expect(upload).not.toHaveBeenCalled();
+      expect(tick()).toBe('Tick #0');
+      click('▶ 再生');
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      doc.hidden = true;
+    } finally {
+      vi.useRealTimers();
+      restore.mockRestore();
+    }
     // Frame 2 (成立後): 保護関係線を描く
-    click('次へ ▶');
     await vi.waitFor(() => expect(tick()).toBe('Tick #10'));
+    expect(upload).toHaveBeenCalled();
     renderProtectorateLines.mockClear();
     capturedOnAfterRender?.();
     expect(renderProtectorateLines).toHaveBeenCalledOnce();
@@ -177,6 +208,7 @@ it('書き出しHTMLは成立前・成立後・解除後の保護関係線を確
     // シークで Frame 2 へ戻ると再び描く
     act(() => slider().triggerInput('1'));
     await vi.waitFor(() => expect(tick()).toBe('Tick #10'));
+    expect(upload).toHaveBeenCalled();
     renderProtectorateLines.mockClear();
     capturedOnAfterRender?.();
     expect(renderProtectorateLines).toHaveBeenCalledOnce();

@@ -17,7 +17,8 @@ export function mapDisplayReady(
   mode: number, names: boolean, confirmed: boolean, rows: ReadonlyMap<number, FactionDisplay>,
   renderer: Pick<BoardGLRenderer, 'hasAppliedFactionColors'>,
 ) {
-  const colors = mode === 1 || mode === 3 || mode === 4 || mode === 5 || mode === 6;
+  // ヒートマップも国境の内側に代表色を使用する。
+  const colors = mode >= 1 && mode <= 7;
   return (!names && !colors) || (confirmed && (!colors || renderer.hasAppliedFactionColors(rows)));
 }
 

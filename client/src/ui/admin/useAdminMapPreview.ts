@@ -56,16 +56,21 @@ export function useAdminMapPreview(entityGeneration?: string) {
       return 'failed';
     };
 
+    // ヘッダーと本文に共通の期限を設ける。中断を無視する読み取りも待ち続けない。
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('preview timeout')), 15000);
+    });
     try {
-      const res = await fetch('/api/board/snapshot', {
+      const res = await Promise.race([deadline, fetch('/api/board/snapshot', {
         cache: 'no-store',
         signal: controller.signal,
-      });
+      })]);
       if (isStale()) return 'aborted';
       if (!res.ok) {
         return failPreview('マッププレビューの取得に失敗しました。再取得をお試しください。');
       }
-      const buf = await res.arrayBuffer();
+      const buf = await Promise.race([deadline, res.arrayBuffer()]);
       if (isStale()) return 'aborted';
 
       const bytes = new Uint8Array(buf);
@@ -137,6 +142,8 @@ export function useAdminMapPreview(entityGeneration?: string) {
       if (isStale()) return 'aborted';
       return failPreview('マッププレビューの取得に失敗しました。再取得をお試しください。');
     } finally {
+      clearTimeout(timer!);
+      controller.abort();
       if (previewAbortRef.current === controller) {
         previewAbortRef.current = null;
       }

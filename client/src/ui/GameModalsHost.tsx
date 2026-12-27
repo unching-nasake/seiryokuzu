@@ -461,6 +461,12 @@ export function GameModalsHost({
     return true;
   };
 
+  // モーダルを閉じても残る親で、通知を受け取れる本人と盤面を追跡する。
+  const authGeneration = authGenRef?.current;
+  const pointsOwner = JSON.stringify([authGeneration, user?.id, user?.logout_id, user?.faction_id,
+    season.season_id, season.map_generation, diplomacy.points_generation]);
+  const pointsOwnerRef = useRef(pointsOwner);
+  pointsOwnerRef.current = pointsOwner;
   const factionCreateSelectionEpochRef = useRef(0);
   const lastTrackedSelectionRef = useRef<{ x: number; y: number } | null>(selectedCell);
   if (
@@ -475,6 +481,7 @@ export function GameModalsHost({
     <>
       {modal === 'auth' && (
         <LazyAuthModal
+          authGenRef={authGenRef}
           inviteRequired={registrationPolicyStatus === 'ready' ? Boolean(season.invite_required) : false}
           turnstileSiteKey={registrationPolicyStatus === 'ready' ? (season.turnstile_site_key ?? null) : null}
           registrationPolicyStatus={registrationPolicyStatus}
@@ -504,6 +511,7 @@ export function GameModalsHost({
             : null;
         return (
           <LazyFactionModal
+            isPointsOwnerCurrent={() => authGenRef?.current === authGeneration && pointsOwnerRef.current === pointsOwner}
             refreshAlliance={refreshAlliance}
             key={JSON.stringify([authGenRef?.current, user?.id, user?.logout_id, user?.faction_id,
               season.season_id, season.map_generation])}

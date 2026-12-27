@@ -6,7 +6,7 @@ import type { AdminDebugAccount, AdminStatus } from '../../shared/protocol';
 import type { AdminDebugTabProps } from './AdminDebugTab';
 import { AdminPage } from '../AdminPage';
 import { DebugPanel } from '../DebugPanel';
-import { PendingAdminOperationsContext, usePendingAdminOperations } from './pendingAdminOperations';
+import { adminBoardScope, PendingAdminOperationsContext, usePendingAdminOperations } from './pendingAdminOperations';
 import { FakeDocument } from '../testFakeDom';
 import { checkAdminSession } from './adminSession';
 import { useAdminLiveStatus } from './useAdminLiveStatus';
@@ -603,6 +603,14 @@ it('取得開始後に新しいSSEを受信した場合、古いadminMe結果で
   }
 });
 
+it('再起動後も永続世代とシーズンが一致する管理操作だけを照合する', () => {
+  const key = adminBoardScope('s2-b0123456789abcdef-m4-e7');
+  expect(adminBoardScope('s2-b1123456789abcdef-m0-e7')).toEqual(key);
+  expect(adminBoardScope('s2-b1123456789abcdef-m0-e8')).not.toEqual(key);
+  expect(adminBoardScope('s3-b1123456789abcdef-m0-e7')).not.toEqual(key);
+  expect(adminBoardScope('s2-binvalid-m0-e7')).not.toEqual(key);
+});
+
 it('地図から管理画面を開いて再認証し、戻っても結果不明のAP・手動Tickを同じIDで照合する', async () => {
   vi.useFakeTimers();
   const doc = new FakeDocument();
@@ -677,9 +685,42 @@ it('地図から管理画面を開いて再認証し、戻っても結果不明�
     await click('+2勢力生成');
     expect(seed).toHaveBeenCalledTimes(2);
     expect(seed.mock.calls[1][0].operation_id).toBe(firstSeedOpId);
+    expect(seed.mock.calls[1][0].lookup_only).toBe(true);
     await click('+2勢力生成');
     expect(seed).toHaveBeenCalledTimes(3);
     expect(seed.mock.calls[2][0].operation_id).not.toBe(firstSeedOpId);
+    // 画面Aの成功がBの照会より遅れても、Bの503後にCで同じIDを使用する。
+    for (const capture of [false, true]) {
+      let finish!: () => void;
+      let fail!: () => void;
+      const first = new Promise<void>(resolve => { finish = resolve; });
+      const second = new Promise<never>((_, reject) => { fail = () => reject(new ApiError(503, '停止中')); });
+      const shoot = vi.spyOn(api, 'adminCaptureTimelapse');
+      if (capture) {
+        shoot.mockImplementationOnce(async () => { await first; return { ok: true, tick_number: 6 }; })
+          .mockImplementationOnce(() => second).mockResolvedValue({ ok: true, tick_number: 6, replayed: true });
+      } else {
+        seed.mockClear().mockImplementationOnce(async () => {
+          await first;
+          return { ok: true, created_count: 2, placed_cores: 2, factions: [] };
+        }).mockImplementationOnce(() => second);
+      }
+      const run = async () => {
+        await open(!capture);
+        await open(capture);
+        if (capture) { void forms.map.mock.lastCall![0].onCaptureTimelapse(); }
+        else await click('+2勢力生成');
+      };
+      await run();
+      await run();
+      await act(async () => { finish(); await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { fail(); await vi.advanceTimersByTimeAsync(0); });
+      await run();
+      const ids = capture ? shoot.mock.calls.map(call => call[1]) : seed.mock.calls.map(call => call[0].operation_id);
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+      shoot.mockRestore();
+    }
     // 確定直後の再取得で失効し、実行結果を表示できなかった場合も再認証後に照合する。
     await open(true);
     forms.login.mockClear();

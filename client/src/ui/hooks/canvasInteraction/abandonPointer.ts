@@ -1,6 +1,6 @@
 import { collectFactionCellKeysInRect } from '../../../shared/cession';
 import { BoardGLRenderer } from '../../../renderer/glRenderer';
-import { rasterizeLine } from '../../../shared/autoPaint';
+import { strokeSegment } from './strokeSegment';
 import { cellKey } from '../../../shared/multiPaint';
 import { CELL_BYTES, UserProfile } from '../../../shared/protocol';
 import { sabTrySnapshotRead, SharedBoardBuffers } from '../../../shared/sab';
@@ -117,8 +117,8 @@ export function handleAbandonPointerDown(
   }
 
   const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-  const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
-  const by = Math.max(0, Math.min(bh - 1, rawPos.y));
+  const bx = rawPos.x;
+  const by = rawPos.y;
   const inBoard = rawPos.x >= 0 && rawPos.x < bw && rawPos.y >= 0 && rawPos.y < bh;
 
   if (tool === 'rect') {
@@ -159,6 +159,7 @@ export function handleAbandonPointerDown(
       pointerId: e.pointerId,
       mode: strokeMode,
       visited,
+      cameraVersion: renderer.cameraVersion,
       lastX: bx,
       lastY: by,
       isTouch: e.pointerType !== 'mouse',
@@ -190,11 +191,9 @@ export function handleAbandonPointerMove(
       deps.requestOverlayRedraw();
       return true;
     }
-    const bw = deps.stateRef.current.boardWidth;
-    const bh = deps.stateRef.current.boardHeight;
     const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-    const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
-    const by = Math.max(0, Math.min(bh - 1, rawPos.y));
+    const bx = rawPos.x;
+    const by = rawPos.y;
     if (rectDrag.curX !== bx || rectDrag.curY !== by) {
       rectDrag.curX = bx;
       rectDrag.curY = by;
@@ -219,12 +218,14 @@ export function handleAbandonPointerMove(
     const buf = deps.buffersRef.current;
     if (buf && bw > 0 && bh > 0 && myFid > 0 && deps.abandonSelectedKeysRef && deps.syncAbandonSelectedKeys) {
       const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-      const tx = Math.max(0, Math.min(bw - 1, rawPos.x));
-      const ty = Math.max(0, Math.min(bh - 1, rawPos.y));
+      const tx = rawPos.x;
+      const ty = rawPos.y;
       if (tx !== stroke.lastX || ty !== stroke.lastY) {
         stroke.movedCell = true;
       }
-      const pts = rasterizeLine(stroke.lastX, stroke.lastY, tx, ty);
+      const pts = stroke.cameraVersion === renderer.cameraVersion
+        ? strokeSegment(stroke.lastX, stroke.lastY, tx, ty, bw, bh) : [rawPos];
+      stroke.cameraVersion = renderer.cameraVersion;
       stroke.lastX = tx;
       stroke.lastY = ty;
       const candidateKeys: number[] = [];
@@ -282,8 +283,8 @@ export function handleAbandonPointerUp(deps: AbandonPointerDeps, e: PointerEvent
       deps.syncAbandonSelectedKeys
     ) {
       const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-      const bx = Math.max(0, Math.min(bw - 1, rawPos.x));
-      const by = Math.max(0, Math.min(bh - 1, rawPos.y));
+      const bx = rawPos.x;
+      const by = rawPos.y;
       const snap = sabTrySnapshotRead(buf.ctrl, () =>
         collectFactionCellKeysInRect(
           buf.rawCells, buf.boardWidth, rectDrag.startX, rectDrag.startY, bx, by,

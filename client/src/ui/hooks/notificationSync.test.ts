@@ -1661,6 +1661,27 @@ it.each(['同じ申請', '別の対象', '別の範囲', 'タブ内限定', '既
   }
 );
 
+it('同じ相手の再提案は履歴がWSより先着しても新しい提案だけ未読で残る', async () => {
+  const user = { id: 1, faction_id: 1, logout_id: 'displayed', permissions: { can_ceasefire: true } };
+  const c = setup({ user: user as never, stateRef: {
+    current: { user, season: { season_id: 1 }, diplomacy: { ceasefire_proposals: [] } },
+  } as never });
+  const row = { id: 5, kind: 'ceasefire', title: '停戦提案', message: '同文',
+    created_at: new Date().toISOString(), action_kind: 'ceasefire_offer' as const, action_target_id: 3 };
+  const receive = (id: number) => c.pushNotification('ceasefire', row.title, row.message, 'info', {
+    actionKind: 'ceasefire_offer', actionTargetId: 3, ceasefireProposalId: id, skipToast: true,
+  });
+  receive(1);
+  vi.mocked(api.listNotifications).mockResolvedValue({ season_id: 1, unread_count: 1, items: [
+    { ...row, id: 6, proposal_id: 2, read: false }, { ...row, proposal_id: 1, read: true },
+  ] });
+  c.handleCeasefireResponded(3, false, 1);
+  await vi.mocked(api.listNotifications).mock.results.at(-1)!.value;
+  expect(receive(2)).toBe('srv:6');
+  expect(c.notificationsRef.current.map(n => [n.ceasefireProposalId, n.read])).toEqual([[2, false], [1, true]]);
+  expect(api.markNotificationsRead).not.toHaveBeenCalled();
+});
+
 it('同じ相手からの別の停戦提案を既読にしない', () => {
   const c = setup();
   for (const id of [1, 2]) {
@@ -2043,4 +2064,45 @@ it.each([true, false])('履歴の強制更新503を同じ本人だけ再試行�
   if (!switched) expect(c.notificationsRef.current).toEqual(expect.arrayContaining([
     expect.objectContaining({ title: '送金', message: '100', read: false }),
   ]));
+});
+
+it('本文なしの連続通知でも進行中の一覧を表示してから後続を一度だけ取得する', async () => {
+  const user = { id: 1, permissions: {}, logout_id: 'displayed', faction_id: 2 };
+  const stateRef = { current: { user, season: { season_id: 1 }, diplomacy: {} } };
+  const c = setup({ stateRef: stateRef as never });
+  const result = (count: number) => ({ season_id: 1, unread_count: count,
+    items: Array.from({ length: count }, (_, id) => ({ id: id + 1, title: '送金', message: String(id),
+      kind: 'info', created_at: new Date().toISOString(), read: false, action_kind: null, action_target_id: null })) });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(api.listNotifications).mockImplementationOnce(async () => { await gate; return result(1); })
+    .mockResolvedValueOnce(result(3));
+  const first = c.fetchServerNotifications();
+  for (let i = 0; i < 3; i++) {
+    c.scheduleNotifReconnectFetch('refresh');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.listNotifications).toHaveBeenCalledOnce();
+  }
+  release();
+  await first;
+  expect(c.notificationsRef.current).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(c.notificationsRef.current).toHaveLength(3);
+  expect(api.listNotifications).toHaveBeenCalledTimes(2);
+});
+
+it('支払要求の履歴が先着したら既読化せず外交の更新をまとめて依頼する', async () => {
+  const refresh = vi.fn();
+  const user = { id: 1, faction_id: 1, logout_id: 'displayed', permissions: { is_leader: true } };
+  const c = setup({ user: user as never, onNeedActionableListRefreshRef: { current: refresh },
+    stateRef: { current: { user, season: { season_id: 1 }, diplomacy: {} } } as never });
+  vi.mocked(api.listNotifications).mockResolvedValue({ season_id: 1, unread_count: 2,
+    items: [8, 9].map(id => ({ id, kind: 'diplomacy', title: 'ポイント要求', message: '要求',
+      created_at: new Date().toISOString(), action_kind: 'point_request' as const,
+      action_target_id: 3, proposal_id: id, read: false })) });
+  await c.fetchServerNotifications();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledWith({ joinRequest: false, diplomacy: true, pointRequest: true });
+  expect(c.notificationsRef.current.every(n => !n.read && n.pointProposalId === n.serverId)).toBe(true);
+  expect(api.markNotificationsRead).not.toHaveBeenCalled();
 });
