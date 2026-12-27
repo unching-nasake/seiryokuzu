@@ -587,6 +587,7 @@ function withLargeBoard(sab: boolean, check: (ctx: {
   requests: number[];
   setAp: (ap: number, rerender?: boolean) => void;
   setSupport: (enabled: boolean) => void;
+  connect: () => { sent: number[]; reconnect: () => void; raiseCost: () => void };
   addToast: ReturnType<typeof vi.fn>;
 }) => void) {
   vi.useFakeTimers();
@@ -600,18 +601,24 @@ function withLargeBoard(sab: boolean, check: (ctx: {
       if (msg.type === 'planMultiSelect') requests.push(msg.requestId);
     },
   };
-  const user = { faction_id: 1, ap: 20, permissions: { can_recolor: true } };
+  const user = { id: 7, logout_id: 'a', faction_id: 1, ap: 20, permissions: { can_recolor: true } };
   const state = {
-    user, boardWidth: 1000, boardHeight: 500, actionMode: 0, multiSupport: true, season: { phase: 'active' },
+    user, boardWidth: 1000, boardHeight: 500, actionMode: 0, multiSupport: true, myWarSet: new Set<number>(),
+    season: { phase: 'active', cost_config: { ...DEFAULT_COST_CONFIG, reinforce_cost: 1 } },
     diplomacy: { wars: [] }, factions: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, initial_core_used: 0 })),
   };
   vi.stubGlobal('self', { crossOriginIsolated: sab });
   const buffers = createBoardBuffers(1000, 500);
   buffers.rawCells[1001 * CELL_BYTES] = 1;
+  const sent: number[] = [];
   const deps = {
     user, actionMode: 0, seasonPhase: 'active', stateRef: { current: state },
     sentActionQueueRef: { current: [] },
-    wsConnectedRef: { current: false },
+    wsConnectedRef: { current: false }, wsGenRef: { current: 1 },
+    nextActionIdRef: { current: 0 }, unmountedRef: { current: false },
+    netWorkerRef: { current: { postMessage(msg: { type: string; x: number }) {
+      if (msg.type === 'sendAction') sent.push(msg.x);
+    } } },
     logicWorkerRef: { current: worker }, buffersRef: { current: buffers }, boardSyncedRef: { current: true },
     timelapseModeRef: { current: false }, autoPaintEditActiveRef: { current: false },
     selectedInfoRef: { current: null }, notifyInspectListeners: vi.fn(), setSelectedCell: vi.fn(),
@@ -638,6 +645,17 @@ function withLargeBoard(sab: boolean, check: (ctx: {
     expect(buffers.sabEnabled).toBe(sab);
     check({
       current: () => controller, buffers, requests, addToast: deps.addToast,
+      connect() {
+        deps.wsConnectedRef.current = true;
+        return {
+          sent,
+          reconnect() { deps.wsGenRef.current++; },
+          raiseCost() {
+            state.season.cost_config = { ...state.season.cost_config, reinforce_cost: 10 };
+            act(() => render(h(Host, {}), host));
+          },
+        };
+      },
       setSupport(enabled) {
         state.multiSupport = enabled;
         act(() => render(h(Host, {}), host));
@@ -789,6 +807,74 @@ it('実行可能な複数塗りは連続再見積の予約中・応答待ちも�
     expect(addToast).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each([
+  '同条件', 'SAB同条件', '停戦', '保護', '値上げ', '設定変更', '再接続', '盤面変更', '選択変更',
+  '新規開戦', '開戦確認後の値上げ', '開戦確認後の停戦', '開戦確認後の同条件',
+])(
+  '接続中の再見積もりでは最新の全選択を検証して一度だけ開始する（%s）', scenario => {
+    withLargeBoard(scenario === 'SAB同条件', ({ current, buffers, requests, connect }) => {
+      const { sent, reconnect, raiseCost } = connect();
+      const war = scenario.startsWith('開戦確認後');
+      const two = scenario.endsWith('停戦') || scenario === '保護';
+      const cells = two ? [1, 2] : [1];
+      for (const x of cells) {
+        setBoardCell(buffers.rawCells, 1000, x, 1, { terrain: 1, factionId: 1, layers: 1 });
+      }
+      const plan = {
+        ...current().multiSelectPlan!, skipped: [], totalCostAp: cells.length,
+        warTargets: war ? [{ factionId: 3, cellCount: 1, totalCostAp: 1 }] : [],
+        executable: cells.map((x, order) => ({
+          x, y: 1, key: 1000 + x, kind: 'reinforce' as const, colorId: null, costAp: 1,
+          startLayers: 1, isEnclave: false, coreDistance: 0, coreDistanceAddedAp: 0,
+          targetFactionId: 1, needsWarConfirm: false, order,
+        })),
+      };
+      const refresh = () => act(() => current().scheduleMultiSelectPlanRef.current());
+      if (two) act(() => { current().addMultiSelectCells([{ x: 2, y: 1 }]); });
+      else refresh();
+      vi.advanceTimersByTime(50);
+      const old = requests.at(-1)!;
+      act(() => { expect(current().applyMultiSelectPlanResult(old, plan)).toBe(true); });
+      if (two) setBoardCell(buffers.rawCells, 1000, 2, 1, { terrain: 1, factionId: 3, layers: 1 });
+      if (buffers.ctrl) Atomics.add(buffers.ctrl, 0, 2);
+      else buffers.fallbackRev!++;
+      refresh();
+      const click = () => {
+        if (war) void current().runMultiSelectBatch(plan, {
+          mode: 0, colorId: 1, approvedWarFactionIds: new Set([3]),
+        });
+        else current().handleRequestExecuteMultiSelect();
+      };
+      click();
+      click();
+      expect(current().multiSelectPlanPending).toBe(false);
+      vi.advanceTimersByTime(50);
+      const id = requests.at(-1)!;
+      expect(id).not.toBe(old);
+      expect(current().applyMultiSelectPlanResult(old, plan)).toBe(false);
+      expect(sent).toEqual([]);
+      if (scenario === '再接続') reconnect();
+      if (scenario === '盤面変更') buffers.fallbackRev!++;
+      if (scenario === '設定変更') {
+        raiseCost();
+        expect(current().multiSelectPlanPendingRef.current).toBe(true);
+        current().handleRequestExecuteMultiSelect();
+      }
+      if (scenario === '選択変更') act(() => current().clearMultiSelectCells());
+      const latest = two
+        ? { ...plan, executable: plan.executable.slice(0, 1), totalCostAp: 1,
+            skipped: [{ key: 1002, x: 2, y: 1, reason: scenario }] }
+        : scenario.endsWith('値上げ') ? { ...plan, totalCostAp: 10 }
+        : scenario === '新規開戦' ? { ...plan, warTargets: [{ factionId: 3, cellCount: 1, totalCostAp: 1 }] }
+        : { ...plan };
+      act(() => { current().applyMultiSelectPlanResult(id, latest); });
+      expect(current().applyMultiSelectPlanResult(id, plan)).toBe(false);
+      expect(sent).toEqual(scenario.endsWith('同条件') ? [1] : []);
+      if (two) expect(current().multiSelectCellsRef.current.size).toBe(2);
+    });
+  }
+);
 
 it('塗れないマスがある場合は150msで再見積を送り、最新の応答まで表示を保持して操作を止める', () => {
   vi.useFakeTimers();

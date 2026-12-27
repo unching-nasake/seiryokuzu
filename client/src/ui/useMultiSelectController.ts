@@ -18,7 +18,7 @@ import {
   resolveMultiSelectMaxCells,
 } from '../shared/multiPaint';
 import { ActionMode, CELL_BYTES, DEFAULT_INITIAL_CORE_QUOTA, MAX_LAYERS } from '../shared/protocol';
-import { sabTrySnapshotRead } from '../shared/sab';
+import { sabLoadSeq, sabTrySnapshotRead } from '../shared/sab';
 import { playSelectSound } from '../shared/sound';
 import {
   BatchActionOutcome,
@@ -333,10 +333,44 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   }, [pricedPlan, actionMode, availableAp]);
   const multiSelectPlanRef = useRef<MultiSelectPlan | null>(null);
   multiSelectPlanRef.current = multiSelectPlan;
+  const renderedPlanRef = useRef(multiSelectPlan);
+  renderedPlanRef.current = multiSelectPlan;
   const [multiSelectPlanPending, setMultiSelectPlanPending] = useState<boolean>(false);
   const multiSelectPlanPendingRef = useRef<boolean>(false);
   multiSelectPlanPendingRef.current = multiSelectPlanPending;
   const multiSelectPlanReqIdRef = useRef<number>(0);
+  // 表示用の pending と、全選択の検証が完了した世代を分ける。
+  const validatedRequestRef = useRef(-1);
+  const pendingStartRef = useRef<((latest: MultiSelectPlan) => void) | null>(null);
+  const captureGeneration = useCallback((checkPlanInputs = true) => {
+    const board = buffersRef.current;
+    const seq = board?.ctrl ? sabLoadSeq(board.ctrl) : board?.fallbackRev;
+    const wsGen = wsGenRef?.current;
+    const conn = wsConnIdRef?.current;
+    const sync = boardSyncConnSeqRef?.current;
+    const cur = stateRef.current;
+    const actor = cur.user;
+    const rules = planRulesKey(cur.season);
+    return () => {
+      const now = stateRef.current;
+      return board === buffersRef.current &&
+        (board?.ctrl ? (seq! & 1) === 0 && seq === sabLoadSeq(board.ctrl) : seq === board?.fallbackRev) &&
+        wsGen === wsGenRef?.current && conn === wsConnIdRef?.current && sync === boardSyncConnSeqRef?.current &&
+        actor?.id === now.user?.id && actor?.logout_id === now.user?.logout_id &&
+        actor?.faction_id === now.user?.faction_id && rules === planRulesKey(now.season) &&
+        (!checkPlanInputs || (cur.factions === now.factions &&
+          cur.diplomacy.wars === now.diplomacy.wars && cur.diplomacy.truces === now.diplomacy.truces &&
+          cur.diplomacy.alliances === now.diplomacy.alliances &&
+          cur.diplomacy.protectorates === now.diplomacy.protectorates &&
+          cur.diplomacy.campaigns === now.diplomacy.campaigns &&
+          actor?.permissions.can_declare_war === now.user?.permissions.can_declare_war &&
+          actor?.permissions.can_recolor === now.user?.permissions.can_recolor)) &&
+        cur.multiSupport === now.multiSupport && cur.actionMode === now.actionMode &&
+        cur.selectedColorId === now.selectedColorId;
+    };
+  }, [buffersRef, stateRef, wsGenRef, wsConnIdRef, boardSyncConnSeqRef]);
+  const requestedGenerationRef = useRef<() => boolean>(() => false);
+  const validatedGenerationRef = useRef<() => boolean>(() => false);
   const multiSelectInputVersionRef = useRef<number>(0);
   const multiSelectSelectionGenRef = useRef<number>(0);
   const multiSelectPlanReqInputVersionRef = useRef<number>(-1);
@@ -374,6 +408,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectInputVersionRef.current += 1;
     multiSelectSelectionGenRef.current += 1;
     multiSelectPlanVersionRef.current = -1;
+    pendingStartRef.current = null;
     multiSelectPlanReqIdRef.current += 1;
     multiSelectPlanRef.current = null;
     if (multiSelectCellsRef.current.size > 0) {
@@ -387,6 +422,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       multiSelectSelectionGenRef.current += 1;
     }
     multiSelectPlanVersionRef.current = -1;
+    pendingStartRef.current = null;
     multiSelectPlanReqIdRef.current += 1;
     multiSelectPlanRef.current = null;
     if (!multiSelectRunningRef.current && multiSelectCellsRef.current.size > 0) {
@@ -682,6 +718,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
 
   useEffect(() => {
     return () => {
+      pendingStartRef.current = null;
       if (multiSelectPlanTimerRef.current !== null) {
         window.clearTimeout(multiSelectPlanTimerRef.current);
         multiSelectPlanTimerRef.current = null;
@@ -818,6 +855,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       if (!readyForPlan(stateRef.current.actionMode)) return;
       const worker = logicWorkerRef.current;
       if (!worker || !multiSelectActiveRef.current || multiSelectRunningRef.current) {
+        pendingStartRef.current = null;
         if (!worker) {
           multiSelectPlanRef.current = null;
           setMultiSelectPlan(null);
@@ -872,6 +910,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         debtState.known && debtState.debtX100 > 0 && debtState.expiresAtMs > nowDebtMs
           ? debtState.debtX100
           : 0;
+      requestedGenerationRef.current = captureGeneration();
       requestedRulesRef.current = planRulesKey(cur.season);
       worker.postMessage({
         type: 'planMultiSelect',
@@ -908,7 +947,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         discountDebtKnown: debtState.known,
       });
     }, delayMs);
-  }, [logicWorkerRef, requestOverlayRedraw, stateRef]);
+  }, [captureGeneration, logicWorkerRef, requestOverlayRedraw, stateRef]);
   scheduleMultiSelectPlanRef.current = scheduleMultiSelectPlan;
 
   const applyMultiSelectPlanResult = useCallback(
@@ -917,20 +956,33 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       if (multiSelectPlanReqInputVersionRef.current !== multiSelectInputVersionRef.current) {
         return false;
       }
+      if (validatedRequestRef.current === requestId) return false;
+      if (stateRef.current.actionMode === 0 && !requestedGenerationRef.current()) {
+        pendingStartRef.current = null;
+        scheduleMultiSelectPlanRef.current();
+        return false;
+      }
+      validatedRequestRef.current = requestId;
+      validatedGenerationRef.current = requestedGenerationRef.current;
       approvedRulesRef.current = requestedRulesRef.current;
       multiSelectPlanRef.current = plan;
       multiSelectPlanVersionRef.current = multiSelectPlanReqInputVersionRef.current;
       setMultiSelectPlan(plan);
       multiSelectPlanPendingRef.current = false;
       setMultiSelectPlanPending(false);
+      const resume = pendingStartRef.current;
+      pendingStartRef.current = null;
+      resume?.(plan);
       return true;
     },
-    []
+    [stateRef]
   );
 
   const applyMultiSelectPlanFailed = useCallback(
     (requestId: number): boolean => {
-      if (requestId !== multiSelectPlanReqIdRef.current) return false;
+      if (requestId !== multiSelectPlanReqIdRef.current || validatedRequestRef.current === requestId) return false;
+      pendingStartRef.current = null;
+      multiSelectPlanReqIdRef.current += 1;
       multiSelectPlanRef.current = null;
       setMultiSelectPlan(null);
       multiSelectPlanPendingRef.current = false;
@@ -964,6 +1016,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     diplomacyAlliances,
     campaigns,
     diplomacyTruces,
+    stateRef.current.diplomacy.protectorates,
     seasonPhase,
     seasonCostConfig,
     rulesKey,
@@ -1156,6 +1209,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectSelectionGenRef.current += 1;
     unknownBatchCellsRef.current.clear();
     multiSelectPlanVersionRef.current = -1;
+    pendingStartRef.current = null;
     multiSelectPlanReqIdRef.current += 1;
     multiSelectRectDragRef.current = null;
     multiSelectCellStrokeRef.current = null;
@@ -1185,6 +1239,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectSelectionGenRef.current += 1;
     unknownBatchCellsRef.current.clear();
     multiSelectPlanVersionRef.current = -1;
+    pendingStartRef.current = null;
     multiSelectPlanReqIdRef.current += 1;
     multiSelectRectDragRef.current = null;
     multiSelectCellStrokeRef.current = null;
@@ -1324,7 +1379,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   );
 
   const runMultiSelectBatch = useCallback(
-    (
+    function start(
       plan: MultiSelectPlan,
       opts: {
         mode: ActionMode;
@@ -1333,7 +1388,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         expectedActor?: BatchWarActor;
         approvedWarScopes?: ReadonlyMap<number, import('../shared/diplomacy').WarScope>;
       }
-    ) => {
+    ): Promise<void> {
       if (guardGlContextAction(glContextStatusRef?.current, addToast)) return Promise.resolve();
       if ((boardSyncedRef && !boardSyncedRef.current) || !readyForPlan(opts.mode)) {
         addToast('盤面を同期中です。同期完了後に再度お試しください', 'info');
@@ -1352,6 +1407,38 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         scheduleMultiSelectPlan();
         addToast('設定が変更されました。新しい見積もりを確認してください', 'info');
         return Promise.resolve();
+      }
+      if (opts.mode === 0) {
+        const displayed = multiSelectPlanRef.current;
+        if (!displayed || displayed.skipped.length || !multiSelectActiveRef.current ||
+            multiSelectRunningRef.current || timelapseModeRef.current) return Promise.resolve();
+        const withoutWar = displayed.warTargets.length > 0 && opts.approvedWarFactionIds.size === 0;
+        const approved = withoutWar ? displayed.withoutWar : displayed;
+        if (!approved || approved.executable !== plan.executable || approved.totalCostAp !== plan.totalCostAp ||
+            (withoutWar && displayed.withoutWar?.blockedCount) ||
+            (!withoutWar && !sameBatchWarTargets(opts.approvedWarFactionIds, displayed.warTargets))) {
+          return Promise.resolve();
+        }
+        const waiting = validatedRequestRef.current !== multiSelectPlanReqIdRef.current;
+        if (wsConnectedRef.current && (waiting || !validatedGenerationRef.current())) {
+          if (!waiting) scheduleMultiSelectPlan();
+          // 実行経路を問わず一度だけ保留。選択変更・失敗時は破棄し、旧応答では再開しない。
+          const stillCurrent = captureGeneration(false);
+          pendingStartRef.current = latest => {
+            if (!stillCurrent() || !wsConnectedRef.current || !validatedGenerationRef.current()) return;
+            const next = withoutWar ? latest.withoutWar : latest;
+            if (!next || latest.skipped.length || (withoutWar && latest.withoutWar?.blockedCount) ||
+                latest.targetLayers !== displayed.targetLayers ||
+                next.totalCostAp !== plan.totalCostAp ||
+                JSON.stringify(latest.warTargets) !== JSON.stringify(displayed.warTargets) ||
+                JSON.stringify(next.executable) !== JSON.stringify(plan.executable)) {
+              addToast('塗れるマスや費用が変わりました。新しい見積もりを確認してください', 'info');
+              return;
+            }
+            void start(withoutWar ? { ...latest, ...next, warTargets: [] } : latest, opts);
+          };
+          return Promise.resolve();
+        }
       }
       return executeMultiSelectBatch(
         {
@@ -1430,6 +1517,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       requestOverlayRedraw,
       scheduleMultiSelectPlan,
       invalidateMultiSelectPlan,
+      captureGeneration,
       scheduleBatchEndRecovery,
       sentActionQueueRef,
       stateRef,
@@ -1457,6 +1545,8 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       return;
     }
     const plan = multiSelectPlanRef.current;
+    // Worker 応答から再描画までの間に、新しい金額を未表示のまま承認しない。
+    if (plan !== renderedPlanRef.current) return;
     const cur = stateRef.current;
     if (!plan || plan.executable.length === 0) {
       addToast('実行可能なマスがありません', 'info');
@@ -1551,7 +1641,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       timelapseMode ||
       actionMode !== pendingBatchWar.mode ||
       !sameBatchWarActor(pendingBatchWar, user) ||
-      (!multiSelectPlanPending && (!multiSelectPlan || multiSelectPlan.warTargets.length === 0))
+      (!multiSelectPlanPending && (!multiSelectPlan || multiSelectPlan.skipped.length > 0 || multiSelectPlan.warTargets.length === 0))
     ) {
       setPendingBatchWar(null);
     } else if (!multiSelectPlanPending && multiSelectPlan &&
