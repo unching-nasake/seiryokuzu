@@ -1,3 +1,4 @@
+import { developmentSequence } from '../shared/developmentSequence';
 import { developmentSynced } from '../renderer/mapDevelopment';
 import { BatchWarActor, batchWarTargetIds, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -762,6 +763,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   }, []);
   rejectAllBatchWaitersRef.current = rejectAllBatchWaiters;
 
+  const currentDevelopmentPlan = (plan: MultiSelectPlan) => {
+    const cells = buffersRef.current?.devCells;
+    const sequence = cells && developmentSequence(cells);
+    return sequence ? Atomics.load(sequence, 0) === plan.developmentSeq : plan.developmentSeq === undefined;
+  };
+
   const readyForPlan = (mode: ActionMode) => mode !== 2 ||
     (boardSyncedRef?.current && developmentSynced(buffersRef.current?.devCells, wsGenRef.current, boardSyncConnSeqRef?.current));
 
@@ -957,7 +964,8 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         return false;
       }
       if (validatedRequestRef.current === requestId) return false;
-      if (stateRef.current.actionMode === 0 && !requestedGenerationRef.current()) {
+      if ((stateRef.current.actionMode === 2 && (!readyForPlan(2) || !currentDevelopmentPlan(plan))) ||
+          (stateRef.current.actionMode === 0 && !requestedGenerationRef.current())) {
         pendingStartRef.current = null;
         scheduleMultiSelectPlanRef.current();
         return false;
@@ -1400,6 +1408,10 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         multiSelectPlanPendingRef.current ||
         multiSelectPlanVersionRef.current !== multiSelectInputVersionRef.current
       ) {
+        return Promise.resolve();
+      }
+      if (opts.mode === 2 && !currentDevelopmentPlan(plan)) {
+        scheduleMultiSelectPlan();
         return Promise.resolve();
       }
       if (approvedRulesRef.current !== planRulesKey(stateRef.current.season)) {

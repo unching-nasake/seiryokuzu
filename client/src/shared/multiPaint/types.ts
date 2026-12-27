@@ -155,6 +155,7 @@ export interface MultiSelectWithoutWarPlan {
 }
 
 export interface MultiSelectPlan {
+  developmentSeq?: number;
   executable: MultiSelectPlannedItem[];
   alreadySatisfied?: MultiSelectSatisfiedItem[];
   skipped: MultiSelectSkippedItem[];

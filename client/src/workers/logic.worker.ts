@@ -66,6 +66,7 @@ import {
   readCellAssimilationTicks,
   readCellOldCoreTtl,
 } from '../shared/protocol';
+import { developmentSequence } from '../shared/developmentSequence';
 import { MAX_BOARD_SIZE, sabLoadSeq, sabTrySnapshotRead, sabTrySnapshotReadWithSeq } from '../shared/sab';
 import {
   CHUNK_SIZE,
@@ -1358,6 +1359,9 @@ function buildEmptyMultiPlan(): MultiSelectPlan {
   };
 }
 
+// 選択セルだけをコピーし、同寸の作業領域を再利用する。
+let planDevCells = new Uint8Array(0);
+
 function executePlanMultiSelect(
   msg: Extract<LogicInbound, { type: 'planMultiSelect' }>
 ): { status: 'ok'; plan: MultiSelectPlan } | { status: 'busy' } {
@@ -1387,6 +1391,17 @@ function executePlanMultiSelect(
       protectedMap.set(p.factionId, p.remainingTicks);
     }
   }
+  const sequence = msg.mode === 2 && devCells ? developmentSequence(devCells) : null;
+  const before = sequence ? Atomics.load(sequence, 0) : undefined;
+  if (sequence && devCells && before !== undefined) {
+    if (before & 1) return { status: 'busy' };
+    if (planDevCells.length !== devCells.length) planDevCells = new Uint8Array(devCells.length);
+    for (const { x, y } of msg.cells) {
+      const key = y * bw + x;
+      planDevCells[key] = devCells[key];
+    }
+    if (Atomics.add(sequence, 0, 0) !== before) return { status: 'busy' };
+  }
   const plan = planMultiSelectExecution(
     scanCells,
     bw,
@@ -1412,7 +1427,7 @@ function executePlanMultiSelect(
       costConfig: msg.costConfig,
       maxLayers: msg.maxLayers,
       maxDevelopment: msg.maxDevelopment,
-      devCells: devCells ?? undefined,
+      devCells: sequence ? planDevCells : devCells ?? undefined,
       targetLayers: msg.targetLayers,
       initialCoreRemaining: msg.initialCoreRemaining,
       allyInitialCoreRemaining: msg.allyInitialCoreRemaining,
@@ -1437,6 +1452,7 @@ function executePlanMultiSelect(
     (x, y, fid) => nearestCoreDistance(scanCells, bw, bh, x, y, fid),
     bh
   );
+  if (before !== undefined) plan.developmentSeq = before;
   return { status: 'ok', plan };
 }
 

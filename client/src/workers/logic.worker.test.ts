@@ -88,6 +88,37 @@ async function setupLogicWorker(boardSize: number, raw: Uint8Array, height = boa
 }
 
 describe('logic.worker inspectCell', () => {
+  it.each([true, false])('開発見積もりに一括更新途中の値を混ぜない SAB=%s', async sab => {
+    vi.useFakeTimers();
+    try {
+      const raw = new Uint8Array(4 * CELL_BYTES);
+      for (const x of [0, 1]) setBoardCell(raw, 2, x, 0, { factionId: 1, isCore: true });
+      const { mockSelf } = await setupLogicWorker(2, raw);
+      const send = (data: object) => mockSelf.onmessage!({ data } as MessageEvent);
+      const dev = sab ? new Uint8Array(new SharedArrayBuffer(8), 0, 4) : new Uint8Array(4);
+      send({ type: 'init', boardWidth: 2, boardHeight: 2, rawCellsBuffer: raw.buffer,
+        devCellsBuffer: dev.buffer, skipInitialLabels: true });
+      send({ type: 'devReady', ready: true });
+      const seq = sab ? new Int32Array(dev.buffer, 4) : null;
+      dev.set([2, 1]);
+      if (seq) Atomics.store(seq, 0, 1);
+      else dev[1] = 2;
+      mockSelf.postMessage.mockClear();
+      send({ type: 'planMultiSelect', requestId: 1, mode: 2, myFactionId: 1, isLoggedIn: true,
+        phase: 'active', warFactionIds: [], cells: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
+        maxDevelopment: 5, targetLayers: 3, availableAp: 1000 });
+      if (seq) {
+        expect(mockSelf.postMessage).not.toHaveBeenCalled();
+        dev[1] = 2;
+        Atomics.store(seq, 0, 2);
+        vi.runOnlyPendingTimers();
+      }
+      expect(mockSelf.postMessage.mock.calls.at(-1)?.[0].plan).toMatchObject({
+        totalActionCount: 2, totalCostAp: 200, ...(sab ? { developmentSeq: 2 } : {}),
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
   it('同期待ちの開発度を伏せ、正式Lv2→3で費用も同時に更新する', async () => {
     const raw = new Uint8Array(4 * CELL_BYTES);
     setBoardCell(raw, 2, 0, 0, { factionId: 1, isCore: true, layers: 10 });
