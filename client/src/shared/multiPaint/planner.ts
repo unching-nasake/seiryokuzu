@@ -699,7 +699,9 @@ export function planMultiSelectExecution(
     if (virtualAcquired.has(key)) return virtualAllies.get(key) ?? params.myFactionId;
     const off = key * CELL_BYTES;
     if (!(rawCells[off] & 1)) return 0;
-    return rawCells[off + 4] | (rawCells[off + 5] << 8);
+    const fid = rawCells[off + 4] | (rawCells[off + 5] << 8);
+    // 未選択の残存領も滅亡時に中立化し、共同港の敵接触として再利用しない。
+    return extinct.has(fid) ? 0 : fid;
   };
 
   const isCoreCell = (key: number): boolean =>
@@ -1652,10 +1654,10 @@ export function planMultiSelectExecution(
       reevaluateUnsuppliedCandidatesForNewPortSea(params.myFactionId, openedOwnSeas);
       openedOwnSeas.clear();
     }
-    if (remainingCount === 0) return;
+    if (remainingCount === 0 && !needsFinalSupply()) return;
     // 先行手で非戦争勢力を攻撃した場合は、サーバーと同じ自動参戦条件で仮想戦役・交戦関係・海上補給を更新する
     if (
-      chosen.needsWarConfirm &&
+      remainingCount > 0 && chosen.needsWarConfirm &&
       chosen.targetFactionId > 0 &&
       !declaredWars.has(chosen.targetFactionId)
     ) {
@@ -1768,11 +1770,11 @@ export function planMultiSelectExecution(
             warAdjMap.delete(chosen.targetFactionId);
           }
         }
-        rebuildFrontier();
+        if (remainingCount > 0) rebuildFrontier();
         return;
       }
     }
-    enqueueAdjacentNeighbors(chosen.x, chosen.y);
+    if (remainingCount > 0) enqueueAdjacentNeighbors(chosen.x, chosen.y);
   };
 
   let prevOrigIdx = -1;
