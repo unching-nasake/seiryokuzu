@@ -220,7 +220,7 @@ impl AppState {
                         })
                         .collect();
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
-                for (war_id, sender, recipient, raw_terms, signed_pairs, unchanged) in due_conditional_rows {
+                for (war_id, sender, recipient, raw_terms, signed_pairs, unchanged, ..) in due_conditional_rows {
                     if !unchanged && raw_terms != "[]" { continue; }
                     let pairs = if war_id == 0 {
                         vec![(sender.min(recipient), sender.max(recipient))]

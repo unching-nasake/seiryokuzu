@@ -1774,6 +1774,14 @@ async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
             sqlx::query("UPDATE alliance_members SET designated=(faction_id=3) WHERE alliance_id=1")
                 .execute(&state.pool).await.unwrap();
         }
+        state.init_vapid_keys().await.unwrap();
+        let mut push = state.take_push_receiver().unwrap();
+        let mut sockets = Vec::new();
+        for uid in 1..=3 {
+            let (tx, rx) = tokio::sync::mpsc::channel(64);
+            state.register_ws_user_sender(uid, format!("joint-{uid}"), tx);
+            sockets.push((uid,rx));
+        }
         sqlx::query("UPDATE factions SET points=50").execute(&state.pool).await.unwrap();
         sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
         state.execute_hourly_tick(true).await.unwrap();
@@ -1781,6 +1789,28 @@ async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
             .bind(war).fetch_one(&state.pool).await.unwrap();
         let balances: Vec<i64> = sqlx::query_scalar("SELECT points FROM factions ORDER BY id")
             .fetch_all(&state.pool).await.unwrap();
+        if amount == 100_000 {
+            let mut messages = std::collections::HashMap::new();
+            while let Ok(job) = push.try_recv() {
+                if job.payload.title == "停戦条件不成立" {
+                    for uid in job.user_ids { messages.insert(uid, job.payload.body.clone()); }
+                }
+            }
+            for (uid, mut rx) in sockets {
+                let db: String = sqlx::query_scalar("SELECT message FROM user_notifications WHERE user_id=? AND title='停戦条件不成立'")
+                    .bind(uid).fetch_one(&state.pool).await.unwrap();
+                let mut ws = None;
+                while let Ok(frame) = rx.try_recv() {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+                        if v["title"]=="停戦条件不成立" { ws = v["message"].as_str().map(String::from); }
+                    }
+                }
+                assert_eq!(ws.as_ref(), Some(&db));
+                assert_eq!(messages.get(&uid), Some(&db));
+                if uid == 3 { assert_eq!(db, "一括停戦の条件不成立・交戦継続"); }
+                else { assert!(db.contains("100000") && db.contains("残高")); }
+            }
+        }
         let paid = if amount == 7 && !transfer { 7 } else { 0 };
         assert_eq!(remaining, if paid == 0 { 2 } else { 0 });
         assert_eq!(balances[2] - balances[0], paid);

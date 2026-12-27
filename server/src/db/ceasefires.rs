@@ -53,6 +53,31 @@ pub struct Notice {
     pub protectorate_changed: bool,
 }
 
+// DB・WS・Push が共通で使う通知を、配信前に署名勢力とその他の参戦国に分ける。
+async fn notify_failure(
+    db: &mut SqliteConnection, notices: &mut Vec<Notice>, users: Vec<i64>,
+    signers: Option<(i64, i64)>, body: String,
+) -> Result<(), sqlx::Error> {
+    let failure = |users, body| Notice {
+        war_ended: false, users, title: "停戦条件不成立", body,
+        pair: None, expired_offer: None, protectorate_changed: false,
+    };
+    if let Some((a,b)) = signers {
+        let private: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT user_id FROM faction_members WHERE faction_id IN (?,?)",
+        ).bind(a).bind(b).fetch_all(db).await?;
+        let signed: std::collections::HashSet<_> = private.iter().copied().collect();
+        let others: Vec<_> = users.into_iter().filter(|u| !signed.contains(u)).collect();
+        if !others.is_empty() {
+            notices.push(failure(others, "一括停戦の条件不成立・交戦継続".into()));
+        }
+        if !private.is_empty() { notices.push(failure(private, body)); }
+    } else {
+        notices.push(failure(users, body));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub async fn advance(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -76,7 +101,7 @@ pub async fn advance_at_tick(
 // 事前計画と確定処理で順序と当事者の判定を共有する。条件付き合意は代表の交代・分裂時に移転しない。
 pub(crate) async fn due_schedules<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>, season: i64, tick: i64,
-) -> Result<Vec<(i64, i64, i64, String, Option<String>, bool)>, sqlx::Error> {
+) -> Result<Vec<(i64, i64, i64, String, Option<String>, bool, i64, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT war_id,rep1,rep2,terms_json,
           CASE WHEN war_id>0 THEN (
@@ -86,7 +111,7 @@ pub(crate) async fn due_schedules<'e>(
               AND (s.signed_pairs IS NULL OR (j.faction_a,j.faction_b) IN
                 (SELECT value->>0,value->>1 FROM json_each(s.signed_pairs)))
           ) END,
-          sender=rep1 AND recipient=rep2 AND count(*) OVER (PARTITION BY war_id,sender,recipient)=1
+          sender=rep1 AND recipient=rep2 AND count(*) OVER (PARTITION BY war_id,sender,recipient)=1,sender,recipient
          FROM resolved_schedules s WHERE season_id=? AND effective_tick<=?
            AND rep1 IS NOT NULL AND rep2 IS NOT NULL
          ORDER BY effective_tick,war_id,rep1,rep2",
@@ -132,7 +157,7 @@ pub async fn advance_at_tick_with_plans(
     // 計画で反映済みの割譲を、発効対象のないままコミットさせない。
     for plan in plans {
         if let super::ceasefire_terms::PlannedConditionalCeasefire::Execute { war_id, sender, recipient, .. } = plan {
-            if *war_id > 0 && !due.iter().any(|(w,a,b,raw,pairs,same)|
+            if *war_id > 0 && !due.iter().any(|(w,a,b,raw,pairs,same,..)|
                 w == war_id && a == sender && b == recipient && *same && raw != "[]" &&
                 pairs.as_deref().is_some_and(|p| p != "[]")) {
                 return Err(sqlx::Error::Protocol("一括停戦の発効計画が変わりました".into()));
@@ -140,10 +165,10 @@ pub async fn advance_at_tick_with_plans(
         }
     }
     let mut notices = Vec::new();
-    for (active, (war, a, b, terms_raw), signed_pairs, unchanged) in expired
+    for (active, (war, a, b, terms_raw), signed_pairs, unchanged, signers) in expired
         .into_iter()
-        .map(|x| (false, x, None, true))
-        .chain(due.into_iter().map(|(war, a, b, raw, pairs, same)| (true, (war, a, b, raw), pairs, same)))
+        .map(|x| (false, x, None, true, None))
+        .chain(due.into_iter().map(|(war, a, b, raw, pairs, same, from, to)| (true, (war, a, b, raw), pairs, same, (war > 0).then_some((from,to)))))
     {
         let mut log_a = a;
         let mut log_b = b;
@@ -216,15 +241,7 @@ pub async fn advance_at_tick_with_plans(
                             .with_target(b),
                     )
                     .await?;
-                    notices.push(Notice {
-                        war_ended: false,
-                        users,
-                        title: "停戦条件不成立",
-                        body,
-                        pair: None,
-                        expired_offer: None,
-                        protectorate_changed: false,
-                    });
+                    notify_failure(&mut **tx, &mut notices, users, signers, body).await?;
                     continue;
                 }
             };
@@ -416,15 +433,7 @@ pub async fn advance_at_tick_with_plans(
                                 .with_target(b),
                         )
                         .await?;
-                        notices.push(Notice {
-                            war_ended: false,
-                            users,
-                            title: "停戦条件不成立",
-                            body,
-                            pair: None,
-                            expired_offer: None,
-                            protectorate_changed: false,
-                        });
+                        notify_failure(&mut **tx, &mut notices, users, signers, body).await?;
                         continue;
                     }
                     super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
