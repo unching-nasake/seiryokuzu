@@ -832,13 +832,16 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
         assert_eq!(pairs, if early { vec![(1,3),(2,3)] } else { vec![(1,3),(2,3),(2,4)] });
     }
 
-    for enabled in [false, true] {
+    for (independent, enabled, solo) in [
+        (false, false, false), (false, true, false),
+        (true, false, false), (true, true, false), (true, false, true),
+    ] {
         let (state, rel_id, _, _) = setup(false, false).await;
         state.game_rules.write().supply_cut_abandon_ticks = if enabled { 10 } else { 0 };
         state.game_rules.write().encirclement_capture_ticks = 10;
         let mut board = Board::from_terrain(100, 100, &[1; 10000]);
         for i in [0, 1, 2, 100, 101, 102, 200, 201, 202] {
-            let owner = if i == 101 { 1 } else if i == 102 { 3 } else { 4 };
+            let owner = if i == 101 { 1 } else if i == 102 && !solo { 3 } else { 4 };
             board.cells[i].faction_id = owner;
             board.cells[i].layers = 1;
             board.cells[i].color_id = owner as u8;
@@ -861,11 +864,16 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
         *state.board.write() = board;
         sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,101,1,9)")
             .execute(&state.pool).await.unwrap();
+        let (token, target, role) = if independent {
+            ("tok_ep_3", 4, "protectorate")
+        } else {
+            ("tok_ep_4", 3, "suzerain")
+        };
         let release = || change_protectorate(
-            ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_4"),
-            Json(ProtectorateAction::Release { target_faction_id: 3, protectorate_id: rel_id, role: "suzerain".into() }),
+            ConnectInfo(addr), State(state.clone()), auth_headers(token),
+            Json(ProtectorateAction::Release { target_faction_id: target, protectorate_id: rel_id, role: role.into() }),
         );
-        if !enabled {
+        if !enabled && !solo {
             sqlx::query("CREATE TRIGGER fail_relief BEFORE DELETE ON cell_encirclement
                          BEGIN SELECT RAISE(ABORT,'fail relief'); END")
                 .execute(&state.pool).await.unwrap();
@@ -880,9 +888,25 @@ async fn ended_protectorate_creates_no_new_war_or_wait_when_attacker_ally_joins(
         assert_eq!(release().await.status(), StatusCode::OK);
         let ticks = sqlx::query_scalar::<_, u8>("SELECT ticks FROM cell_encirclement WHERE cell_idx=101")
             .fetch_optional(&state.pool).await.unwrap();
-        assert_eq!(ticks, enabled.then_some(9));
+        assert_eq!(ticks, (enabled || solo).then_some(9));
         assert_eq!(state.board.read().cell_encirclement.get(&101).map(|e| e.ticks), ticks);
-        if enabled { continue; }
+        if enabled || solo { continue; }
+
+        if independent {
+            // 同Tick内に旧宗主が外周の旧保護国領を取得し、単独包囲が成立した盤面。
+            {
+                let mut board = state.board.write();
+                board.cells[102].faction_id = 4;
+                board.cells[102].color_id = 4;
+                board.mark_index_dirty_ids(&[0]);
+            }
+            state.execute_hourly_tick(true).await.unwrap();
+            assert_eq!(state.board.read().cells[101].faction_id, 1);
+            assert_eq!(state.board.read().cell_encirclement[&101].ticks, 1);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT ticks FROM cell_encirclement WHERE cell_idx=101")
+                .fetch_one(&state.pool).await.unwrap(), 1);
+            continue;
+        }
 
         // 次のTickより先に旧保護国の外周1マスを旧宗主へ割譲して再包囲する。
         let offer = propose_cession(ConnectInfo(addr), State(state.clone()), auth_headers("tok_ep_3"),
