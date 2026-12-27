@@ -62,6 +62,43 @@ fn own(board: &mut Board, x: usize, y: usize, fid: u16, core: bool) {
 }
 
 #[test]
+fn targeted_neutral_retries_only_after_recapture_opens_second_sea() {
+    for recapture in [false, true] {
+        let mut terrain = vec![0; 2500];
+        for y in 0..50 { terrain[y * 50 + 25] = 1; }
+        terrain[510] = 1;
+        terrain[540] = 1;
+        let mut board = Board::from_terrain(50, 50, &terrain);
+        own(&mut board, 10, 10, 1, true);
+        own(&mut board, 25, 10, 3, false);
+        own(&mut board, 25, 20, 3, true);
+        if recapture {
+            board.cells[525].old_core_faction = 1;
+            board.cells[525].set_old_core_ttl(5);
+        }
+        let (mut cfg, mut world, _) = setup(board);
+        cfg.cost_cfg.enemy_normal_multiplier = 1.0;
+        cfg.wars.insert(war_pair(1, 3));
+        cfg.war_adj_by_faction.insert(1, HashSet::from([3]));
+        world.supply_wars.insert(crate::board::war_pair_u16(1, 3));
+        let mut user = make_user(1, 1, AutoPaintMode::Targeted, AutoPaintStrategy::Default, Some(false), 100);
+        user.targets.rects.push(crate::board::AutoPaintRect {
+            x1: 25, x2: 40, y1: 10, y2: 10, color_id: None,
+        });
+        let mut turn = UserTurnState::new(100, 100);
+        super::mode_targeted::run_targeted_mode_for_user(
+            &cfg, &mut world, &mut SimCaches::default(), &user, 1, 1, &mut 0, None,
+            &mut turn, &mut rand::rngs::StdRng::seed_from_u64(42),
+        );
+        assert_eq!(world.board.cells[525].is_core(), recapture);
+        assert_eq!(world.board.cells[540].faction_id, u16::from(recapture));
+        let expected = if recapture { vec![(25, 10), (40, 10)] } else { vec![(25, 10)] };
+        assert_eq!(turn.acquired_cells[&1], expected);
+        assert_eq!(turn.remaining_ap, 100 - expected.len() as i64);
+    }
+}
+
+#[test]
 fn overseas_budget_does_not_start_the_short_scan_until_affordable() {
     // 沿岸索引は行優先。前半で右隣を取得し、後半の残り1APで距離3以内だけ買える。
     for (far, cheap, expected_calls, saved, reinforced) in [
