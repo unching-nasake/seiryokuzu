@@ -766,30 +766,42 @@ describe('processServerEvent (notifications & ticks)', () => {
     );
   });
 
-  it.each([
-    [0, '毎時00分Tick'],
-    [7, '毎時07分Tick'],
-    [30, '毎時30分Tick'],
-    [undefined, '定期Tick'],
-  ] as const)('60分間隔の通知を開幕分 %s に合わせる', (minute, title) => {
-    const deps = createMockDeps();
-    if (minute !== undefined) {
-      deps.stateRef.current.season.game_rules = { season_start_minute: minute } as SeasonStatus['game_rules'];
+  it.each([0, 7, 30, undefined] as const)(
+    '定期Tick（開幕分 %s）は通知・トーストを出さない',
+    (minute) => {
+      const deps = createMockDeps();
+      if (minute !== undefined) {
+        deps.stateRef.current.season.game_rules = { season_start_minute: minute } as SeasonStatus['game_rules'];
+      }
+      processServerEvent(
+        {
+          type: 'hourly_tick', tick_number: 8, is_manual: false,
+          promoted_cores: 0, tick_interval_minutes: 60,
+        },
+        deps
+      );
+      expect(deps.pushNotification).not.toHaveBeenCalled();
+      expect(deps.addToast).not.toHaveBeenCalled();
     }
+  );
+
+  it('auto_paint_executed は通知・トーストを出さない', () => {
+    const deps = createMockDeps();
     processServerEvent(
       {
-        type: 'hourly_tick', tick_number: 8, is_manual: false,
-        promoted_cores: 0, tick_interval_minutes: 60,
+        type: 'auto_paint_executed',
+        spent_ap: 10,
+        painted_cells: 3,
+        reinforced_cells: 1,
+        recolored_cells: 2,
       },
       deps
     );
-    expect(deps.pushNotification).toHaveBeenLastCalledWith(
-      'info', title, '(#8): AP配布・中核昇格 0マス', 'success',
-      expect.objectContaining({ periodic: true })
-    );
+    expect(deps.pushNotification).not.toHaveBeenCalled();
+    expect(deps.addToast).not.toHaveBeenCalled();
   });
 
-  it('hourly_tick の手動・定期種別と旧イベント互換を正しく表示する (Issue 9)', () => {
+  it('hourly_tick の手動種別と旧イベント互換を正しく扱う (Issue 9)', () => {
     const deps = createMockDeps();
     processServerEvent(
       {
@@ -826,7 +838,8 @@ describe('processServerEvent (notifications & ticks)', () => {
       'success'
     );
 
-    // is_manual なしの旧イベントでも定期Tickとして読み込める
+    // is_manual なしの旧イベントは定期Tickとして通知しない
+    (deps.addToast as ReturnType<typeof vi.fn>).mockClear();
     processServerEvent(
       {
         type: 'hourly_tick',
@@ -838,10 +851,8 @@ describe('processServerEvent (notifications & ticks)', () => {
       },
       deps
     );
-    expect(deps.pushNotification).toHaveBeenLastCalledWith(
-      'info', '定期Tick', '(#14): AP配布・中核昇格 2マス', 'success',
-      expect.objectContaining({ localOnly: true, read: true, periodic: true })
-    );
+    expect(deps.pushNotification).not.toHaveBeenCalled();
+    expect(deps.addToast).not.toHaveBeenCalled();
   });
 
   it('勢力の部分更新で取得中の一覧を無効化した場合だけ後続の一覧再取得を保証し、単独更新では増やさない', () => {
@@ -1005,10 +1016,11 @@ describe('processServerEvent (notifications & ticks)', () => {
     expect(scheduleJitteredDiplomacyRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it('hourly_tick で settled・supply_cut_abandons・次回決算カウントダウンを更新する', () => {
+  it('hourly_tick で次回決算カウントダウンを更新し、定期Tickは通知せず手動Tickは要約トーストを表示する', () => {
     const pushNotification = vi.fn();
+    const addToast = vi.fn();
     const updateSeasonState = vi.fn();
-    const deps = createMockDeps({ pushNotification, updateSeasonState });
+    const deps = createMockDeps({ pushNotification, addToast, updateSeasonState });
     processServerEvent(
       {
         type: 'hourly_tick',
@@ -1022,20 +1034,8 @@ describe('processServerEvent (notifications & ticks)', () => {
       },
       deps
     );
-    expect(pushNotification).toHaveBeenCalledWith(
-      'info',
-      expect.any(String),
-      expect.stringContaining('補給切れ消滅 3マス'),
-      'success',
-      expect.any(Object)
-    );
-    expect(pushNotification).toHaveBeenCalledWith(
-      'info',
-      expect.any(String),
-      expect.stringContaining('決算実施'),
-      'success',
-      expect.any(Object)
-    );
+    expect(pushNotification).not.toHaveBeenCalled();
+    expect(addToast).not.toHaveBeenCalled();
     expect(updateSeasonState).toHaveBeenCalled();
     const updater = updateSeasonState.mock.calls[0][0];
     const next = updater({
@@ -1045,6 +1045,25 @@ describe('processServerEvent (notifications & ticks)', () => {
     });
     expect(next.point_settlement_elapsed_ticks).toBe(0);
     expect(next.next_point_settlement_in_ticks).toBe(10);
+
+    processServerEvent(
+      {
+        type: 'hourly_tick',
+        tick_number: 11,
+        is_manual: true,
+        promoted_cores: 2,
+        encircled_captures: 1,
+        supply_cut_abandons: 3,
+        settled: true,
+      },
+      deps
+    );
+    expect(pushNotification).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledTimes(1);
+    expect(addToast).toHaveBeenCalledWith(
+      '手動Tick (#11): AP配布・中核昇格 2マス・包囲陥落 1マス・補給切れ消滅 3マス・決算実施',
+      'success'
+    );
   });
 
   it('ceasefire_proposed の逆提案・条件要約・置換IDによるプレビュー終了と ceasefire_scheduled の has_terms を処理する', () => {

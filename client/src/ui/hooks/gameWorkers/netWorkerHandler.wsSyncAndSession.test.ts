@@ -308,6 +308,58 @@ describe('netWorkerHandler (wsSync & session)', () => {
     expect(pendingUserEventsRef.current[0]).toMatchObject({ event, wsGen: 3 });
   });
 
+  it('本人確定前の auto_paint_executed は保留枠を消費せず、50件目の core_attacked を保持する', () => {
+    const pendingUserEventsRef = { current: [] as Array<{ event: { type: string; [k: string]: unknown }; wsGen?: number; queuedAtMs: number }> };
+    const processServerEvent = vi.fn();
+    const { deps } = makeDeps({
+      userInitializedRef: { current: false },
+      pendingUserEventsRef,
+    });
+    const handler = createNetWorkerMessageHandler(deps, processServerEvent);
+
+    for (let i = 0; i < 49; i++) {
+      handler({
+        data: {
+          type: 'serverEvent',
+          event: { type: 'war_declared', attacker_faction_id: i + 1, defender_faction_id: 99 },
+          wsGen: 3,
+        },
+      } as MessageEvent);
+    }
+    handler({
+      data: {
+        type: 'serverEvent',
+        event: {
+          type: 'auto_paint_executed',
+          spent_ap: 10,
+          painted_cells: 3,
+          reinforced_cells: 1,
+          recolored_cells: 2,
+        },
+        wsGen: 3,
+      },
+    } as MessageEvent);
+    const lastCoreAttacked = {
+      type: 'core_attacked',
+      defender_faction_id: 1,
+      attacker_faction_id: 2,
+      attacker_name: '赤帝国',
+      cells: [[10, 20]],
+      captured_count: 1,
+    };
+    handler({
+      data: {
+        type: 'serverEvent',
+        event: lastCoreAttacked,
+        wsGen: 3,
+      },
+    } as MessageEvent);
+
+    expect(pendingUserEventsRef.current).toHaveLength(50);
+    expect(pendingUserEventsRef.current.some((q) => q.event.type === 'auto_paint_executed')).toBe(false);
+    expect(pendingUserEventsRef.current[49]).toMatchObject({ event: lastCoreAttacked, wsGen: 3 });
+  });
+
   it('同一 wsGen の自動再接続で旧ソケットの保留残高通知を破棄し、再起動後の盤面世代 0 を受け付ける', () => {
     const pendingUserEventsRef = { current: [] as Array<{ event: { type: string; [k: string]: unknown }; wsGen?: number; queuedAtMs: number }> };
     const resetDebt = vi.fn();

@@ -32,29 +32,17 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
     deps.refreshEncirclementTicks?.();
     deps.seasonStatusGenRef.current += 1;
     const isManual = e.is_manual === true;
-    const tickIntervalMin = Number(e.tick_interval_minutes ?? 5);
-    const minute = deps.stateRef.current.season.game_rules?.season_start_minute;
-    const tickTitle = isManual
-      ? '手動Tick'
-      : tickIntervalMin === 60 && typeof minute === 'number' &&
-        Number.isInteger(minute) && minute >= 0 && minute < 60
-        ? `毎時${String(minute).padStart(2, '0')}分Tick`
-        : '定期Tick';
-    const refillPart = e.ap_refilled === false ? '' : 'AP配布・';
-    const encircledCaptures = Number(e.encircled_captures ?? 0);
-    const supplyCutAbandons = Number(e.supply_cut_abandons ?? 0);
-    const settledPart = e.settled === true ? '・決算実施' : '';
-    const encirclementPart =
-      encircledCaptures > 0 ? `・包囲陥落 ${encircledCaptures}マス` : '';
-    const supplyCutPart =
-      supplyCutAbandons > 0 ? `・補給切れ消滅 ${supplyCutAbandons}マス` : '';
-    const summary = `(#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}${supplyCutPart}${settledPart}`;
     if (isManual) {
-      deps.addToast(`${tickTitle} ${summary}`, 'success');
-    } else {
-      deps.pushNotification('info', tickTitle, summary, 'success', {
-        localOnly: true, read: true, periodic: true, sound: true,
-      });
+      const refillPart = e.ap_refilled === false ? '' : 'AP配布・';
+      const encircledCaptures = Number(e.encircled_captures ?? 0);
+      const supplyCutAbandons = Number(e.supply_cut_abandons ?? 0);
+      const settledPart = e.settled === true ? '・決算実施' : '';
+      const encirclementPart =
+        encircledCaptures > 0 ? `・包囲陥落 ${encircledCaptures}マス` : '';
+      const supplyCutPart =
+        supplyCutAbandons > 0 ? `・補給切れ消滅 ${supplyCutAbandons}マス` : '';
+      const summary = `(#${e.tick_number}): ${refillPart}中核昇格 ${e.promoted_cores}マス${encirclementPart}${supplyCutPart}${settledPart}`;
+      deps.addToast(`手動Tick ${summary}`, 'success');
     }
     if (
       typeof e.endgame_boost === 'boolean' ||
@@ -239,21 +227,6 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
   }
 
   if (e.type === 'auto_paint_executed') {
-    const painted = Number(e.painted_cells ?? 0);
-    const reinforced = Math.min(painted, Math.max(0, Number(e.reinforced_cells ?? 0)));
-    const expanded = Math.max(0, painted - reinforced);
-    const recolored = Math.max(0, Number(e.recolored_cells ?? 0));
-    const spent = Number(e.spent_ap ?? 0);
-    if (deps.stateRef.current.user !== null && (painted > 0 || recolored > 0)) {
-      const parts: string[] = [];
-      if (expanded > 0) parts.push(`${expanded}マス獲得`);
-      if (reinforced > 0) parts.push(`${reinforced}回重ね塗り`);
-      if (recolored > 0) parts.push(`${recolored}マス色変更`);
-      const cost = spent > 0 ? `-${formatAp(spent)} AP・` : '';
-      deps.pushNotification('info', '自動塗り', cost + parts.join('・'), 'success', {
-        localOnly: true, read: true, periodic: true, sound: true,
-      });
-    }
     return true;
   }
 
