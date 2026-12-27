@@ -8,6 +8,26 @@ pub(crate) async fn sync_alliance(
     now: &str,
     tick: i64,
 ) -> Result<bool, sqlx::Error> {
+    sync_scope(db, season, alliance, None, now, tick).await
+}
+
+// 参戦・待機満了では、今回有効になった席の戦役と同盟だけを再照合する。
+pub(super) async fn sync_front(
+    db: &mut SqliteConnection, season: i64, war: i64, fid: i64, now: &str, tick: i64,
+) -> Result<(), sqlx::Error> {
+    let aid: Option<i64> = sqlx::query_scalar(
+        "SELECT alliance_id FROM war_roster WHERE war_id=? AND fid=? AND alliance_id IS NOT NULL",
+    ).bind(war).bind(fid).fetch_optional(&mut *db).await?;
+    if let Some(id) = aid {
+        sync_scope(db, season, Some(id), Some(war), now, tick).await?;
+    }
+    Ok(())
+}
+
+async fn sync_scope(
+    db: &mut SqliteConnection, season: i64, alliance: Option<i64>, war: Option<i64>,
+    now: &str, tick: i64,
+) -> Result<bool, sqlx::Error> {
     let rows = sqlx::query_as::<_, (i64, i64, bool, i64, String, String)>(
         "SELECT DISTINCT r.war_id, f.id, r.attacking, m.id, f.name, a.name
          FROM campaigns c
@@ -18,7 +38,7 @@ pub(crate) async fn sync_alliance(
          JOIN alliances a ON a.id=src.alliance_id AND a.season_id=c.season_id
          JOIN alliance_members m ON m.alliance_id=a.id AND m.season_id=c.season_id
          JOIN factions f ON f.id=m.faction_id AND f.season_id=c.season_id AND NOT f.is_extinct
-         WHERE c.season_id=?1 AND (?2 IS NULL OR a.id=?2)
+         WHERE c.season_id=?1 AND (?2 IS NULL OR a.id=?2) AND c.id IN (SELECT ?3 WHERE ?3 IS NOT NULL UNION ALL SELECT id FROM campaigns WHERE ?3 IS NULL AND season_id=?1)
            AND r.protectorate_id IS NULL AND r.defense_protectorate_id IS NULL
            AND EXISTS(SELECT 1 FROM diplomacy_wars w JOIN war_roster enemy ON enemy.war_id=w.war_id
              AND enemy.fid IN (w.faction_a,w.faction_b) AND enemy.attacking!=r.attacking
@@ -33,7 +53,7 @@ pub(crate) async fn sync_alliance(
              JOIN json_each(json_extract(other.archived,'$.members')) j
              WHERE g.war_id=c.id AND j.value->>'$.id'=f.id AND j.value->>'$.attacking'!=r.attacking)
          ORDER BY r.war_id, r.attacking DESC, f.id",
-    ).bind(season).bind(alliance).fetch_all(&mut *db).await?;
+    ).bind(season).bind(alliance).bind(war).fetch_all(&mut *db).await?;
     let mut changed = false;
     for (war, fid, attacking, seat, name, alliance_name) in rows {
         // 開戦後に同盟を結成した場合だけ、未設定の陣営名を補う。
@@ -78,6 +98,32 @@ pub(crate) async fn sync_alliance(
 mod tests {
     use super::*;
     use crate::db::wars;
+
+    #[tokio::test]
+    async fn late_ally_order_does_not_change_attack_invitation() {
+        for early in [true,false] {
+            let pool = crate::db::init_memory_db().await.unwrap();
+            let mut db = pool.acquire().await.unwrap();
+            for sql in [
+                "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',1)",
+                "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at)
+                 SELECT value,1,value,value,value,'2026' FROM json_each('[1,2,3,4]')",
+                "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,3)",
+            ] { sqlx::query(sql).execute(&mut *db).await.unwrap(); }
+            let war = wars::declare(&mut db,1,1,2,"2026").await.unwrap();
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=1").execute(&mut *db).await.unwrap();
+            for before in [true,false] {
+                if early == before {
+                    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)")
+                        .execute(&mut *db).await.unwrap();
+                    sync_alliance(&mut db,1,Some(1),"2027",1).await.unwrap();
+                }
+                if before { assert!(wars::join_invited(&mut db,1,war,3,"2027").await.unwrap()); }
+            }
+            assert!(wars::has_invitation(&mut *db,1,4,Some(war),Some(2)).await.unwrap());
+            assert_eq!(wars::preview_join_opponents(&mut db,1,war,4).await.unwrap(),(vec![2],vec![]));
+        }
+    }
 
     #[tokio::test]
     async fn late_ally_ignores_expired_enemy_seat() {

@@ -432,7 +432,11 @@ pub async fn join_invited_at_tick(
     if !eligible {
         return Ok(false);
     }
-    enter_war(db, season, war, fid, now, tick, false).await
+    let joined = enter_war(db, season, war, fid, now, tick, false).await?;
+    if joined {
+        alliance::sync_front(db, season, war, fid, now, tick).await?;
+    }
+    Ok(joined)
 }
 
 async fn enter_war(
@@ -699,7 +703,9 @@ impl Resumption {
     // Tick 内の一括停戦で取り消されなかった交戦だけを録画する。
     pub async fn record_event(self, db: &mut SqliteConnection, season: i64, tick: i64) -> Result<(), sqlx::Error> {
         if self.joining {
-            record_participation(db, self.war, &super::now_rfc3339(), &[self.defender]).await?;
+            let now = super::now_rfc3339();
+            record_participation(db, self.war, &now, &[self.defender]).await?;
+            alliance::sync_front(db, season, self.war, self.defender, &now, tick).await?;
         }
         let payload = serde_json::json!({
             "faction_id": self.defender,
