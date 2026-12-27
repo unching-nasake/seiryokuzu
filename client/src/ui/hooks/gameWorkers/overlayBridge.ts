@@ -27,6 +27,7 @@ import {
   renderOverlayFrame,
 } from '../../overlayRenderer';
 import {
+  isCurrentSiegeFx,
   resolveVisibleOngoingSiege,
   type SiegeClusterVisibilityCache,
   type SiegeFxItem,
@@ -173,7 +174,16 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
     ).hasVisibleSiege;
   };
 
+  let lastSiegeVersion = -1;
   renderer.onAfterRender = () => {
+    if (lastSiegeVersion !== deps.encirclementVersionRef.current) {
+      lastSiegeVersion = deps.encirclementVersionRef.current;
+      if (deps.siegeFxListRef.current.length) {
+        deps.siegeFxListRef.current = deps.siegeFxListRef.current.filter(fx =>
+          isCurrentSiegeFx(fx, renderer.boardWidth, deps.encirclementTicksMapRef.current,
+            deps.encirclementActiveMapRef?.current));
+      }
+    }
     const size = renderer.getCssSize();
     const cam = renderer.camera;
     if (overlayCache.lastCx !== cam.cx || overlayCache.lastCy !== cam.cy ||

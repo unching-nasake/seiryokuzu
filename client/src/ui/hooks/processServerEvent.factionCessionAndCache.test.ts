@@ -1152,8 +1152,12 @@ describe('processServerEvent (faction, cession & cache)', () => {
     processServerEvent({ type: 'alliance_changed' }, deps);
     processServerEvent({ type: 'protectorate_changed' }, deps);
     expect(refreshEncirclementTicks).toHaveBeenCalledTimes(2);
-    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(1, true);
-    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(2, true);
+    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(1, true, true);
+    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(2, true, true);
+    processServerEvent({ type: 'campaign_changed' }, deps);
+    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(3, true, true);
+    processServerEvent({ type: 'encirclement_changed' }, deps);
+    expect(refreshEncirclementTicks).toHaveBeenNthCalledWith(4, false, true);
   });
 
   it('rules_config_updated で分離独立の持ち出し率変更を受信したら勢力詳細・見積もりを再取得する', () => {

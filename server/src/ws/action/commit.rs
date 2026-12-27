@@ -1070,7 +1070,10 @@ pub(super) async fn commit_standard_action(
                 || ctx.prev_cell.is_land() != applied_cell.is_land()
                 || ctx.prev_cell.is_core() != applied_cell.is_core()
                 || !ctx.linked_core_promotions.is_empty());
-    if encirclement_removed || active_only_encirclement_topology_changed {
+    // 補給切れを追跡中は、経過数を維持したまま包囲だけが解けることがある。
+    let siege_changed = encirclement_removed
+        || (ctx.rules_cfg.supply_cut_abandon_ticks > 0 && !adjacent_enc_owners.is_empty());
+    if siege_changed || active_only_encirclement_topology_changed {
         ctx.state.invalidate_encirclement_cache();
     }
 
@@ -1128,6 +1131,9 @@ pub(super) async fn commit_standard_action(
         ));
     }
 
+    if siege_changed {
+        ctx.state.broadcast_event_frame(encode_event_json(r#"{"type":"encirclement_changed"}"#));
+    }
     crate::api::dispatch_auto_cancelled_cessions_live(ctx.state, &auto_cancelled_cessions);
 
     finalize_after_commit(

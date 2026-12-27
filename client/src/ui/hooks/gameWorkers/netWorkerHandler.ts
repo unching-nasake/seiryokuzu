@@ -110,7 +110,7 @@ export interface NetWorkerHandlerDeps {
   clearLabelFailRetry: () => void;
   scheduleLabelRecompute: () => void;
   scheduleActiveInspectRefresh: () => void;
-  scheduleJitteredEncirclementTicksRefresh: (reset?: boolean) => void;
+  scheduleJitteredEncirclementTicksRefresh: (reset?: boolean, urgent?: boolean) => void;
   noteEncirclementSnapshotVersion?: (
     boardVersion?: number,
     wsConnSeq?: number,
@@ -987,7 +987,7 @@ if (
   syncRes.needsEncirclementRefresh ||
   (!msg.repackOnly && !preserveEncirclementTicks && activeOnlySiegeMode && msg.recolorOnly !== true)
 ) {
-  deps.scheduleJitteredEncirclementTicksRefresh();
+  deps.scheduleJitteredEncirclementTicksRefresh(false, activeOnlySiegeMode);
 }
 if (params.logicWorkerRef.current && syncRes.logicMessage) {
   if (syncRes.logicMessage.type === 'patchSabDirty') {
@@ -1112,7 +1112,7 @@ const activeOnlySiegeMode =
   (params.stateRef.current.season.game_rules?.encirclement_capture_ticks ?? 1) === 0 &&
   (params.stateRef.current.season.cost_config?.encirclement_attack_discount_pct ?? 0) > 0;
 if (!preserveEncirclementTicks && activeOnlySiegeMode && count > 0 && msg.recolorOnly !== true) {
-  deps.scheduleJitteredEncirclementTicksRefresh();
+  deps.scheduleJitteredEncirclementTicksRefresh(false, activeOnlySiegeMode);
 }
 showChanges(deps, msg);
 curBuf.fallbackRev = (curBuf.fallbackRev ?? 0) + 1;

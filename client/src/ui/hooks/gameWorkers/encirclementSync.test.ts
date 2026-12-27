@@ -39,6 +39,46 @@ describe('createEncirclementSyncController', () => {
     expect(restored.mock.calls.map(([map]) => [...map.keys()])).toEqual([[1], [3]]);
   });
 
+  it('解囲通知は定期予約を前倒しし、連続通知を集約してTick前に表示を更新する', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const map = { current: new Map([[2, { ownerFactionId: 1, ticks: 3 }]]) };
+    const updated = vi.fn();
+    const ctrl = createEncirclementSyncController({
+      encirclementTicksMapRef: map, onEncirclementUpdated: updated,
+      logicWorkerRef: { current: null }, refreshActiveInspectRef: { current: vi.fn() },
+      scheduleMultiSelectPlanRef: { current: vi.fn() }, unmountedRef: { current: false },
+    });
+    const fetcher = vi.fn(async () => makeJsonResponse({ board_version: 11, cells: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    ctrl.scheduleJitteredEncirclementTicksRefresh();
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(50);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(map.current.size).toBe(0);
+    expect(updated).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('解囲通知は停止中の定期取得を中断し、優先取得中の追加通知は次の一回にまとめる', async () => {
+    const { ctrl, postMessage } = timedController();
+    const fetcher = vi.fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue(makeJsonResponse({ board_version: 2, cells: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    const old = ctrl.refreshEncirclementTicks();
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await old;
+    vi.advanceTimersByTime(100);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    ctrl.scheduleJitteredEncirclementTicksRefresh(false, true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(postMessage).toHaveBeenCalledTimes(2);
+  });
+
   function timedController() {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);

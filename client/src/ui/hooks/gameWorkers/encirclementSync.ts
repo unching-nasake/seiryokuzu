@@ -162,6 +162,9 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   let unknownDiff = false;
   let hasInFlight = false;
   let followUp = false;
+  let urgentFollowUp = false;
+  let urgentTimer = false;
+  let urgentRequest = false;
   let activeRequest: AbortController | null = null;
   let retryDelay = 0;
   const invalidateRequest = (keepScheduled = false) => {
@@ -172,6 +175,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     activeRequest = null;
     hasInFlight = false;
     followUp = false;
+    urgentFollowUp = false;
     inFlightOverflow = false;
     inFlightInvalidatedCells.clear();
   };
@@ -365,7 +369,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     }
   };
 
-  const refreshEncirclementTicks = async () => {
+  const refreshEncirclementTicks = async (urgent = false) => {
     clearScheduledEncirclementRefresh();
     if (hasInFlight) {
       followUp = true;
@@ -375,6 +379,7 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
     const request = new AbortController();
     activeRequest = request;
     hasInFlight = true;
+    urgentRequest = urgent;
     unknownDiff = false;
     inFlightOverflow = false;
     inFlightInvalidatedCells.clear();
@@ -601,7 +606,8 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
         hasInFlight = false;
         if (followUp && !deps.unmountedRef.current) {
           followUp = false;
-          scheduleJitteredEncirclementTicksRefresh(false, retryAfter);
+          scheduleJitteredEncirclementTicksRefresh(false, urgentFollowUp, retryAfter);
+          urgentFollowUp = false;
           // 初回は通常のジッターだけで追従し、連続棄却・通信失敗時は次回から間隔を広げる。
           if (!accepted) retryDelay = Math.min(30_000, retryDelay * 2 || 1000);
         }
@@ -612,18 +618,26 @@ export function createEncirclementSyncController(deps: EncirclementSyncDeps) {
   };
 
   // 定期 Tick 時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
-  const scheduleJitteredEncirclementTicksRefresh = (reset = false, minimumDelay = 0) => {
-    if (reset) invalidateRequest(true);
+  const scheduleJitteredEncirclementTicksRefresh = (reset = false, urgent = false, minimumDelay = 0) => {
+    // 古い定期応答は待たない。連続する解囲通知で優先取得を中断し続けない。
+    if (reset || (urgent && hasInFlight && !urgentRequest)) invalidateRequest(true);
     if (hasInFlight) {
+      urgentFollowUp ||= urgent;
       followUp = true;
       return;
     }
-    if (timerId !== null) return;
-    const delay = Math.max(minimumDelay, retryDelay) + Math.floor(Math.random() * 2000);
+    // 解囲通知は定期取得を前倒しし、連続した塗りを短い窓でまとめる。再試行待ちは守る。
+    if (timerId !== null) {
+      if (!urgent || urgentTimer || retryDelay > 0) return;
+      clearScheduledEncirclementRefresh();
+    }
+    urgentTimer = urgent;
+    const delay = Math.max(minimumDelay, retryDelay) +
+      (urgent ? 50 + Math.floor(Math.random() * 100) : Math.floor(Math.random() * 2000));
     timerId = setTimeout(() => {
       timerId = null;
       if (deps.unmountedRef.current) return;
-      void refreshEncirclementTicks();
+      void refreshEncirclementTicks(urgent);
     }, delay);
   };
 

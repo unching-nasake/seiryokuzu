@@ -2898,6 +2898,7 @@ async fn batch_reencirclement_after_mixed_border_charges_full_ap() {
              VALUES(1,1,3,1,'2026'),(1,2,3,3,'2026')",
         ] { sqlx::query(sql).execute(&mut *tx).await.unwrap(); }
         tx.commit().await.unwrap();
+        let mut events = state.broadcast_tx.subscribe();
         let mut discount = None;
         for (x,y,cost) in [(1,0,1),(0,1,1),(0,0,expected)] {
             let (reply,_) = process_cell_action_batch_with_discount(
@@ -2908,6 +2909,17 @@ async fn batch_reencirclement_after_mixed_border_charges_full_ap() {
             ).await;
             assert_eq!(reply[1],STATUS_OK,"({x},{y}) {reply:?}");
             assert_eq!(u16::from_le_bytes([reply[8],reply[9]]),cost);
+            if x == 1 {
+                // 所有者も経過数も変わらない補給切れへの移行も次Tick前に通知する。
+                let mut notified = false;
+                while let Ok(frame) = events.try_recv() {
+                    if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                        let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                        notified |= event["type"] == "encirclement_changed";
+                    }
+                }
+                assert!(notified, "cut={cut}");
+            }
             if x+y>0 {
                 let ticks: Option<i64> = sqlx::query_scalar("SELECT ticks FROM cell_encirclement WHERE season_id=1 AND cell_idx=0")
                     .fetch_optional(&state.pool).await.unwrap();
