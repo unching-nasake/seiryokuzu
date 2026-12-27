@@ -427,6 +427,33 @@ describe('logic.worker inspectCell', () => {
 });
 
 describe('logic.worker patchSabDirty', () => {
+  it('同盟領の補強では遠隔橋の切断をpatch前に検知し競合時は再試行する', async () => {
+    vi.useFakeTimers();
+    try {
+      const raw = new Uint8Array(new SharedArrayBuffer(64 * CELL_BYTES));
+      const ctrl = new Int32Array(new SharedArrayBuffer(16));
+      for (let i = 0; i < 64; i++) setBoardCell(raw, 8, i % 8, i >> 3, {});
+      for (let x = 0; x < 8; x++) setBoardCell(raw, 8, x, 3, { factionId: 2, isCore: !x, layers: 1 });
+      const { mockSelf, inspect } = await setupLogicWorker(8, raw);
+      mockSelf.onmessage!({ data: { type: 'init', boardWidth: 8, boardHeight: 8,
+        rawCellsBuffer: raw.buffer, ctrlBuffer: ctrl.buffer, skipInitialLabels: true } } as MessageEvent);
+      const args = { x: 7, y: 3, slot: 'selected', support: { reinforceAllies: [2], allies: [[2]] } };
+      expect(inspect(args).canExecute).toBe(true);
+      setBoardCell(raw, 8, 2, 3, {});
+      Atomics.store(ctrl, 0, 2);
+      expect(inspect(args).canExecute).toBe(false);
+      expect(inspect({ ...args, x: 0 }).canExecute).toBe(true);
+      mockSelf.postMessage.mockClear();
+      Atomics.store(ctrl, 0, 3);
+      mockSelf.onmessage!({ data: { type: 'inspect', requestId: 2, ...args, myFactionId: 1,
+        mode: 0, isLoggedIn: true, phase: 'active', warFactionIds: [] } } as MessageEvent);
+      expect(mockSelf.postMessage).not.toHaveBeenCalled();
+      setBoardCell(raw, 8, 2, 3, { factionId: 2, layers: 1 });
+      Atomics.store(ctrl, 0, 4);
+      vi.runOnlyPendingTimers();
+      expect(mockSelf.postMessage.mock.calls.at(-1)?.[0].info.canExecute).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
   });

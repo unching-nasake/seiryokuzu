@@ -66,7 +66,7 @@ import {
   readCellAssimilationTicks,
   readCellOldCoreTtl,
 } from '../shared/protocol';
-import { MAX_BOARD_SIZE, sabLoadSeq, sabTrySnapshotRead } from '../shared/sab';
+import { MAX_BOARD_SIZE, sabLoadSeq, sabTrySnapshotRead, sabTrySnapshotReadWithSeq } from '../shared/sab';
 import {
   CHUNK_SIZE,
   findNearestOwnedDistanceInChunks,
@@ -532,7 +532,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
 
   const cellsRef = rawCells;
   // 対象セルと8近傍のみを軽量に SeqLock 下で読み取る
-  const snapRes = sabTrySnapshotRead(ctrl, () =>
+  const snapRes = sabTrySnapshotReadWithSeq(ctrl, () =>
     readCellSnapshot(cellsRef, bw, bh, x, y, myFactionId, msg.support)
   );
   // SeqLock 競合時は前回表示を維持するため busy として通知する
@@ -744,10 +744,11 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         costAp = cfg.reinforce_cost;
         canExecute = true;
       } else {
-        const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes, true);
+        // 遠隔の補給橋も対象セルと同じ確定版で確認する。
+        const scanCells = acquireReadableCells(cellsRef, expectedBoardBytes);
+        if (!scanCells || (ctrl && lastSnapshotSeq !== snapRes.seq)) return { status: 'busy' };
         const cache = getEncirclementCache(bw, bh);
         if (
-          scanCells &&
           !isCellSupplied(
             scanCells,
             bw,
