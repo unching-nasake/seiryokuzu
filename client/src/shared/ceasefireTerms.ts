@@ -195,6 +195,9 @@ export function evaluateProtectorateTermEligibility({
       if (scope?.joint.has(w)) {
         const a = scope.roster.get(w.faction_a)?.leader;
         const b = scope.roster.get(w.faction_b)?.leader;
+        const suzRep = scope.roster.get(suzerainId)?.leader;
+        const protRep = scope.roster.get(protectorateId)?.leader;
+        if (suzRep && protRep && ((a === suzRep && b === protRep) || (b === suzRep && a === protRep))) continue;
         if ((a === suzerainId && b === protectorateId) || (b === suzerainId && a === protectorateId)) continue;
       }
       const other =

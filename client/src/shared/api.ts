@@ -677,7 +677,7 @@ export const api = {
   },
 
   changeCampaign: (id: number, action: import('./protocol').WarAction, actor: ConfirmedActor) =>
-    request<{ ok: boolean; retry_after_ms?: number }>(`/api/diplomacy/wars/${id}`, { method: 'POST', headers: confirmedHeaders(actor), body: JSON.stringify(action) }),
+    request<{ ok: boolean; retry_after_ms?: number; demands?: import('./protocol').PeaceDemand[] }>(`/api/diplomacy/wars/${id}`, { method: 'POST', headers: confirmedHeaders(actor), body: JSON.stringify(action) }),
   changeAlliance: (action: import('./protocol').AllianceAction, actor: ActorContext, generation?: string | null) =>
     request<{ ok: boolean }>('/api/diplomacy/alliances', {
       method: 'POST',

@@ -2385,3 +2385,22 @@ async fn migrate_schema_v43_preserves_unconditional_war_offers() {
         .fetch_one(&pool).await.unwrap();
     assert_eq!(row, (30, "[]".into()));
 }
+
+#[tokio::test]
+async fn migrate_schema_v44_keeps_existing_offers_and_schedules() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "DROP TABLE peace_demands",
+        "INSERT INTO war_offers VALUES(8,1,1,2,20,30,'[]')",
+        "INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json) VALUES(1,0,1,2,30,'[]')",
+        "PRAGMA user_version=43",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let row: (i64,i64,i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM peace_demands), (SELECT effective_tick FROM war_offers WHERE id=8),
+         (SELECT effective_tick FROM ceasefire_schedules WHERE sender=1)")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (0,30,30));
+}

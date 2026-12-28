@@ -292,7 +292,7 @@ pub enum PlannedConditionalCeasefire {
         cessions: Vec<AppliedCeasefireCession>,
         releases: Vec<AppliedCeasefireRelease>,
         formed_protectorate: Option<(i64, i64)>,
-        point_transfer: Option<AppliedCeasefirePointTransfer>,
+        point_transfer: Vec<AppliedCeasefirePointTransfer>,
     },
     Failed {
         war_id: i64,
@@ -635,6 +635,20 @@ fn is_all_land_in_spans_owned_by(board: &Board, spans: &[[u16; 3]], target_fid: 
         }
     }
     saw_land
+}
+
+/// 各方向が単独で成立しても、複数国への合計で中核や領土を失う案は拒否する。
+pub fn check_total_cessions(
+    totals: &mut HashMap<i64, (u64, u64)>, donor: i64, result: &mut CessionTermEval,
+) {
+    if result.block_reason.is_some() || result.already_owned_by_target { return; }
+    let eval = &result.eval;
+    let (cells, cores) = totals.entry(donor).or_default();
+    *cells += u64::from(eval.active_cell_count);
+    *cores += u64::from(eval.active_core_count);
+    if *cells >= u64::from(eval.from_total_territory) || *cores >= u64::from(eval.from_total_cores) {
+        result.block_reason = Some("割譲の合計で領土または中核をすべて失うため成立しません".into());
+    }
 }
 
 /// 盤面に対して停戦条件の1方向の割譲（部分割譲限定）を評価する
@@ -989,7 +1003,10 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
               AND NOT EXISTS (SELECT 1 FROM war_joint j
                 WHERE j.war_id=?4 AND w.war_id=j.war_id
                   AND (j.faction_a,j.faction_b)=(w.faction_a,w.faction_b)
-                  AND j.rep_a IN (?2,?3) AND j.rep_b IN (?2,?3)
+                  AND (j.rep_a IN (?2,?3) AND j.rep_b IN (?2,?3)
+                    OR EXISTS(SELECT 1 FROM war_joint k WHERE k.war_id=j.war_id
+                      AND k.faction_a=min(?2,?3) AND k.faction_b=max(?2,?3)
+                      AND k.rep_a IN (j.rep_a,j.rep_b) AND k.rep_b IN (j.rep_a,j.rep_b)))
                   AND (?5 IS NULL OR (j.faction_a,j.faction_b) IN
                     (SELECT value->>0,value->>1 FROM json_each(?5))))
         )",

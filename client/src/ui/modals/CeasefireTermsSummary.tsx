@@ -29,7 +29,10 @@ export function CeasefireTermsSummary({
   return (
     <ul class={`ceasefire-terms-list ${compact ? 'is-compact' : ''}`}>
       {terms.map((term, idx) => {
-        const role = classifyCeasefireTerm(term, viewerFactionId);
+        const thirdParty = 'from_faction_id' in term
+          ? ![term.from_faction_id, term.to_faction_id].includes(viewerFactionId)
+          : term.kind === 'protectorate' && ![term.suzerain_faction_id, term.protectorate_faction_id].includes(viewerFactionId);
+        const role = thirdParty ? 'other' : classifyCeasefireTerm(term, viewerFactionId);
         const isDetail = 'fulfillable' in term;
         const fulfillable = isDetail ? term.fulfillable : true;
         const note = isDetail ? term.block_reason : null;
@@ -42,7 +45,7 @@ export function CeasefireTermsSummary({
             <span
               class={`mini-badge ceasefire-term-badge ${role === 'demand' ? 'badge-cf-demand' : 'badge-cf-offer'}`}
             >
-              {role === 'demand' ? '要求' : '提供'}
+              {role === 'other' ? '参戦国間' : role === 'demand' ? '要求' : '提供'}
             </span>
             <span class="ceasefire-term-content">
               <span class="ceasefire-term-text">

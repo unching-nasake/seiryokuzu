@@ -103,7 +103,14 @@ macro_rules! schedule_query {
     ($query:literal) => {
         concat!("WITH classified AS (
             SELECT r.*, terms_json!='[]' AND (sender!=rep1 OR recipient!=rep2 OR
-                count(*) OVER (PARTITION BY season_id,war_id,sender,recipient)>1) AS changed
+                count(*) OVER (PARTITION BY season_id,war_id,sender,recipient)>1
+          OR EXISTS(
+            SELECT 1 FROM peace_signatures ps JOIN ceasefire_schedules cs ON cs.rowid=ps.schedule_id
+            WHERE cs.war_id=r.war_id AND cs.sender=r.sender AND cs.recipient=r.recipient
+            AND NOT EXISTS(SELECT 1 FROM joint_fronts j WHERE j.war_id=r.war_id
+              AND j.faction_a=ps.a AND j.faction_b=ps.b AND j.rep_a IN (r.rep1,r.rep2) AND j.rep_b IN (r.rep1,r.rep2)
+              AND (ps.a,ps.b) IN (SELECT value->>0,value->>1 FROM json_each(r.signed_pairs)))
+          )) AS changed
             FROM resolved_schedules r WHERE rep1 IS NOT NULL AND rep2 IS NOT NULL
         ) ", $query)
     }
@@ -294,7 +301,7 @@ pub async fn advance_at_tick_with_plans(
                             let mut releases = Vec::new();
                             let mut release_pairs = std::collections::HashSet::new();
                             let mut formed = None;
-                            let mut point_transfer_spec = None;
+                            let mut point_transfer_spec = Vec::new();
                             for t in &parsed_terms {
                                 match t {
                                     super::ceasefire_terms::CeasefireTerm::ReleaseProtectorate {
@@ -339,12 +346,15 @@ pub async fn advance_at_tick_with_plans(
                                         to_faction_id,
                                         amount,
                                     } => {
-                                        point_transfer_spec = Some((*from_faction_id, *to_faction_id, *amount));
+                                        point_transfer_spec.push((*from_faction_id, *to_faction_id, *amount));
                                     }
                                     super::ceasefire_terms::CeasefireTerm::Cession { .. } => {}
                                 }
                             }
-                            let pt_check = if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
+                            let mut payments = Vec::new();
+                            let mut remaining = std::collections::HashMap::new();
+                            let mut pt_check = Ok(());
+                            for (pt_from, pt_to, pt_amt) in point_transfer_spec {
                                 let from_pts: Option<i64> = sqlx::query_scalar(
                                     "SELECT points FROM factions WHERE season_id=? AND id=? AND is_extinct=0",
                                 )
@@ -359,7 +369,8 @@ pub async fn advance_at_tick_with_plans(
                                 .bind(pt_to)
                                 .fetch_one(&mut **tx)
                                 .await?;
-                                if let Some(avail) = from_pts {
+                                let check = if let Some(balance) = from_pts {
+                                    let avail = *remaining.entry(pt_from).or_insert(balance);
                                     if !to_alive {
                                         Err(Ok("ポイント移譲の受取勢力が存在しないため条件不成立です".into()))
                                     } else if avail < pt_amt {
@@ -367,18 +378,22 @@ pub async fn advance_at_tick_with_plans(
                                             "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
                                         )))
                                     } else {
-                                        Ok(Some(super::ceasefire_terms::AppliedCeasefirePointTransfer {
+                                        remaining.insert(pt_from, avail - pt_amt);
+                                        Ok(super::ceasefire_terms::AppliedCeasefirePointTransfer {
                                             from_faction_id: pt_from,
                                             to_faction_id: pt_to,
                                             amount: pt_amt,
-                                        }))
+                                        })
                                     }
                                 } else {
                                     Err(Ok("ポイント移譲の支払元勢力が存在しないため条件不成立です".into()))
+                                };
+                                match check {
+                                    Ok(payment) => payments.push(payment),
+                                    Err(e) => { pt_check = Err(e); break; }
                                 }
-                            } else {
-                                Ok(None)
-                            };
+                            }
+                            let pt_check = pt_check.map(|_| payments);
                             let prot_check = if let Some((suz, prot)) = formed {
                                 let already: bool = sqlx::query_scalar(
                                     "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?)",
@@ -756,7 +771,7 @@ pub async fn advance_at_tick_with_plans(
                             }
                         }
 
-                        if let Some(pt) = point_transfer {
+                        for pt in point_transfer {
                             let point_unit = sqlx::query_scalar::<_, String>(
                                 "SELECT value FROM game_settings WHERE key = 'point_unit'",
                             )

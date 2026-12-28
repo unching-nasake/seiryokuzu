@@ -61,7 +61,7 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v41: 参戦要請の最終送信時刻を戦役名簿に保存する。
 // v42: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
 // v43: 一括停戦提案に条件を保存する。従来の提案は無条件。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 43;
+pub(in crate::db) const SCHEMA_VERSION: i64 = 44;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -156,6 +156,32 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         if !exists {
             sqlx::query("ALTER TABLE war_offers ADD COLUMN terms_json TEXT NOT NULL DEFAULT '[]'")
                 .execute(&mut *conn).await?;
+        }
+    }
+    // v44: 講和要求は不変のIDで承認し、正式提案の終了時に破棄する。
+    if version < 44 {
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS peace_demands(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER NOT NULL,
+                author INTEGER NOT NULL, target INTEGER NOT NULL,
+                own_rep INTEGER NOT NULL, enemy_rep INTEGER NOT NULL,
+                terms_json TEXT NOT NULL, adopted INTEGER NOT NULL DEFAULT 0,
+                agreed INTEGER NOT NULL DEFAULT 0, offer_id INTEGER,
+                UNIQUE(war_id,author,target))",
+            "CREATE TABLE IF NOT EXISTS peace_signatures(schedule_id INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL,
+                PRIMARY KEY(schedule_id,a,b))",
+            "CREATE TRIGGER IF NOT EXISTS clear_peace_signatures AFTER DELETE ON ceasefire_schedules BEGIN
+                DELETE FROM peace_signatures WHERE schedule_id=OLD.rowid; END",
+            "CREATE INDEX IF NOT EXISTS peace_offer ON peace_demands(offer_id)",
+            "CREATE TRIGGER IF NOT EXISTS clear_peace_campaign AFTER DELETE ON campaigns BEGIN
+                DELETE FROM peace_demands WHERE war_id=OLD.id; END",
+            "CREATE TRIGGER IF NOT EXISTS clear_peace_offer AFTER DELETE ON war_offers BEGIN
+                DELETE FROM peace_demands WHERE offer_id=OLD.id; END",
+            "CREATE TRIGGER IF NOT EXISTS clear_peace_front AFTER DELETE ON diplomacy_wars BEGIN
+                DELETE FROM peace_demands WHERE war_id=OLD.war_id AND offer_id IS NULL AND author IN (OLD.faction_a,OLD.faction_b)
+                    AND target IN (OLD.faction_a,OLD.faction_b); END",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
         }
     }
     if version < SCHEMA_VERSION {

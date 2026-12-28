@@ -2084,3 +2084,60 @@ async fn alliance_join_notice_covers_invite_request_exclusions_and_unique_push_t
     assert_eq!(m3[2].1, 0);
     assert_ne!(m3[0].0, m3[2].0);
 }
+
+#[tokio::test]
+async fn conference_requires_consent_and_applies_all_demands_together() {
+    use WarAction::*;
+    for (amount, leave) in [(7,false),(40,false),(7,true)] {
+        let (state, addr, _) = alliance_fixture().await;
+        insert_test_user(&state.pool, "tok_d", "tok_d").await;
+        let created = create_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_d"),
+            Json(CreateFactionPayload { name: "D".into(), color_id: 4, x: Some(1), y: Some(4), expected_ap_cost: None })).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(2,1,'防衛',2)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,2,2),(1,2,4)",
+        ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+        let run = |token: &str, action| {
+            let client = match token {
+                "tok_x" => "127.0.0.11:12345", "tok_y" => "127.0.0.12:12345",
+                "tok_z" => "127.0.0.13:12345", _ => "127.0.0.14:12345",
+            };
+            change_campaign(ConnectInfo(client.parse().unwrap()),State(state.clone()),auth_headers(token),Path(war),Json(action))
+        };
+        assert_eq!(run("tok_z",Join { expected_immediate:Some(vec![2,4]), expected_waiting:Some(vec![]) }).await.status(),StatusCode::OK);
+        let decide = |id,decision:&str| serde_json::from_value::<WarAction>(serde_json::json!({
+            "action":"decide","demand_id":id,"decision":decision
+        })).unwrap();
+        let propose = || Convene { recipient:2, demands:vec![1,2] };
+        for (id,author,token) in [(1,3,"tok_z"),(2,1,"tok_x")] {
+            let demand=Demand {recipient:4, terms:vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+                from_faction_id:4,to_faction_id:author,amount
+            }]};
+            assert_eq!(run(token,demand).await.status(),StatusCode::OK);
+            assert_eq!(run("tok_z",decide(id,"adopt")).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run("tok_x",decide(id,"adopt")).await.status(),StatusCode::OK);
+            assert_eq!(run("tok_y",decide(id,"agree")).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run("tok_x",propose()).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run("tok_d",decide(id,"agree")).await.status(),StatusCode::OK);
+        }
+        assert_eq!(run("tok_x",propose()).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_z",decide(1,"withdraw")).await.status(),StatusCode::CONFLICT);
+        let raw:String=sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(&state.pool).await.unwrap();
+        let version=crate::db::ceasefire_terms::terms_version_token(&raw);
+        assert_eq!(run("tok_y",Respond{offer_id:1,accept:true,expected_terms_version:Some(version)}).await.status(),StatusCode::OK);
+        if leave {
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=3").execute(&state.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE factions SET points=50").execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let points:Vec<i64>=sqlx::query_scalar("SELECT points FROM factions ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        let paid=if amount==7 && !leave {7} else {0};
+        assert_eq!(points[0]-points[1],paid);
+        assert_eq!(points[2]-points[1],paid);
+        assert_eq!(points[1]-points[3],2*paid);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(),if paid==0 {4} else {0});
+    }
+}

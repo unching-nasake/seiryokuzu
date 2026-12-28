@@ -1,4 +1,5 @@
 use super::*;
+mod conference;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -11,6 +12,10 @@ pub enum WarAction {
     },
     RequestJoin { recipient: i64 },
     Propose,
+    Conference,
+    Demand { recipient: i64, terms: Vec<crate::db::ceasefire_terms::CeasefireTermInput> },
+    Decide { demand_id: i64, decision: conference::Decision },
+    Convene { recipient: i64, demands: Vec<i64> },
     // 未対応サーバーで条件が無視されないよう、条件付き送信は専用の操作名も受け付ける。
     #[serde(alias = "propose_with_terms")]
     ProposeTo {
@@ -60,7 +65,7 @@ pub(super) async fn change(
         )
     };
     let prepared = match &action {
-        WarAction::ProposeTo { recipient, terms } if !terms.is_empty() => {
+        WarAction::ProposeTo { recipient, terms } | WarAction::Demand { recipient, terms } if !terms.is_empty() => {
             let role = fetch_user_faction_role_ex(&state.pool, season, uid).await?;
             verify_confirmed_actor(headers, uid, role.faction_id)?;
             if !role.is_leader && !role.is_vice_leader { return Err(stale()); }
@@ -97,6 +102,32 @@ pub(super) async fn change(
             StatusCode::FORBIDDEN,
             "勢力主・副主のみ操作できます",
         ));
+    }
+    if matches!(action, WarAction::Conference | WarAction::Demand { .. } | WarAction::Decide { .. }) {
+        if matches!(action, WarAction::Conference) {
+            let rows = conference::list(&mut tx, season, war, fid).await?;
+            return Ok(Json(serde_json::json!({"ok":true,"demands":rows})).into_response());
+        }
+        let (parties, label) = if let WarAction::Demand { recipient, .. } = action {
+            let (owner, inputs) = prepared.ok_or_else(|| api_err(StatusCode::BAD_REQUEST,"要求条件を指定してください"))?;
+            if owner != fid { return Err(stale()); }
+            let (own, enemy) = conference::representatives(&mut tx, season, war, fid, recipient).await?;
+            let (_, due) = super::diplomacy::proposal_window(&mut tx, state, season, war, own, enemy).await?;
+            let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1").fetch_one(&mut *tx).await.map_err(db)?;
+            let terms = super::diplomacy::finish_terms(state, &mut tx, season, due-tick, inputs, war).await?;
+            conference::submit(&mut tx, war, fid, recipient, own, enemy, &terms).await?
+        } else if let WarAction::Decide { demand_id, decision } = action {
+            let rows = conference::list(&mut tx, season, war, fid).await?;
+            conference::decide(&mut tx, &rows, demand_id, fid, decision).await?
+        } else { unreachable!() };
+        let recipients: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT user_id FROM faction_members WHERE user_id!=? AND faction_id IN (?,?,?,?)")
+            .bind(uid).bind(parties[0]).bind(parties[1]).bind(parties[2]).bind(parties[3]).fetch_all(&mut *tx).await.map_err(db)?;
+        let body = format!("戦争#{war} 講和会議：{label}");
+        let notices = AppState::build_bulk_user_notifications(&recipients,"war","講和会議",&body,None,None,None);
+        crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        send_campaign_notice(state,format!("peace-{war}"),&recipients,"講和会議",body,"war",false);
+        return Ok(Json(serde_json::json!({"ok":true})).into_response());
     }
     if let WarAction::RequestJoin { recipient } = action {
         // 開戦時の同盟席が残り、この戦線で交戦中の同陣営からだけ要請できる。
@@ -209,7 +240,7 @@ pub(super) async fn change(
     } else { Vec::new() };
     // 旧形式では相手が一意のときだけ提案できる。回答・取消は保存済みの相手に固定する。
     let target = match action {
-        WarAction::ProposeTo { recipient, .. } => Some(recipient),
+        WarAction::ProposeTo { recipient, .. } | WarAction::Convene { recipient, .. } => Some(recipient),
         WarAction::Respond { offer_id, .. } | WarAction::Cancel { offer_id } => Some(
             sqlx::query_scalar::<_, i64>("SELECT CASE WHEN sender=?1 THEN recipient ELSE sender END
                 FROM war_offers WHERE id=?2 AND war_id=?3 AND ?1 IN (sender,recipient)")
@@ -249,7 +280,7 @@ pub(super) async fn change(
     } else {
         let other = b;
         match action {
-            WarAction::Propose | WarAction::ProposeTo { .. } => {
+            WarAction::Propose | WarAction::ProposeTo { .. } | WarAction::Convene { .. } => {
                 if let Some(remain) = remaining_cooldown_secs(
                     &state.campaign_ceasefire_reject_cooldown,
                     &(war, fid, other),
@@ -279,7 +310,9 @@ pub(super) async fn change(
                 let (expiry, effective) = super::diplomacy::proposal_window(
                     &mut tx, state, season, war, fid, other,
                 ).await?;
-                let raw = if let Some((owner, inputs)) = prepared {
+                let raw = if let WarAction::Convene { ref demands, .. } = action {
+                    conference::assemble(&mut tx, season, war, fid, other, demands).await?
+                } else if let Some((owner, inputs)) = prepared {
                     if owner != fid { return Err(stale()); }
                     let tick: i64 = sqlx::query_scalar("SELECT ticks FROM membership_clock WHERE id=1")
                         .fetch_one(&mut *tx).await.map_err(db)?;
@@ -300,6 +333,11 @@ pub(super) async fn change(
                 if res.rows_affected() == 0 {
                     return Err(stale());
                 }
+                if let WarAction::Convene { ref demands, .. } = action {
+                    for id in demands {
+                        sqlx::query("UPDATE peace_demands SET offer_id=? WHERE id=?").bind(res.last_insert_rowid()).bind(id).execute(&mut *tx).await.map_err(db)?;
+                    }
+                }
                 if raw == "[]" { "一括停戦提案" } else { "条件付き一括停戦提案" }
             }
             WarAction::Cancel { offer_id } => {
@@ -318,6 +356,9 @@ pub(super) async fn change(
                 "一括停戦取消"
             }
             WarAction::Respond { offer_id, accept, .. } => {
+                let required = if accept {
+                    conference::verify_offer(&mut tx, season, war, fid, other, offer_id).await?
+                } else { Vec::new() };
                 let (effective, raw, expires): (i64, String, i64) = sqlx::query_as(
                     "DELETE FROM war_offers WHERE id=? AND war_id=? AND sender=? AND recipient=? AND expires_tick>(SELECT ticks FROM membership_clock) RETURNING effective_tick,terms_json,expires_tick")
                     .bind(offer_id).bind(war).bind(other).bind(fid).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
@@ -350,13 +391,16 @@ pub(super) async fn change(
                         ON CONFLICT DO NOTHING")
                         .bind(season).bind(war).bind(other).bind(fid).bind(effective).bind(&raw).execute(&mut *tx).await.map_err(db)?;
                     if inserted.rows_affected() != 1 { return Err(stale()); }
+                    for (a,b) in required {
+                        sqlx::query("INSERT INTO peace_signatures VALUES(?,?,?)").bind(inserted.last_insert_rowid()).bind(a).bind(b).execute(&mut *tx).await.map_err(db)?;
+                    }
                     "一括停戦承認（発効待ち）"
                 } else {
                     reject_cd_key = Some((war, other, fid));
                     "一括停戦拒否"
                 }
             }
-            WarAction::Join { .. } | WarAction::RequestJoin { .. } => unreachable!(),
+            WarAction::Join { .. } | WarAction::RequestJoin { .. } | WarAction::Conference | WarAction::Demand { .. } | WarAction::Decide { .. } => unreachable!(),
         }
     };
     let should_invalidate_all = joining || matches!(action, WarAction::Respond { accept: true, .. });
@@ -382,7 +426,7 @@ pub(super) async fn change(
     .await
     .map_err(db)?;
     let kind = if joining { "war" } else { "ceasefire" };
-    let title = if matches!(action, WarAction::Propose | WarAction::ProposeTo { .. }) { "一括停戦提案" } else { "戦況更新" };
+    let title = if matches!(action, WarAction::Propose | WarAction::ProposeTo { .. } | WarAction::Convene { .. }) { "一括停戦提案" } else { "戦況更新" };
     let notices = AppState::build_bulk_user_notifications(
         &recipients,
         kind,

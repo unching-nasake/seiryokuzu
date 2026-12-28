@@ -34,6 +34,7 @@ export type CeasefireProtectorateChoice = 'none' | 'demand_target' | 'offer_self
 export type CeasefirePointTransferChoice = 'none' | 'demand' | 'offer';
 
 export interface CeasefireTermsModalDraft {
+  conference?: boolean;
   targetFactionId: number;
   counterProposalId: number | null;
   jointWarId?: number;
@@ -423,7 +424,7 @@ export function useCeasefireTermsController({
   }
 
   const openProposeModal = useCallback(
-    (targetFactionId: number, returnModal: GameModalKind = 'faction', jointWarId?: number) => {
+    (targetFactionId: number, returnModal: GameModalKind = 'faction', jointWarId?: number, conference = false) => {
       const curUser = stateRef.current.user;
       if (!curUser || curUser.faction_id <= 0 || !curUser.permissions.can_ceasefire) {
         addToast('停戦権限がありません', 'error');
@@ -447,7 +448,7 @@ export function useCeasefireTermsController({
       }
       const draft: CeasefireTermsModalDraft = {
         targetFactionId,
-        jointWarId,
+        jointWarId, conference,
         expectedWar: war?.started_at ? [war.war_id ?? null, war.started_at] : undefined,
         counterProposalId: null,
         returnModal,
@@ -874,7 +875,9 @@ export function useCeasefireTermsController({
     const operation = beginOperation();
     try {
       if (draft.jointWarId != null) {
-        await api.changeCampaign(draft.jointWarId, terms.length
+        await api.changeCampaign(draft.jointWarId, draft.conference
+          ? { action: 'demand', recipient: targetFid, terms }
+          : terms.length
           ? { action: 'propose_with_terms', recipient: targetFid, terms }
           : { action: 'propose_to', recipient: targetFid }, curUser);
       } else await api.proposeCeasefire(targetFid, curUser, {
@@ -890,7 +893,7 @@ export function useCeasefireTermsController({
         return;
       }
       addToast(
-        draft.jointWarId
+        draft.conference ? '講和会議に要求を提出しました' : draft.jointWarId
           ? `「${targetName}」へ${terms.length ? '条件付き' : ''}一括停戦を提案しました`
           : isCounter
           ? `「${targetName}」へ停戦の逆提案を送信しました`
