@@ -125,10 +125,21 @@ pub(super) async fn change(
         } else { unreachable!() };
         let recipients: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT user_id FROM faction_members WHERE user_id!=? AND faction_id IN (?,?,?,?)")
             .bind(uid).bind(parties[0]).bind(parties[1]).bind(parties[2]).bind(parties[3]).fetch_all(&mut *tx).await.map_err(db)?;
+        let viewers: Vec<(i64,i64)> = sqlx::query_as(
+            "SELECT m.user_id,m.faction_id FROM faction_members m JOIN factions f ON f.id=m.faction_id
+             WHERE f.season_id=? AND m.faction_id IN (?,?,?,?) AND (m.is_vice_leader=1 OR f.leader_user_id=m.user_id)")
+            .bind(season).bind(parties[0]).bind(parties[1]).bind(parties[2]).bind(parties[3])
+            .fetch_all(&mut *tx).await.map_err(db)?;
         let body = format!("戦争#{war} 講和会議：{label}");
         let notices = AppState::build_bulk_user_notifications(&recipients,"war","講和会議",&body,None,None,None);
         let ids = crate::db::insert_user_notifications_returning_ids_in_tx(&mut tx, season, &notices).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
+        let generation = state.map_generation.load(std::sync::atomic::Ordering::Acquire);
+        for (user_id, faction_id) in viewers {
+            let event = serde_json::json!({"type":"conference_changed","war_id":war,"season_id":season,
+                "user_id":user_id,"faction_id":faction_id,"map_generation":generation});
+            state.send_event_to_users(&[user_id], encode_event_json(&event.to_string()));
+        }
         for (user_id, id) in ids {
             let event = serde_json::json!({"type":"campaign_notice","kind":"war","title":"講和会議",
                 "message":body,"server_id":id,"war_id":war,"season_id":season,"user_id":user_id});
@@ -489,15 +500,12 @@ pub(super) async fn change(
     }
     // 停戦交渉だけでは現時点の交戦関係は変化しない。
     let event = if broken.is_empty() {
-        encode_event_json(if joining {
-            r#"{"type":"campaign_changed","scope_changed":true}"#
-        } else {
-            r#"{"type":"campaign_changed","scope_changed":false}"#
-        })
+        encode_event_json(&serde_json::json!({"type":"campaign_changed","scope_changed":joining,
+            "war_id":war}).to_string())
     } else {
         encode_event_json(&serde_json::json!({
             "type": "campaign_changed",
-            "scope_changed": joining,
+            "scope_changed": joining, "war_id":war,
             "protection_broken_faction_ids": broken,
         }).to_string())
     };

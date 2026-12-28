@@ -60,7 +60,8 @@ pub(super) async fn read(
     if id.is_some() && rows.is_empty() {
         return Err(stale());
     }
-    Ok(Json(serde_json::json!({"ok":true,"demands":rows})).into_response())
+    Ok(Json(serde_json::json!({"ok":true,"demands":rows,"user_id":uid,"faction_id":role.faction_id,
+        "season_id":season,"war_id":war,"map_generation":state.map_generation.load(std::sync::atomic::Ordering::Acquire)})).into_response())
 }
 
 pub(super) async fn list(

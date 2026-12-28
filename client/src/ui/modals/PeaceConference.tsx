@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { conferenceReader, watchConference } from '../../shared/conferenceSync';
 import { api, type ConfirmedActor } from '../../shared/api';
-import { DEFAULT_POINT_UNIT, type PeaceDemand, type WarAction } from '../../shared/protocol';
+import { DEFAULT_POINT_UNIT, type PeaceDemand, type UserProfile, type WarAction } from '../../shared/protocol';
 
 type Decision = Extract<WarAction, { action: 'decide' }>['decision'];
 interface Props {
-  actor: ConfirmedActor;
+  actor: ConfirmedActor & Pick<UserProfile, 'season_id' | 'map_generation'>;
   pointUnit?: string;
   war: number;
   name: (id: number) => string;
@@ -35,7 +36,9 @@ function Area({actor, war, id, index, count}: Pick<Props,'actor'|'war'> & {id:nu
       const result = await api.changeCampaign(war, {action:'conference_detail', demand_id:id}, actor);
       const row = result.demands?.[0];
       const term = row?.terms[index];
-      if (row?.id !== id || term?.kind !== 'cession' || !term.spans.length) throw new Error('要求を再確認してください');
+      if (result.user_id !== actor.id || result.faction_id !== actor.faction_id || result.war_id !== war ||
+          result.season_id !== actor.season_id || result.map_generation !== actor.map_generation ||
+          row?.id !== id || term?.kind !== 'cession' || !term.spans.length) throw new Error('要求を再確認してください');
       setSpans(term.spans);
     } catch (e) { setError(e instanceof Error ? e.message : '範囲を取得できませんでした'); }
     finally { pending.current = false; }
@@ -69,43 +72,73 @@ export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, nam
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const alive = useRef(true);
-  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const expanded = useRef(false);
+  const [loading, setLoading] = useState(false);
+  const [readError, setReadError] = useState('');
+  const reader = useRef<ReturnType<typeof conferenceReader<PeaceDemand[]>> | null>(null);
   const fid = actor.faction_id;
-  const disabled = locked || busy;
-  async function run(action: WarAction = {action:'conference'}) {
-    if (busy) return;
+  const disabled = locked || busy || loading;
+  const refresh = async () => {
+    const current = reader.current;
+    if (!current || !expanded.current) return;
+    setLoading(true);
+    await current.refresh();
+    if (reader.current === current) setLoading(false);
+  };
+  // 親のkeyでセッション・所属・戦役・盤面世代ごとに再生成される。
+  useLayoutEffect(() => {
+    alive.current = true;
+    const current = conferenceReader(async () => {
+      const result = await api.changeCampaign(war, {action:'conference'}, actor);
+      if (result.season_id !== actor.season_id || result.map_generation !== actor.map_generation ||
+          result.user_id !== actor.id || result.faction_id !== fid || result.war_id !== war) {
+        throw new Error('戦役または本人情報が変わりました。画面を更新してください');
+      }
+      return result.demands ?? [];
+    }, data => { if (expanded.current) setRows(data); setReadError(''); }, e => {
+      setRows([]);
+      setReadError(e instanceof Error ? e.message : '講和会議を取得できませんでした');
+    });
+    reader.current = current;
+    const stop = watchConference(actor, war, () => void refresh());
+    return () => {
+      alive.current = false;
+      stop();
+      current.dispose();
+      reader.current = null;
+    };
+  }, []);
+  async function run(action: WarAction) {
+    if (disabled) return;
     if (action.action === 'decide' && action.decision === 'agree' &&
         !window.confirm(`要求 #${action.demand_id} の全条件に同意しますか？ 代表が正式提案した後は撤回できません。`)) return;
     setBusy(true);
     setError('');
     try {
-      if (action.action !== 'conference') {
-        await api.changeCampaign(war, action, actor);
-        if (!alive.current) return;
-        onToast?.(action.action === 'convene' ? '講和案を正式に提案しました' : '講和会議を更新しました', 'success');
-        if (action.action === 'convene') await onRefresh?.();
-      }
+      await api.changeCampaign(war, action, actor);
       if (!alive.current) return;
-      const result = await api.changeCampaign(war, {action:'conference'}, actor);
-      if (alive.current) setRows(result.demands ?? []);
+      onToast?.(action.action === 'convene' ? '講和案を正式に提案しました' : '講和会議を更新しました', 'success');
+      if (action.action === 'convene') await onRefresh?.();
     } catch (e) {
-      if (alive.current) {
-        setRows([]);
-        setError(e instanceof Error ? e.message : '講和会議を更新できませんでした');
-      }
+      if (alive.current) setError(e instanceof Error ? e.message : '講和会議を更新できませんでした');
     } finally {
+      if (alive.current) await refresh();
       if (alive.current) setBusy(false);
     }
   }
-  return <details class="campaign-result" onToggle={e => { if (e.currentTarget.open) void run(); }}>
+  return <details class="campaign-result" onToggle={e => {
+    expanded.current = e.currentTarget.open;
+    if (expanded.current) void refresh();
+    else setRows([]);
+  }}>
     <summary>講和会議</summary>
     <p class="muted-note">要求提出 → 自陣営代表が採用 → 対象国が同意 → 両代表が決裁。正式提案後は各国で撤回できません。</p>
     <div class="campaign-row">
-      <button class="btn btn-sm" disabled={busy} onClick={() => run()}>{busy ? '更新中…' : '更新'}</button>
+      <button class="btn btn-sm" disabled={busy || loading} onClick={() => { setError(''); void refresh(); }}>{busy || loading ? '更新中…' : '更新'}</button>
       {opponents.map(id => <button key={id} class="btn btn-sm" disabled={disabled || !onPropose || rows.some(d => d.author === fid && d.target === id)}
         onClick={() => onPropose?.(id, war, true)}>{name(id)} に要求</button>)}
     </div>
-    {error ? <p role="alert">{error}</p> : !rows.length && !busy && <p class="muted-note">現在確認できる要求はありません。</p>}
+    {(error || readError) ? <p role="alert">{error || readError}</p> : !rows.length && !busy && !loading && <p class="muted-note">現在確認できる要求はありません。</p>}
     {rows.map(d => {
       const button = (decision: Decision, text: string) => <button class="btn btn-sm" disabled={disabled}
         onClick={() => run({action:'decide', demand_id:d.id, decision})}>{text}</button>;

@@ -419,7 +419,7 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
         leftText={`侵略側 奪取 ${attack.toLocaleString()} マス`} rightText={`防衛側 奪取 ${defense.toLocaleString()} マス`} />
       <div class="campaign-sides">{side(true)}{side(false)}</div>
       {actor && fid && joint.size > 0 && (leader || me?.enemies.length) ? <PeaceConference
-        key={JSON.stringify([actor.id, actor.logout_id, fid, actor.season_id, actor.map_generation, c.id])}
+        key={JSON.stringify([actor.id, actor.logout_id, fid, actor.season_id, actor.map_generation, diplomacy.season_id, diplomacy.map_generation, c.id])}
         actor={actor} pointUnit={pointUnit} war={c.id} name={name} locked={!!disabled} onToast={onToast} onRefresh={onRefresh}
         onPropose={onPropose} opponents={[...joint].flatMap(w => w.faction_a === fid ? [w.faction_b] : w.faction_b === fid ? [w.faction_a] : [])}
         representatives={[...(representatives.get(fid) ?? [])]} /> : null}

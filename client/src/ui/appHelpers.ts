@@ -210,6 +210,7 @@ export function resolveNextOverlayMode(
 
 /** 同盟・戦役・保護国の個別通知のうち、WebSocket から受け取った本文を表示するもの。 */
 export const PRIVATE_DIPLOMACY_NOTICES = new Set([
+  'conference_changed',
   'alliance_notice',
   'alliance_invited',
   'campaign_notice',

@@ -2206,13 +2206,24 @@ async fn conference_history_distinguishes_identical_notices_after_disconnect() {
     }]};
     let (tx,mut rx)=tokio::sync::mpsc::channel(16);
     state.register_ws_user_sender(1,"peace-history".into(),tx);
+    let (enemy,mut enemy_rx)=tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(2,"peace-enemy".into(),enemy);
     assert_eq!(run(demand()).await.status(),StatusCode::OK);
     let mut history_id = None;
+    let mut refreshed = false;
     while let Ok(frame)=rx.try_recv() {
         if let Ok(e)=serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
             if e["title"]=="講和会議" { history_id=e["server_id"].as_i64(); }
+            if e["type"]=="conference_changed" {
+                assert_eq!(e["war_id"],war);
+                assert_eq!(e["user_id"],1);
+                assert!(e.get("terms").is_none() && e.get("demands").is_none());
+                refreshed = true;
+            }
         }
     }
+    assert!(refreshed);
+    assert!(enemy_rx.try_recv().is_err(), "未採用の要求は相手へ通知しない");
     let first=history_id.unwrap();
     drop(rx);
     crate::db::mark_user_notifications_read(&mut *state.pool.acquire().await.unwrap(),1,1,false,&[first]).await.unwrap();
