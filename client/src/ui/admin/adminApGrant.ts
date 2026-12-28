@@ -1,3 +1,4 @@
+import { adminBoardScope } from './pendingAdminOperations';
 import { api } from '../../shared/api';
 import { isUncertainAdminOperation } from './adminSession';
 
@@ -12,6 +13,7 @@ interface ApGrant {
 export interface PendingApGrant extends ApGrant {
   operationId: string;
   startedAt: number;
+  expectedCount?: number;
 }
 
 // サーバーの ADMIN_AP_OP_RETENTION_SECS を過ぎると同じIDでも再適用され得る。
@@ -25,7 +27,7 @@ function createAdminApOperationId(): string {
 }
 
 function grantKey(grant: ApGrant) {
-  return JSON.stringify([grant.adminId, grant.entityGeneration, grant.userId, grant.amount, grant.mode]);
+  return JSON.stringify([grant.adminId, adminBoardScope(grant.entityGeneration), grant.userId, grant.amount, grant.mode]);
 }
 
 export function matchesPendingApGrant(pending: Map<string, PendingApGrant>, grant: ApGrant): boolean {
@@ -47,7 +49,7 @@ export async function runAdminApGrant(
     };
   }
   // 同じIDでも要求ごとに参照を分け、移動前の遅い応答で再照合中のIDを消さない。
-  const op = previous ? { ...previous } : { ...grant, operationId: createAdminApOperationId(), startedAt: Date.now() };
+  const op = previous ? { ...previous } : { ...grant, expectedCount: grant.userId === null ? userCount : undefined, operationId: createAdminApOperationId(), startedAt: Date.now() };
   pending.set(key, op);
   const release = () => {
     if (pending.get(key) === op && isCurrent()) pending.delete(key);
@@ -56,7 +58,7 @@ export async function runAdminApGrant(
     const result = await api.adminDebugGrantAp({
       entity_generation: op.entityGeneration,
       expected_max_ap: op.mode === 'set' ? op.amount : undefined,
-      expected_user_count: op.userId === null ? userCount : undefined,
+      expected_user_count: op.expectedCount,
       user_id: op.userId,
       amount: op.amount,
       mode: op.mode,

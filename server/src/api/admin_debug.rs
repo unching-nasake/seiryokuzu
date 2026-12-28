@@ -1247,10 +1247,6 @@ pub async fn admin_debug_grant_ap(
     if let Err(resp) = verify_admin_write_session_in_tx(&mut tx, &state, &admin_session).await {
         return resp;
     }
-    if let Err(resp) = verify_debug_generation(&state, &mut tx, payload.entity_generation.as_deref()).await {
-        return resp;
-    }
-
     if let Some(op_id) = operation_id.as_deref() {
         let existing: Option<(String, Option<i64>, String, i64, String)> = match sqlx::query_as(
             "SELECT admin_id, target_user_id, mode, amount, response_json FROM admin_ap_grant_ops WHERE operation_id = ?",
@@ -1277,7 +1273,15 @@ pub async fn admin_debug_grant_ap(
                 Ok(v) => v,
                 Err(e) => return api_internal_err("管理者AP確定結果復元失敗", e),
             };
+            if val.get("expected_user_count").is_some() &&
+                (val["expected_user_count"] != serde_json::json!(payload.expected_user_count)
+                    || val["expected_max_ap"] != serde_json::json!(payload.expected_max_ap)) {
+                return api_err(StatusCode::CONFLICT, "前回のAP操作と確認条件が異なります");
+            }
             if let Some(previous) = val["entity_generation"].as_str() {
+                if let Err(resp) = verify_recorded_board(&state, &mut tx, previous).await {
+                    return resp;
+                }
                 if Some(previous) != payload.entity_generation.as_deref() {
                     return admin::board_changed_response();
                 }
@@ -1287,6 +1291,10 @@ pub async fn admin_debug_grant_ap(
             }
             return Json(val).into_response();
         }
+    }
+
+    if let Err(resp) = verify_debug_generation(&state, &mut tx, payload.entity_generation.as_deref()).await {
+        return resp;
     }
 
     // 確定済み操作の再照合は、後から人数や上限が変わっても元の結果を返す。
@@ -1387,6 +1395,8 @@ pub async fn admin_debug_grant_ap(
         let mut response_body = serde_json::json!({
             "ok": true, "updated_count": 1, "ap": next_ap,
             "entity_generation": payload.entity_generation,
+            "expected_user_count": payload.expected_user_count,
+            "expected_max_ap": payload.expected_max_ap,
         });
         if let Some(delta) = applied_delta {
             response_body["applied_delta"] = delta.into();
@@ -1466,6 +1476,8 @@ pub async fn admin_debug_grant_ap(
             "ok": true,
             "updated_count": r.rows_affected(),
             "entity_generation": payload.entity_generation,
+            "expected_user_count": payload.expected_user_count,
+            "expected_max_ap": payload.expected_max_ap,
             "delta": delta,
         });
         if let Some(op_id) = operation_id.as_deref() {
@@ -1539,6 +1551,8 @@ pub async fn admin_debug_grant_ap(
             "ok": true,
             "updated_count": r.rows_affected(),
             "entity_generation": payload.entity_generation,
+            "expected_user_count": payload.expected_user_count,
+            "expected_max_ap": payload.expected_max_ap,
             "ap": target,
         });
         if let Some(op_id) = operation_id.as_deref() {

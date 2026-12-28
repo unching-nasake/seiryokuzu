@@ -1734,3 +1734,46 @@ async fn admin_capture_timelapse_is_idempotent_by_operation_id_and_allows_distin
         2
     );
 }
+
+#[tokio::test]
+async fn admin_grant_ap_restarts_only_replay_recorded_operations_on_same_board() {
+    let pool = init_memory_db().await.unwrap();
+    let uid = insert_test_user(&pool, "restart_ap", "restart_token").await;
+    let boot = || Arc::new(AppState::new(test_config(), pool.clone(),
+        Board::from_terrain(50, 50, &[1u8; 2500]), MapGenParams::default_with_seed(1), 1));
+    let first = boot();
+    let gen = first.current_entity_generation().await.unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-admin-token", HeaderValue::from_static("adm_restart"));
+    let request = |state: Arc<AppState>, all: bool, key: &str| admin_debug_grant_ap(
+        ConnectInfo("127.0.0.1:12345".parse().unwrap()), State(state), headers.clone(),
+        Json(AdminGrantApPayload {
+            entity_generation: Some(gen.clone()),
+            expected_max_ap: all.then_some(first.effective_max_ap()),
+            expected_user_count: all.then_some(1),
+            user_id: (!all).then_some(uid),
+            amount: if all { first.effective_max_ap() } else { 10 },
+            mode: Some(if all { "set" } else { "add" }.into()),
+            operation_id: Some(key.into()),
+        }),
+    );
+    for (n, state) in [first.clone(), boot()].into_iter().enumerate() {
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        state.cache_admin_session("adm_restart".into(), "admin".into(), Utc::now().timestamp() + 3600).await;
+        for (all, key) in [(true, "all"), (false, "one")] {
+            let res = request(state.clone(), all, key).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            if n == 0 {
+                sqlx::query("UPDATE users SET ap=12").execute(&pool).await.unwrap();
+            } else {
+                assert_eq!(sqlx::query_scalar::<_,i64>("SELECT ap FROM users").fetch_one(&pool).await.unwrap(), 12);
+            }
+        }
+        if n == 1 {
+            assert_eq!(request(state.clone(), false, "new").await.status(), StatusCode::CONFLICT);
+            sqlx::query("INSERT OR REPLACE INTO game_settings(key,value,updated_at) VALUES ('entity_generation','8',CURRENT_TIMESTAMP)")
+                .execute(&pool).await.unwrap();
+            assert_eq!(request(state, true, "all").await.status(), StatusCode::CONFLICT);
+        }
+    }
+}

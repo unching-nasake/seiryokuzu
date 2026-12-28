@@ -94,3 +94,17 @@ it('AP操作の保存期間を過ぎた再試行は送らず、明示した次�
   await runAdminApGrant(ap, grant, 1);
   expect(send.mock.calls[1][0].operation_id).not.toBe(send.mock.calls[0][0].operation_id);
 });
+
+it('再起動後も初回の確認条件で照合し、盤面再生成時には分離する', async () => {
+  const pending = new Map<string, PendingApGrant>();
+  const send = vi.spyOn(api, 'adminDebugGrantAp').mockRejectedValue(new ApiError(0, '応答なし'));
+  for (const userId of [null, 7]) {
+    const start = send.mock.calls.length;
+    const action = { ...grant, userId, mode: userId === null ? 'set' as const : 'add' as const };
+    await runAdminApGrant(pending, { ...action, entityGeneration: 's1-b1111111111111111-m4-e5' }, 2);
+    await runAdminApGrant(pending, { ...action, entityGeneration: 's1-b2222222222222222-m0-e5' }, 3);
+    await runAdminApGrant(pending, { ...action, entityGeneration: 's1-b2222222222222222-m1-e6' }, 3);
+    expect(send.mock.calls[start + 1]).toEqual(send.mock.calls[start]);
+    expect(send.mock.calls[start + 2][0].operation_id).not.toBe(send.mock.calls[start][0].operation_id);
+  }
+});
