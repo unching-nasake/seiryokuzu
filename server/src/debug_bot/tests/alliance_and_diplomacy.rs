@@ -1330,6 +1330,16 @@ async fn debug_bot_ceasefire_accept_clears_reverse_and_marks_notifications_read(
         rt.personalities.insert(3, profile::BotPersonality::Aggressive);
     }
 
+    // 無条件なら受諾する組でも、後から届いた逆方向の条件を消さない。
+    let raw = r#"[{"kind":"disband_alliance","faction_id":1,"alliance_id":9,"alliance_name":"X"},{"kind":"alliance_ban","faction_id":1,"ticks":100}]"#;
+    sqlx::query("UPDATE ceasefire_proposals SET terms_json=? WHERE from_faction_id=2")
+        .bind(raw).execute(&state.pool).await.unwrap();
+    let held = run_step(&state).await.unwrap();
+    assert_eq!(held.strategy.ceasefires_scheduled, 0);
+    let saved: Vec<String> = sqlx::query_scalar("SELECT terms_json FROM ceasefire_proposals ORDER BY id")
+        .fetch_all(&state.pool).await.unwrap();
+    assert_eq!(saved, vec!["[]", raw]);
+    sqlx::query("UPDATE ceasefire_proposals SET terms_json='[]'").execute(&state.pool).await.unwrap();
     let rep = run_step(&state).await.expect("accept step");
     assert_eq!(rep.strategy.ceasefires_scheduled, 1);
 
