@@ -82,6 +82,7 @@ export function CeasefirePreviewBar({
           <CeasefireTermsSummary
             terms={detail.terms}
             viewerFactionId={myFactionId}
+            partnerId={isIncoming || detail.to_faction_id === myFactionId ? detail.from_faction_id : detail.to_faction_id}
             factionMap={factionMap}
             pointUnit={pointUnit}
             compact

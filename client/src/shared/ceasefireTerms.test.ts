@@ -277,3 +277,11 @@ it('同じ一括停戦の対象戦線だけを保護国化の交戦判定から�
   expect(eligible(7)).toBe(true);
   expect(eligible(8)).toBe(false);
 });
+
+it('保護解除の宗主国と代表の組を照合する', () => {
+  const term = { kind: 'release_protectorate' as const, suzerain_faction_id: 3, protectorate_faction_id: 4 };
+  expect(classifyCeasefireTerm(term, 1, 2)).toBe('other');
+  expect(classifyCeasefireTerm(term, 2, 1)).toBe('other');
+  expect(classifyCeasefireTerm(term, 1, 3)).toBe('demand');
+  expect(classifyCeasefireTerm(term, 3, 1)).toBe('offer');
+});
