@@ -124,9 +124,13 @@ pub(super) async fn change(
             .bind(uid).bind(parties[0]).bind(parties[1]).bind(parties[2]).bind(parties[3]).fetch_all(&mut *tx).await.map_err(db)?;
         let body = format!("戦争#{war} 講和会議：{label}");
         let notices = AppState::build_bulk_user_notifications(&recipients,"war","講和会議",&body,None,None,None);
-        crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices).await.map_err(db)?;
+        let ids = crate::db::insert_user_notifications_returning_ids_in_tx(&mut tx, season, &notices).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
-        send_campaign_notice(state,format!("peace-{war}"),&recipients,"講和会議",body,"war",false);
+        for (user_id, id) in ids {
+            let event = serde_json::json!({"type":"campaign_notice","kind":"war","title":"講和会議",
+                "message":body,"server_id":id,"war_id":war,"season_id":season,"user_id":user_id});
+            state.send_event_to_users(&[user_id], encode_event_json(&event.to_string()));
+        }
         return Ok(Json(serde_json::json!({"ok":true})).into_response());
     }
     if let WarAction::RequestJoin { recipient } = action {

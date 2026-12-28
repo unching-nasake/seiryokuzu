@@ -2192,3 +2192,36 @@ async fn conference_transfer_back_requires_new_consent() {
     }
     assert_eq!(run("tok_x",propose(2)).await.status(),StatusCode::OK);
 }
+
+#[tokio::test]
+async fn conference_history_distinguishes_identical_notices_after_disconnect() {
+    let (state,addr,_) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers("tok_z"),Path(war),Json(action));
+    assert_eq!(run(WarAction::Join { expected_immediate:Some(vec![2]), expected_waiting:Some(vec![]) }).await.status(),StatusCode::OK);
+    let demand = || WarAction::Demand {recipient:2,terms:vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+        from_faction_id:2,to_faction_id:3,amount:10
+    }]};
+    let (tx,mut rx)=tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(1,"peace-history".into(),tx);
+    assert_eq!(run(demand()).await.status(),StatusCode::OK);
+    let mut history_id = None;
+    while let Ok(frame)=rx.try_recv() {
+        if let Ok(e)=serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+            if e["title"]=="講和会議" { history_id=e["server_id"].as_i64(); }
+        }
+    }
+    let first=history_id.unwrap();
+    drop(rx);
+    crate::db::mark_user_notifications_read(&mut *state.pool.acquire().await.unwrap(),1,1,false,&[first]).await.unwrap();
+    let withdraw=serde_json::from_value(serde_json::json!({"action":"decide","decision":"withdraw","demand_id":1})).unwrap();
+    assert_eq!(run(withdraw).await.status(),StatusCode::OK);
+    assert_eq!(run(demand()).await.status(),StatusCode::OK);
+    let history=crate::db::list_user_notifications(&state.pool,1,1,50).await.unwrap().0;
+    let same:Vec<_>=history.iter().filter(|n|n.message.contains("要求が提出されました")).collect();
+    assert_eq!(same.len(),2);
+    assert!(same[0].id>first && !same[0].read);
+    assert!(same[1].id==first && same[1].read);
+}
