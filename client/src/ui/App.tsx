@@ -1,3 +1,4 @@
+import { loadFinalLeader } from './finalLeader';
 import type { ActionHelpTopic } from '../shared/protocol';
 import { level, diplomacyChanges, emit, tint } from './mapEffects';
 import { buildAutoPaintHud, buildCessionHud } from './editorHud';
@@ -1202,35 +1203,26 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     requestOverlayRedrawRef.current();
   }, [autoPaintDraftFactionIdRef, autoPaintDraftRef, setAutoPaintDraft]);
 
-  const previousView = useRef<{
-    seasonId: number;
-    phase: string;
-    diplomacy: DiplomacyState | null;
-  } | null>(null);
+  // 凍結前に開始した一覧取得は最終順位の根拠にしない。
+  const previousPhase = useRef<{ board: string; phase: string; ws: number; conn: number | null } | null>(null);
   useEffect(() => {
-    const prev = previousView.current;
-    previousView.current = {
-      seasonId: season.season_id,
-      phase: season.phase,
-      diplomacy: diplomacyLoaded && !timelapseMode ? diplomacy : null,
-    };
-    if (timelapseMode || prev?.seasonId !== season.season_id) {
-      rendererRef.current?.showTerritoryWave(0, 0);
-      return;
-    }
-    const list = fxListRef.current;
-    const now = performance.now();
-    if (prev.diplomacy && diplomacyLoaded && prev.diplomacy !== diplomacy) {
-      const peace = diplomacyChanges(list, prev.diplomacy, diplomacy, factions, now);
-      if (peace && level >= 2) rendererRef.current?.showTerritoryWave(...peace);
-    }
-    if (
-      prev.phase === 'active' &&
-      season.phase === 'frozen' &&
-      factions[0]?.territory_count &&
-      diplomacyLoaded
-    ) {
-      const first = factions[0];
+    const board = `${season.season_id}:${season.map_generation}`;
+    const ws = wsGenRef.current;
+    const conn = boardSyncConnSeqRef.current;
+    const prev = previousPhase.current;
+    previousPhase.current = timelapseMode || !wsConnected ? null : { board, phase: season.phase, ws, conn };
+    if (!previousPhase.current || prev?.board !== board || prev.phase !== 'active' ||
+        prev.ws !== ws || (prev.conn !== null && prev.conn !== conn) || season.phase !== 'frozen' || season.map_generation == null) return;
+    let cancelled = false;
+    const view = liveViewGenRef.current;
+    void loadFinalLeader(board, () => {
+      const current = stateRef.current.season;
+      return !cancelled && !unmountedRef.current && view === liveViewGenRef.current && ws === wsGenRef.current &&
+        conn === boardSyncConnSeqRef.current && wsConnectedRef.current && current.phase === 'frozen' &&
+        current.season_id === season.season_id && current.map_generation === season.map_generation;
+    }, first => {
+      const list = fxListRef.current;
+      const now = performance.now();
       if (level >= 2) rendererRef.current?.showTerritoryWave(first.id, 0);
       const anchor = factionLabelsRef.current.find((a) => a.isPrimary && a.factionId === first.id);
       emit(list, {
@@ -1243,6 +1235,30 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         text: 'シーズン終了　領土首位 ' + first.name,
         color: tint(first.color_id),
       });
+      rendererRef.current?.requestRender();
+    });
+    return () => { cancelled = true; };
+  }, [season.phase, season.season_id, season.map_generation, timelapseMode, wsConnected]);
+
+  const previousView = useRef<{
+    seasonId: number;
+    diplomacy: DiplomacyState | null;
+  } | null>(null);
+  useEffect(() => {
+    const prev = previousView.current;
+    previousView.current = {
+      seasonId: season.season_id,
+      diplomacy: diplomacyLoaded && !timelapseMode ? diplomacy : null,
+    };
+    if (timelapseMode || prev?.seasonId !== season.season_id) {
+      rendererRef.current?.showTerritoryWave(0, 0);
+      return;
+    }
+    const list = fxListRef.current;
+    const now = performance.now();
+    if (prev.diplomacy && diplomacyLoaded && prev.diplomacy !== diplomacy) {
+      const peace = diplomacyChanges(list, prev.diplomacy, diplomacy, factions, now);
+      if (peace && level >= 2) rendererRef.current?.showTerritoryWave(...peace);
     }
     if (list.length) rendererRef.current?.requestRender();
   }, [season.phase, season.season_id, diplomacy, diplomacyLoaded, timelapseMode]);
