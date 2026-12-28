@@ -944,7 +944,7 @@ async fn notifications_api_lifecycle_auth_validation_and_ws_sync() {
                 expected_war: Some((None, now.clone())),
                 target_faction_id: 1,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await

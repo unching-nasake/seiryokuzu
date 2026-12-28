@@ -162,6 +162,28 @@ describe('CeasefireTermsModal', () => {
     expect(emptyText).not.toContain('の保護国になる');
     expect(emptyText).toContain('現在、選択可能な保護国化条件はありません。');
 
+    expect(emptyText).toContain('青国 の同盟加入・設立を 100 Tick 禁止');
+    diplomacy.alliances = [{ id: 4, name: '連盟', color_id: 3, members: [2, 1] }];
+    diplomacy.ceasefire_alliance_ban_ticks = 25;
+    const allianceDraft: CeasefireTermsModalDraft = {
+      targetFactionId: 2, counterProposalId: null, returnModal: 'faction',
+      offerCession: null, requestCession: null, protectorateChoice: 'none', releaseKeys: [],
+      pointTransferChoice: 'none', pointTransferAmount: '', effectiveInTicks: 30,
+      allianceTerms: [{ kind: 'disband_alliance', faction_id: 2, alliance_id: 4 },
+        { kind: 'alliance_ban', faction_id: 2, ticks: 25 }],
+    };
+    const combined = { ...allianceDraft, releaseKeys: ['2:3'] };
+    expect(renderDraft({ ...combined, allianceTerms: [] })).not.toContain('を自勢力の保護国にする');
+    expect(renderDraft(combined)).toContain('を自勢力の保護国にする');
+    const allianceText = renderDraft(allianceDraft);
+    expect(allianceText).toContain('青国 が盟主の同盟「連盟」を解散');
+    expect(allianceText).not.toContain('赤国 が盟主');
+    expect(allianceText).toContain('青国 の同盟加入・設立を 25 Tick 禁止');
+    expect(allianceText).toContain('条件付き停戦を提案');
+    diplomacy.alliances = [];
+    expect(renderDraft(allianceDraft)).toContain('同盟条件をクリア');
+    diplomacy.ceasefire_alliance_ban_ticks = 0;
+    expect(renderDraft(allianceDraft)).not.toContain('青国 の同盟加入・設立を');
     const selectedInvalidText = renderDraft({
       targetFactionId: 2,
       counterProposalId: null,

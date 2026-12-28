@@ -10,6 +10,7 @@ import { MAX_CESSION_SPANS } from '../../shared/cession';
 import type {
   CeasefireProposal,
   CeasefireProposalDetail,
+  AllianceTermInput,
   CeasefireTermInput,
   CessionDirection,
   CessionSpan,
@@ -34,6 +35,7 @@ export type CeasefireProtectorateChoice = 'none' | 'demand_target' | 'offer_self
 export type CeasefirePointTransferChoice = 'none' | 'demand' | 'offer';
 
 export interface CeasefireTermsModalDraft {
+  conference?: boolean;
   targetFactionId: number;
   counterProposalId: number | null;
   jointWarId?: number;
@@ -42,6 +44,7 @@ export interface CeasefireTermsModalDraft {
   offerCession: CeasefireCessionDraft | null;
   requestCession: CeasefireCessionDraft | null;
   protectorateChoice: CeasefireProtectorateChoice;
+  allianceTerms?: AllianceTermInput[];
   releaseKeys: string[];
   pointTransferChoice: CeasefirePointTransferChoice;
   pointTransferAmount: string;
@@ -423,7 +426,7 @@ export function useCeasefireTermsController({
   }
 
   const openProposeModal = useCallback(
-    (targetFactionId: number, returnModal: GameModalKind = 'faction', jointWarId?: number) => {
+    (targetFactionId: number, returnModal: GameModalKind = 'faction', jointWarId?: number, conference = false) => {
       const curUser = stateRef.current.user;
       if (!curUser || curUser.faction_id <= 0 || !curUser.permissions.can_ceasefire) {
         addToast('停戦権限がありません', 'error');
@@ -447,7 +450,7 @@ export function useCeasefireTermsController({
       }
       const draft: CeasefireTermsModalDraft = {
         targetFactionId,
-        jointWarId,
+        jointWarId, conference,
         expectedWar: war?.started_at ? [war.war_id ?? null, war.started_at] : undefined,
         counterProposalId: null,
         returnModal,
@@ -503,6 +506,7 @@ export function useCeasefireTermsController({
       let offerCession: CeasefireCessionDraft | null = null;
       let requestCession: CeasefireCessionDraft | null = null;
       let protectorateChoice: CeasefireProtectorateChoice = 'none';
+      const allianceTerms: NonNullable<CeasefireTermsModalDraft['allianceTerms']> = [];
       const releaseKeys: string[] = [];
       let pointTransferChoice: CeasefirePointTransferChoice = 'none';
       let pointTransferAmount = '';
@@ -512,6 +516,8 @@ export function useCeasefireTermsController({
           if (t.kind === 'protectorate') {
             protectorateChoice =
               t.suzerain_faction_id === myFid ? 'demand_target' : 'offer_self';
+          } else if (t.kind === 'disband_alliance' || t.kind === 'alliance_ban') {
+            allianceTerms.push(t);
           } else if (t.kind === 'release_protectorate') {
             releaseKeys.push(releasePairKey(t.suzerain_faction_id, t.protectorate_faction_id));
           } else if (t.kind === 'point_transfer') {
@@ -548,6 +554,8 @@ export function useCeasefireTermsController({
             } else if (t.kind === 'protectorate') {
               protectorateChoice =
                 t.suzerain_faction_id === myFid ? 'demand_target' : 'offer_self';
+            } else if (t.kind === 'disband_alliance' || t.kind === 'alliance_ban') {
+              allianceTerms.push(t);
             } else if (t.kind === 'release_protectorate') {
               releaseKeys.push(releasePairKey(t.suzerain_faction_id, t.protectorate_faction_id));
             } else if (t.kind === 'point_transfer') {
@@ -583,6 +591,7 @@ export function useCeasefireTermsController({
         offerCession,
         requestCession,
         protectorateChoice,
+        allianceTerms,
         releaseKeys: releaseKeys.slice(0, MAX_CEASEFIRE_RELEASE_TERMS),
         pointTransferChoice,
         pointTransferAmount,
@@ -829,6 +838,7 @@ export function useCeasefireTermsController({
         spans: draft.requestCession.spans,
       });
     }
+    terms.push(...(draft.allianceTerms ?? []));
     for (const key of draft.releaseKeys) {
       const [suzStr, protStr] = key.split(':');
       const suz = Number(suzStr);
@@ -874,7 +884,9 @@ export function useCeasefireTermsController({
     const operation = beginOperation();
     try {
       if (draft.jointWarId != null) {
-        await api.changeCampaign(draft.jointWarId, terms.length
+        await api.changeCampaign(draft.jointWarId, draft.conference
+          ? { action: 'demand', recipient: targetFid, terms }
+          : terms.length
           ? { action: 'propose_with_terms', recipient: targetFid, terms }
           : { action: 'propose_to', recipient: targetFid }, curUser);
       } else await api.proposeCeasefire(targetFid, curUser, {
@@ -890,7 +902,7 @@ export function useCeasefireTermsController({
         return;
       }
       addToast(
-        draft.jointWarId
+        draft.conference ? '講和会議に要求を提出しました' : draft.jointWarId
           ? `「${targetName}」へ${terms.length ? '条件付き' : ''}一括停戦を提案しました`
           : isCounter
           ? `「${targetName}」へ停戦の逆提案を送信しました`

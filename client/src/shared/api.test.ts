@@ -72,6 +72,18 @@ describe('api client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(12);
   });
 
+  it('講和会議の採用・同意・正式提案で同盟条件の表示対応版を送信する', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const actor = { id: 8, faction_id: 3, logout_id: 'displayed' };
+    for (const decision of ['adopt', 'agree'] as const) {
+      await api.changeCampaign(5, { action: 'decide', demand_id: 1, decision }, actor);
+    }
+    await api.changeCampaign(5, { action: 'convene', recipient: 4, demands: [1] }, actor);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).terms_display_version))
+      .toEqual([3, 3, 3]);
+  });
+
   it('条件付き停戦提案・逆提案は専用経路を使い、無条件提案と分離する', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true, id: 10 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -89,12 +101,13 @@ describe('api client', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ target_faction_id: 4 });
     expect(fetchMock.mock.calls[1][0]).toBe('/api/diplomacy/ceasefire/propose-conditional');
     expect(fetchMock.mock.calls[2][0]).toBe('/api/diplomacy/ceasefire/propose-conditional');
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ counter_proposal_id: 77, terms_display_version: 3 });
     expect(fetchMock.mock.calls[3][0]).toBe('/api/diplomacy/ceasefire/10/respond');
     expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
       accept: true,
       expected_proposal_id: 10,
       expected_terms_version: 'v1:0123456789abcdef',
-      terms_display_version: 2,
+      terms_display_version: 3,
     });
     expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toEqual({
       accept: false,

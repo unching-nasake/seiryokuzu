@@ -165,6 +165,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         faction_max_members: p_faction_members,
         alliance_max_members: p_members,
         alliance_rejoin_cooldown_ticks: p_rejoin,
+        ceasefire_alliance_ban_ticks: p_ban,
         protectorate_point_tribute_pct: p_prot_tribute,
         protectorate_max_subjects: p_prot_max,
         protectorate_suzerain_rank_limit: p_prot_rank,
@@ -217,6 +218,7 @@ pub(in crate::api) fn format_rules_config_diff_summary(
         faction_max_members: n_faction_members,
         alliance_max_members: n_members,
         alliance_rejoin_cooldown_ticks: n_rejoin,
+        ceasefire_alliance_ban_ticks: n_ban,
         protectorate_point_tribute_pct: n_prot_tribute,
         protectorate_max_subjects: n_prot_max,
         protectorate_suzerain_rank_limit: n_prot_rank,
@@ -328,6 +330,9 @@ pub(in crate::api) fn format_rules_config_diff_summary(
     }
     if p_members != n_members {
         changes.push(format!("同盟加盟上限 {p_members} → {n_members}"));
+    }
+    if p_ban != n_ban {
+        changes.push(format!("停戦による同盟加入禁止 {p_ban}T → {n_ban}T"));
     }
     if p_rejoin != n_rejoin {
         changes.push(format!("同盟再加盟待機 {p_rejoin}T → {n_rejoin}T"));

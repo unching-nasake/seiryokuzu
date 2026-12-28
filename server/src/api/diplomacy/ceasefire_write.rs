@@ -9,6 +9,7 @@ pub struct CeasefireProposePayload {
     pub terms: Vec<crate::db::ceasefire_terms::CeasefireTermInput>,
     #[serde(default)]
     pub counter_proposal_id: Option<i64>,
+    pub terms_display_version: Option<u32>,
     // 当事者は確認済みの所属と宛先で固定。旧戦役行は war_id が NULL のことがある。
     #[serde(default)]
     pub expected_war: Option<(Option<i64>, String)>,
@@ -224,6 +225,25 @@ pub async fn propose_ceasefire(
     let has_terms = !final_terms.is_empty();
 
     let replaced_proposal_id = if let Some(counter_id) = counter_proposal_id {
+        // 逆方向の送信済み案も同時に置換するため、両方を同じ書込TXで確認する。
+        let originals: Vec<String> = match sqlx::query_scalar(
+            "SELECT terms_json FROM ceasefire_proposals WHERE season_id=?1 AND expires_tick>?2 AND
+             ((id=?3 AND from_faction_id=?4 AND to_faction_id=?5) OR
+              (from_faction_id=?5 AND to_faction_id=?4))")
+            .bind(season_id).bind(current_tick).bind(counter_id).bind(payload.target_faction_id).bind(op_fid)
+            .fetch_all(&mut *tx).await {
+                Ok(rows) => rows,
+                Err(e) => return api_internal_err("逆提案条件の取得失敗", e),
+            };
+        for raw in originals {
+            let terms = match crate::db::ceasefire_terms::parse_terms_json_strict(&raw) {
+                Ok(terms) => terms,
+                Err(msg) => return api_err(StatusCode::CONFLICT, msg),
+            };
+            if let Err(r) = ensure_ceasefire_terms_display_supported(&terms, payload.terms_display_version) {
+                return r;
+            }
+        }
         let deleted = match sqlx::query(
             "DELETE FROM ceasefire_proposals
              WHERE id = ? AND season_id = ? AND from_faction_id = ? AND to_faction_id = ?
@@ -504,6 +524,12 @@ fn ensure_ceasefire_terms_display_supported(
     parsed: &[crate::db::ceasefire_terms::CeasefireTerm],
     display_version: Option<u32>,
 ) -> Result<(), Response> {
+    use crate::db::ceasefire_terms::CeasefireTerm;
+    if display_version.unwrap_or(0) < 3 && parsed.iter().any(|t| matches!(t,
+        CeasefireTerm::DisbandAlliance { .. } | CeasefireTerm::AllianceBan { .. })) {
+        return Err(api_err_with_code(StatusCode::CONFLICT, "client_upgrade_required",
+            "同盟条件を表示できる最新版に更新してから承認してください"));
+    }
     let has_point_transfer = parsed.iter().any(|t| {
         matches!(
             t,
@@ -1230,6 +1256,19 @@ pub(in crate::api) async fn finish_terms(
     // 保護国解除・保護国化条件をトランザクション内で最新 DB に対して検証し、保護国名を確定する
     let mut final_terms = evaluated_cessions;
     if let Some(ref inputs) = validated_inputs {
+        use crate::db::ceasefire_terms::{self as ct, CeasefireTerm};
+        for &(faction_id, alliance_id) in &inputs.disbands {
+            let alliance_name = ct::led_alliance(tx, season_id, faction_id, alliance_id).await
+                .map_err(|e| api_internal_err("盟主確認失敗", e))?
+                .ok_or_else(|| api_err(StatusCode::CONFLICT, ct::DISBAND_INVALID))?;
+            final_terms.push(CeasefireTerm::DisbandAlliance { faction_id, alliance_id, alliance_name });
+        }
+        for &(faction_id, ticks) in &inputs.bans {
+            if ticks != state.current_game_rules().ceasefire_alliance_ban_ticks {
+                return Err(api_err(StatusCode::CONFLICT, "同盟加入禁止期間が変更されました。条件を再確認してください"));
+            }
+            final_terms.push(CeasefireTerm::AllianceBan { faction_id, ticks });
+        }
         let mut released_pairs = std::collections::HashSet::new();
         if !inputs.releases.is_empty() {
             match crate::db::ceasefire_terms::validate_release_terms_in_db(
@@ -1271,6 +1310,7 @@ pub(in crate::api) async fn finish_terms(
                 suzerain_rank_limit,
                 ticks_until_effective,
                 (!stat_deltas.is_empty()).then_some(&stat_deltas),
+                &final_terms,
                 crate::db::ceasefire_terms::JointScope { war, signed: None },
             )
             .await

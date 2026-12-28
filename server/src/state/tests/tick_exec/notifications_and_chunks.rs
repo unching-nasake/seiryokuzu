@@ -462,7 +462,7 @@ async fn hourly_tick_decrements_and_expires_truces_and_clears_extinct_faction_tr
     let (tx1, mut rx1) = tokio::sync::mpsc::channel(16);
     state.register_ws_user_sender(1, "tok_t1".to_string(), tx1);
 
-    sqlx::query("INSERT INTO alliance_cooldowns VALUES(1,1,2)").execute(&state.pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_cooldowns(season_id,faction_id,remaining_ticks) VALUES(1,1,2)").execute(&state.pool).await.unwrap();
     // 1回目 Tick: (1, 3) は滅亡解散で消え、(1, 2) は残り 1 Tick に減算
     state.execute_hourly_tick(true).await.unwrap();
     let rem_after_1: Option<i64> = sqlx::query_scalar(

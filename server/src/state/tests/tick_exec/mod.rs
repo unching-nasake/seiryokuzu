@@ -149,3 +149,12 @@ async fn setup_conditional_ceasefire_state() -> AppState {
     .unwrap();
     state
 }
+
+impl AppState {
+    pub(crate) fn migration_tick_fixture(pool: sqlx::SqlitePool) -> Self {
+        let state = Self::new(test_config(), pool, Board::from_terrain(50, 50, &[1; 2500]),
+            MapGenParams::default_with_seed(1), 1);
+        *state.phase_override.write() = Some(SeasonPhase::Active);
+        state
+    }
+}

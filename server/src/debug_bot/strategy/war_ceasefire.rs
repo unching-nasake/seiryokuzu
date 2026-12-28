@@ -740,8 +740,8 @@ pub(super) async fn step_ceasefires(
         // 3A. 個別停戦（既存の有効提案を応答処理した上で、新規提案→即時応答評価を行う）
         let mut pending_individual: HashSet<(i64, i64)> = HashSet::new();
         let mut handled_individual: HashSet<(i64, i64)> = HashSet::new();
-        let prop_rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT id, from_faction_id, to_faction_id, effective_tick
+        let prop_rows: Vec<(i64, i64, i64, i64, bool)> = sqlx::query_as(
+            "SELECT id, from_faction_id, to_faction_id, effective_tick, terms_json != '[]'
              FROM ceasefire_proposals
              WHERE season_id = ? AND expires_tick > ?
              ORDER BY id ASC",
@@ -750,7 +750,10 @@ pub(super) async fn step_ceasefires(
         .bind(ctx.cur_tick)
         .fetch_all(&mut **tx)
         .await?;
-        for (prop_id, from_fid, to_fid, effective_tick) in prop_rows {
+        // 逆方向の無条件案の受諾でも条件付き提案を消さないよう、先にペア全体を保留する。
+        pending_individual.extend(prop_rows.iter().filter(|r| r.4).map(|r| war_pair(r.1, r.2)));
+        for (prop_id, from_fid, to_fid, effective_tick, _) in prop_rows {
+            if pending_individual.contains(&war_pair(from_fid, to_fid)) { continue; }
             let pair = war_pair(from_fid, to_fid);
             if !ctx.active_wars.contains(&pair)
                 || joint_pairs.contains(&pair)
@@ -1001,12 +1004,10 @@ pub(super) async fn step_ceasefires(
         .bind(ctx.cur_tick)
         .fetch_all(&mut **tx)
         .await?;
-        for (offer_id, wid, sender_rep, recv_rep, effective_tick, conditional) in offer_rows {
+        pending_war_ids.extend(offer_rows.iter().filter(|r| r.5).map(|r| (r.1, war_pair(r.2, r.3))));
+        for (offer_id, wid, sender_rep, recv_rep, effective_tick, _) in offer_rows {
             let key=(wid,war_pair(sender_rep,recv_rep));
-            if conditional {
-                pending_war_ids.insert(key);
-                continue;
-            }
+            if pending_war_ids.contains(&key) { continue; }
             if scheduled_war_ids.contains(&key) || ctx.human_fids.contains(&recv_rep) {
                 continue;
             }

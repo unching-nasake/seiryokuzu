@@ -14,7 +14,7 @@ async fn stale_campaign_and_ceasefire_actor_is_rejected_before_mutation() {
             Path(1), Json(WarAction::Join { expected_immediate: None, expected_waiting: None })).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = propose_ceasefire(ConnectInfo(addr), State(state.clone()), h,
-            Json(CeasefireProposePayload { expected_war: Some((None, "2026".into())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None })).await;
+            Json(CeasefireProposePayload { expected_war: Some((None, "2026".into())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None })).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 }
@@ -68,7 +68,7 @@ async fn individual_ceasefire_expiry_keeps_deadline_set_at_expiration() {
     let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
         Json(CeasefireProposePayload {
             expected_war: Some((None, "2026".into())), target_faction_id: 2,
-            terms: Vec::new(), counter_proposal_id: None,
+            terms: Vec::new(), terms_display_version: None, counter_proposal_id: None,
         }));
     assert_eq!(propose().await.status(), StatusCode::OK);
     state.game_rules.write().ceasefire_expiry_cooldown_ticks = 2;
@@ -87,7 +87,7 @@ async fn ceasefire_expiry_cooldown_and_late_acceptance() {
     sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
         .execute(&state.pool).await.unwrap();
     let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
-        Json(CeasefireProposePayload { expected_war: Some((None, "2026".into())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }));
+        Json(CeasefireProposePayload { expected_war: Some((None, "2026".into())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }));
     let accept = |id| respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
         Path(id), Json(CeasefireRespondPayload {
             accept: true,
@@ -171,7 +171,7 @@ async fn respond_ceasefire_records_diplomacy_log_and_get_diplomacy_returns_500_o
                 expected_war: Some((None, now.clone())),
                 target_faction_id: fid2,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -300,7 +300,7 @@ async fn ceasefire_events_notify_parties_with_names() {
                 expected_war: Some((None, now.clone())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -381,7 +381,7 @@ async fn ceasefire_events_notify_parties_with_names() {
                 expected_war: Some((None, now.clone())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -535,7 +535,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
         State(state.clone()),
         auth_headers("tok_truce_1"),
         Json(CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: f2, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: f2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(prop_resp.status(), StatusCode::OK);
@@ -627,7 +627,7 @@ async fn ceasefire_duration_rules_validation_and_truce_creation() {
             State(state.clone()),
             auth_headers("tok_truce_1"),
             Json(CeasefireProposePayload {
-        expected_war: Some((None, now.clone())), target_faction_id: f2, terms: Vec::new(), counter_proposal_id: None }),
+        expected_war: Some((None, now.clone())), target_faction_id: f2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -716,7 +716,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         State(state.clone()),
         auth_headers("tok_cf1"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -730,7 +730,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         State(state.clone()),
         auth_headers("tok_cf1"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(p1.status(), StatusCode::OK);
@@ -739,7 +739,7 @@ async fn respond_ceasefire_accept_marks_reverse_mutual_proposal_notification_rea
         State(state.clone()),
         auth_headers("tok_cf2"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: 1, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: 1, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(p2.status(), StatusCode::OK);
@@ -849,7 +849,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         State(state.clone()),
         auth_headers("tok_l1"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(p_resp.status(), StatusCode::OK);
@@ -945,7 +945,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         State(state.clone()),
         auth_headers("tok_l1"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(r_repropose.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -958,7 +958,7 @@ async fn cancel_ceasefire_works_enforces_permissions_marks_notification_read_and
         State(state.clone()),
         auth_headers("tok_l1"),
         Json(crate::api::diplomacy::CeasefireProposePayload {
-    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
+    expected_war: Some((None, now.clone())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
     )
     .await;
     assert_eq!(r_repropose_after.status(), StatusCode::OK);
@@ -977,7 +977,7 @@ async fn respond_ceasefire_persists_notifications_atomically_and_rolls_back_on_e
             State(state.clone()),
             auth_headers("tok_x"),
             Json(CeasefireProposePayload {
-        expected_war: Some((None, "2026".into())), target_faction_id: 2, terms: Vec::new(), counter_proposal_id: None }),
+        expected_war: Some((None, "2026".into())), target_faction_id: 2, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -1158,7 +1158,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 to_faction_id: 2,
                 spans: vec![[10, 11, 11]],
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1176,7 +1176,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 to_faction_id: 2,
                 spans: vec![[10, 10, 12]],
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1194,7 +1194,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 to_faction_id: 1,
                 spans: vec![[10, 13, 13], [10, 15, 15]],
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1215,7 +1215,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 to_faction_id: 2,
                 spans: too_many_spans,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1232,7 +1232,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 suzerain_faction_id: 2,
                 protectorate_faction_id: 3,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1250,7 +1250,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 suzerain_faction_id: 1,
                 protectorate_faction_id: 2,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1284,7 +1284,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                     protectorate_faction_id: 2,
                 },
             ],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1360,7 +1360,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 to_faction_id: 2,
                 spans: vec![[10, 12, 12]],
             }],
-            counter_proposal_id: Some(prop_id),
+            terms_display_version: None, counter_proposal_id: Some(prop_id),
         }),
     )
     .await;
@@ -1393,7 +1393,7 @@ async fn ceasefire_terms_validation_privacy_and_counter_proposal_flow() {
                 suzerain_faction_id: 2,
                 protectorate_faction_id: 4,
             }],
-            counter_proposal_id: Some(counter_id),
+            terms_display_version: None, counter_proposal_id: Some(counter_id),
         }),
     )
     .await;
@@ -1599,7 +1599,7 @@ async fn ceasefire_propose_rejects_shrunk_cession_and_preserves_original_proposa
             expected_war: Some((None, "2026".into())),
             target_faction_id: 2,
             terms: vec![],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1633,7 +1633,7 @@ async fn ceasefire_propose_rejects_shrunk_cession_and_preserves_original_proposa
                     spans: vec![[10, 13, 13]],
                 },
             ],
-            counter_proposal_id: Some(orig_id),
+            terms_display_version: None, counter_proposal_id: Some(orig_id),
         }),
     )
     .await;
@@ -1751,7 +1751,7 @@ async fn counter_proposal_marks_both_old_notifications_read_and_keeps_new_unread
             expected_war: Some((None, "2026".into())),
             target_faction_id: 2,
             terms: vec![],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1773,7 +1773,7 @@ async fn counter_proposal_marks_both_old_notifications_read_and_keeps_new_unread
             expected_war: Some((None, "2026".into())),
             target_faction_id: 1,
             terms: vec![],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -1788,7 +1788,7 @@ async fn counter_proposal_marks_both_old_notifications_read_and_keeps_new_unread
             expected_war: Some((None, "2026".into())),
             target_faction_id: 1,
             terms: vec![],
-            counter_proposal_id: Some(p_a_id),
+            terms_display_version: None, counter_proposal_id: Some(p_a_id),
         }),
     )
     .await;
@@ -2038,7 +2038,7 @@ async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
                 suzerain_faction_id: 2,
                 protectorate_faction_id: 1,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -2056,7 +2056,7 @@ async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
                 suzerain_faction_id: 2,
                 protectorate_faction_id: 3,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -2074,7 +2074,7 @@ async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
                 suzerain_faction_id: 1,
                 protectorate_faction_id: 2,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -2097,7 +2097,7 @@ async fn ceasefire_protectorate_term_enforces_rank_limit_and_higher_rank() {
                 suzerain_faction_id: 2,
                 protectorate_faction_id: 3,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -2191,7 +2191,7 @@ async fn ceasefire_composite_protectorate_rejects_disconnecting_cession_on_propo
                     protectorate_faction_id: 2,
                 },
             ],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;
@@ -2451,7 +2451,7 @@ async fn recovered_extinct_party_cannot_schedule_peace_before_cleanup() {
         let r = propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers(token),
             Json(CeasefireProposePayload {
                 target_faction_id: target, expected_war: Some((None, "W1".into())),
-                terms: vec![], counter_proposal_id: counter,
+                terms: vec![], terms_display_version: None, counter_proposal_id: counter,
             })).await;
         assert_eq!(r.status(), StatusCode::CONFLICT);
     }
@@ -2472,7 +2472,7 @@ async fn draft_is_bound_to_original_war() {
     let (state, addr) = two_leaders().await;
     let send = |expected_war| propose_ceasefire(
         ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
-        Json(CeasefireProposePayload { target_faction_id: 2, expected_war, counter_proposal_id: None,
+        Json(CeasefireProposePayload { target_faction_id: 2, expected_war, terms_display_version: None, counter_proposal_id: None,
             terms: vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
                 from_faction_id: 1, to_faction_id: 2, amount: 1,
             }],
@@ -2492,4 +2492,60 @@ async fn draft_is_bound_to_original_war() {
         assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query)).fetch_one(&state.pool).await.unwrap(), 0);
     }
     assert_eq!(send(Some((None, "W2".into()))).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn alliance_ceasefire_requires_leader_configured_duration_and_current_display() {
+    use crate::db::ceasefire_terms::{terms_version_token, CeasefireTermInput};
+    let (state, addr) = two_leaders().await;
+    for sql in [
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'Ally',9)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2)",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    for (fid, ticks, status) in [(1,100,StatusCode::CONFLICT),(2,101,StatusCode::CONFLICT),(2,100,StatusCode::OK)] {
+        let response = propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+            Json(CeasefireProposePayload { expected_war: Some((None, "2026".into())), target_faction_id: 2,
+                terms: vec![
+                    CeasefireTermInput::DisbandAlliance { faction_id: fid, alliance_id: 1 },
+                    CeasefireTermInput::AllianceBan { faction_id: 2, ticks },
+                ], terms_display_version: None, counter_proposal_id: None })).await;
+        assert_eq!(response.status(), status, "{:?}", axum::body::to_bytes(response.into_body(), 65536).await.unwrap());
+    }
+    let (id, raw): (i64, String) = sqlx::query_as("SELECT id, terms_json FROM ceasefire_proposals")
+        .fetch_one(&state.pool).await.unwrap();
+    for (version, status) in [(2,StatusCode::CONFLICT),(3,StatusCode::OK)] {
+        let resp = respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
+            Path(id), Json(CeasefireRespondPayload {
+                accept: true, expected_proposal_id: Some(id),
+                expected_terms_version: Some(terms_version_token(&raw)), terms_display_version: Some(version),
+            })).await;
+        assert_eq!(resp.status(), status);
+    }
+}
+
+#[tokio::test]
+async fn counter_requires_display_version_before_replacing_alliance_terms() {
+    use crate::db::ceasefire_terms::CeasefireTermInput::*;
+    let (state, addr) = two_leaders().await;
+    sqlx::query("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')")
+        .execute(&state.pool).await.unwrap();
+    let payment = PointTransfer { from_faction_id:2,to_faction_id:1,amount:1 };
+    let send = |target, terms, counter, version| propose_ceasefire(ConnectInfo(addr), State(state.clone()),
+        auth_headers(if target==2 {"tok_x"} else {"tok_y"}), Json(CeasefireProposePayload {
+            expected_war: Some((None,"2026".into())), target_faction_id:target, terms,
+            counter_proposal_id:counter, terms_display_version:version,
+        }));
+    assert_eq!(send(2, vec![AllianceBan { faction_id:2,ticks:100 },payment.clone()],None,None).await.status(), StatusCode::OK);
+    let snapshot = || sqlx::query_as::<_,(i64,String,i64)>(
+        "SELECT id,terms_json,(SELECT count(*) FROM user_notifications WHERE user_id=2 AND is_read=0)
+         FROM ceasefire_proposals").fetch_one(&state.pool);
+    let before = snapshot().await.unwrap();
+    assert!(before.2>0);
+    assert_eq!(send(1,vec![payment.clone()],Some(before.0),Some(2)).await.status(),StatusCode::CONFLICT);
+    assert_eq!(snapshot().await.unwrap(),before);
+    assert_eq!(send(1,vec![payment],Some(before.0),Some(3)).await.status(),StatusCode::OK);
+    assert!(!snapshot().await.unwrap().1.contains("alliance_ban"));
 }

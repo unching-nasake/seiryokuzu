@@ -223,8 +223,16 @@ impl AppState {
             self.broadcast_event_frame(encode_event_json(r#"{"type":"faction_points_updated"}"#));
         }
 
+        if ceasefires.iter().any(|n| n.alliance_changed) {
+            self.broadcast_event_frame(encode_event_json(r#"{"type":"alliance_changed"}"#));
+        }
         let any_protectorate_changed = ceasefires.iter().any(|n| n.protectorate_changed);
         for (index, notice) in ceasefires.into_iter().enumerate() {
+            // 所属に変化がない停戦は当事者の外交情報だけ再取得し、第三国の開戦確認を維持する。
+            if notice.ban_changed && !notice.alliance_changed {
+                self.send_event_to_users(&notice.users, encode_event_json(
+                    r#"{"type":"alliance_changed","scope_changed":false}"#));
+            }
             if let Some(pair) = notice.pair {
                 self.ceasefire_accept_cooldown.insert(pair, Instant::now());
             }

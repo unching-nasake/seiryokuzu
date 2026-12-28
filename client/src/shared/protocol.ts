@@ -472,6 +472,7 @@ export interface GameRulesConfig {
   season_start_minute: number;
   faction_max_members: number;
   alliance_max_members: number;
+  ceasefire_alliance_ban_ticks?: number;
   alliance_rejoin_cooldown_ticks: number;
   protectorate_point_tribute_pct?: number;
   protectorate_max_subjects?: number;
@@ -993,7 +994,16 @@ export interface CeasefireTiming {
   effective_in?: number;
 }
 
+export type AllianceTermInput =
+  | { kind: 'disband_alliance'; faction_id: number; alliance_id: number }
+  | { kind: 'alliance_ban'; faction_id: number; ticks: number };
+
+type AllianceTerm =
+  | { kind: 'disband_alliance'; faction_id: number; alliance_id: number; alliance_name: string }
+  | { kind: 'alliance_ban'; faction_id: number; ticks: number };
+
 export type CeasefireTermInput =
+  | AllianceTermInput
   | {
       kind: 'cession';
       from_faction_id: number;
@@ -1018,6 +1028,7 @@ export type CeasefireTermInput =
     };
 
 export type CeasefireTermSummary =
+  | AllianceTerm
   | {
       kind: 'cession';
       from_faction_id: number;
@@ -1045,6 +1056,7 @@ export type CeasefireTermSummary =
     };
 
 export type CeasefireTermDetail =
+  | AllianceTerm
   | {
       kind: 'cession';
       from_faction_id: number;
@@ -1091,8 +1103,8 @@ export type CeasefireTermDetail =
       block_reason: string | null;
     };
 
-/** 停戦条件の表示対応版（2: point_transfer 賠償条件の金額・方向表示に対応） */
-export const CEASEFIRE_TERMS_DISPLAY_VERSION = 2;
+/** 停戦条件の表示対応版（3: 同盟解散・加入禁止に対応） */
+export const CEASEFIRE_TERMS_DISPLAY_VERSION = 3;
 
 export interface CeasefireProposalDetail {
   jointWarId?: number;
@@ -1248,7 +1260,23 @@ export interface Campaign {
   schedules?: {changed?: 0 | 1; conditional?: 0 | 1; from:number; to:number; effective_in:number; pairs?: [number, number][] | null}[];
   offers: (CeasefireTiming & { conditional?: 0 | 1; id: number; from: number; to: number })[];
 }
+export interface PeaceDemand {
+  id: number;
+  author: number;
+  target: number;
+  own_rep: number;
+  enemy_rep: number;
+  adopted: boolean;
+  agreed: boolean;
+  offer_id: number | null;
+  terms: (CeasefireTermInput & {cell_count?: number; alliance_name?: string})[];
+}
 export type WarAction =
+  | { action: 'conference' }
+  | { action: 'conference_detail'; demand_id: number }
+  | { action: 'demand'; recipient: number; terms: CeasefireTermInput[] }
+  | { action: 'decide'; demand_id: number; decision: 'adopt' | 'drop' | 'agree' | 'revoke' | 'refuse' | 'withdraw' }
+  | { action: 'convene'; recipient: number; demands: number[] }
   | { action: 'join'; expected_immediate?: number[]; expected_waiting?: number[] }
   | { action: 'propose' }
   | { action: 'request_join'; recipient: number }
@@ -1296,6 +1324,7 @@ export interface DiplomacyState {
   campaigns?: Campaign[];
   alliances?: Alliance[];
   alliance_max_members?: number;
+  ceasefire_alliance_ban_ticks?: number;
   alliance_rejoin_cooldown_ticks?: number;
   alliance_rejoin_remaining_ticks?: number;
   points_generation?: string | null;

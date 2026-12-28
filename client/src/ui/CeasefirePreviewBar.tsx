@@ -82,10 +82,12 @@ export function CeasefirePreviewBar({
           <CeasefireTermsSummary
             terms={detail.terms}
             viewerFactionId={myFactionId}
+            partnerId={isIncoming || detail.to_faction_id === myFactionId ? detail.from_faction_id : detail.to_faction_id}
             factionMap={factionMap}
             pointUnit={pointUnit}
             compact
           />
+          {cessionCount > 2 && <div class="muted-note">割譲 {cessionCount} 件をすべて地図に表示中です。</div>}
           {cessionCount === 2 && (
             <div class="muted-note" style={{ marginTop: '2px' }}>
               ※ 領土交換: 1方向目は黄枠、2方向目は水色枠で表示しています。
@@ -105,7 +107,7 @@ export function CeasefirePreviewBar({
           {detail.is_scheduled
             ? '発効時点で1つでも条件が不成立なら停戦自体が不成立となり交戦を継続します。'
             : isIncoming
-              ? detail.jointWarId ? '条件は両代表勢力間で一度だけ適用されます。代表交代・陣営分裂で合意は失効します。' : '条件を確認して承認・逆提案・却下を選択してください。'
+              ? detail.jointWarId ? '各条件は表示された国の間で一度だけ適用されます。代表交代・陣営分裂で合意は失効します。' : '条件を確認して承認・逆提案・却下を選択してください。'
               : isOutgoing
                 ? '相手勢力の回答待ちです。'
                 : '閲覧専用プレビューです。'}

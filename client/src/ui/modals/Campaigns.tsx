@@ -9,6 +9,7 @@ import {
   isProtectorateNonAggression,
 } from '../../shared/diplomacy';
 import { UserProfile, Campaign, CampaignEvent, DiplomacyState, WarAction, WarParticipant } from '../../shared/protocol';
+import { PeaceConference } from './PeaceConference';
 import { WarCaptureBar } from './WarCaptureBar';
 
 /** 任意参戦時の確認文言を「すぐ交戦する相手」と「停戦満了後に交戦し得る相手」に分けて構築する */
@@ -198,7 +199,8 @@ function CampaignTimeline({ campaign, sources, pairs }: {
 }
 
 interface Props {
-  onPropose?: (partner: number, war: number) => void;
+  pointUnit?: string;
+  onPropose?: (partner: number, war: number, conference?: boolean) => void;
   diplomacy: DiplomacyState;
   actor?: (ConfirmedActor & Pick<UserProfile, 'season_id' | 'map_generation'>) | null;
   locked?: boolean;
@@ -293,7 +295,7 @@ export function ceasefireScope(
     '対象外の交戦・待機は続きます。';
 }
 
-export function Campaigns({diplomacy, actor, locked, onRefresh, onToast, onPropose, onInspectJointCeasefire}: Props) {
+export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToast, onPropose, onInspectJointCeasefire}: Props) {
   const [busy, setBusy] = useState(false);
   const fid = actor?.faction_id;
   const disabled = busy || locked;
@@ -310,7 +312,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast, onPropo
     const attackers = new Set(sources.map(s => s.attacker));
     const wars = sources.length === 1 ? pairs.get(c.id) ?? []
       : sources.flatMap(s => (pairs.get(s.id) ?? []).map(w => ({ ...w, war_id: c.id })));
-    const {members, roster, leaders, representatives, attack, defense} = campaignStats(c, wars);
+    const {members, roster, leaders, representatives, attack, defense, joint} = campaignStats(c, wars);
     const latest = c.history?.at(-1);
     const heading = latest && campaignTitle(c, latest);
     const active = members.filter(m => m.enemies.length > 0).length;
@@ -416,6 +418,11 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast, onPropo
       <WarCaptureBar variant="world" leftCount={attack} rightCount={defense}
         leftText={`侵略側 奪取 ${attack.toLocaleString()} マス`} rightText={`防衛側 奪取 ${defense.toLocaleString()} マス`} />
       <div class="campaign-sides">{side(true)}{side(false)}</div>
+      {actor && fid && joint.size > 0 && (leader || me?.enemies.length) ? <PeaceConference
+        key={JSON.stringify([actor.id, actor.logout_id, fid, actor.season_id, actor.map_generation, diplomacy.season_id, diplomacy.map_generation, c.id])}
+        actor={actor} pointUnit={pointUnit} war={c.id} name={name} locked={!!disabled} onToast={onToast} onRefresh={onRefresh}
+        onPropose={onPropose} opponents={[...joint].flatMap(w => w.faction_a === fid ? [w.faction_b] : w.faction_b === fid ? [w.faction_a] : [])}
+        representatives={[...(representatives.get(fid) ?? [])]} /> : null}
       {(heading || c.parent_id != null) && <CampaignTimeline campaign={c} sources={sources} pairs={pairs} />}
       <details>
         <summary>勢力別戦績・交戦相手</summary>
@@ -441,7 +448,7 @@ export function Campaigns({diplomacy, actor, locked, onRefresh, onToast, onPropo
         )}>参戦する</button>}
       {sources.map(s => s.schedules?.map(p => <strong key={s.id+'-'+p.from+'-'+p.to}>
         {name(p.from)}・{name(p.to)} 一括停戦発効まであと {p.effective_in} Tick
-        {!!p.changed && <span>（代表変更または陣営分裂のため、このままでは不成立）</span>}
+        {!!p.changed && <span>（代表または講和当事国の参戦状況が変わったため、このままでは不成立）</span>}
         {!!p.conditional && !p.changed && (fid === p.from || fid === p.to) && <button class="btn" disabled={disabled}
           onClick={() => onInspectJointCeasefire?.(s.id, fid === p.from ? p.to : p.from)}>一括停戦の条件を確認</button>}
         <br />{ceasefireScope(p.pairs, fid, name, s.waiting)}

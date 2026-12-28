@@ -13,7 +13,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 50;
   const proposal = rulesCfg?.ceasefire_proposal_ticks ?? 20;
   const tribute = rulesCfg?.protectorate_point_tribute_pct ?? 50;
-  const rejoin = rulesCfg?.protectorate_rejoin_cooldown_ticks ?? 50;
+  const rejoin = rulesCfg?.protectorate_rejoin_cooldown_ticks ?? 100;
   const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
   const retry = rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0;
   const cooldown = rulesCfg?.faction_create_cooldown_ticks ?? 20;
@@ -104,13 +104,16 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         <Details label="条件付き停戦・失効・再提案・保護期間の細則">
           <ul class="help-list">
             <li>
-              <strong>停戦条件を選ぶ</strong>　個別停戦と一括停戦のどちらでも、領土の部分割譲（各方向1件まで）、賠償（ポイント移譲）、保護国化（1件まで）、保護国解除（複数可）を組み合わせて要求・提供できます。条件を選ばずに無条件で提案することもできます。
+              <strong>停戦条件を選ぶ</strong>　個別停戦と一括停戦のどちらでも、領土の部分割譲（各方向1件まで）、賠償（ポイント移譲）、保護国化（1件まで）、保護国解除（複数可）、盟主による同盟解散、同盟加入禁止を組み合わせて要求・提供できます。条件を選ばずに無条件で提案することもできます。同じ停戦案で解散する同盟は保護国化の判定から除外されます。解散には発効時も対象同盟の盟主であることが必要です。加入禁止は現在の所属に影響せず、発効から提案時の設定期間（現在 {rulesCfg?.ceasefire_alliance_ban_ticks ?? 100} Tick、0で新規提案不可）は加入・設立できません。
             </li>
             <li>
               <strong>一括停戦を提案する</strong>　代表勢力の勢力主・副主は「戦争・停戦」で相手の「一括停戦を提案」を押し、両代表勢力の間で取り決める条件を指定します。相手は「条件を確認して回答」から地図と条件を確認し、承認または拒否します。条件を変えて逆提案できるのは個別停戦だけです。
             </li>
             <li>
-              <strong>発効時の扱い</strong>　承認時の交戦・参戦待機のうち、発効時にも資格が残る組だけが一括停戦の対象です。条件は両代表勢力間で一度だけまとめて適用します。対象外の戦線は続きます。
+              <strong>講和会議</strong>　戦争・停戦の戦役から、参戦国の勢力主・副主が交戦相手ごとに要求を提出できます。自国の提供分には提出時に同意します。自陣営の代表が採用すると、対象国が同意・拒否できます。どちらかの代表が同意済みの要求をまとめて正式提案し、もう一方が承認すると停戦予約になります。正式提案後は各国での撤回はできません。
+            </li>
+            <li>
+              <strong>発効時の扱い</strong>　承認時の交戦・参戦待機のうち、発効時にも資格が残る組だけが一括停戦の対象です。条件は指定された国の間で一度だけまとめて適用します。講和要求の当事国が対象戦線から外れると合意全体が不成立になります。対象外の戦線は続きます。
             </li>
             <li>
               発効時に未履行の条件を一つでも満たせなければ、条件は適用されず交戦が続きます。条件付き一括停戦は、発効時に代表が変わっている場合や代表の組が分かれた場合も全体が不成立になります。無条件の一括停戦は有効な戦線ごとに現代表へ引き継がれます。

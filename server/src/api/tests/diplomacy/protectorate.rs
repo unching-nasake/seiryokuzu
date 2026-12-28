@@ -2481,7 +2481,7 @@ async fn protectorate_requires_land_adjacency_or_shared_port_sea() {
                 suzerain_faction_id: 1,
                 protectorate_faction_id: 2,
             }],
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;

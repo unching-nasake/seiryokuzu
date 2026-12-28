@@ -227,7 +227,7 @@ export interface CessionOverlayState {
   targetColorId: number | null;
   isAnnexation: boolean;
   accentColor?: string;
-  secondaryRegion?: CessionOverlayRegion | null;
+  regions?: CessionOverlayRegion[];
   rectDrag?: {
     active: boolean;
     mode: 'add' | 'remove';
@@ -1483,17 +1483,14 @@ function drawCessionOverlay(
   ctx.save();
 
   drawCessionOverlayRegion(ctx, cam, cssW, cssH, boardWidth, overlay, buffers, pulse, boardHeight);
-  if (overlay.secondaryRegion) {
+  for (const region of overlay.regions ?? []) {
     drawCessionOverlayRegion(
       ctx,
       cam,
       cssW,
       cssH,
       boardWidth,
-      {
-        ...overlay.secondaryRegion,
-        accentColor: overlay.secondaryRegion.accentColor ?? '#38bdf8',
-      },
+      region,
       buffers,
       pulse,
       boardHeight
@@ -1633,8 +1630,7 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
       params.cessionOverlay &&
       (params.cessionOverlay.activeSpans.length > 0 ||
         (params.cessionOverlay.lostSpans?.length ?? 0) > 0 ||
-        (params.cessionOverlay.secondaryRegion?.activeSpans.length ?? 0) > 0 ||
-        (params.cessionOverlay.secondaryRegion?.lostSpans?.length ?? 0) > 0 ||
+        params.cessionOverlay.regions?.some(r => r.activeSpans.length || r.lostSpans?.length) ||
         params.cessionOverlay.rectDrag?.active)
   );
   const visible = (spans?: readonly CessionSpan[] | null) =>
@@ -1645,7 +1641,7 @@ export function renderOverlayFrame(params: OverlayRenderParams): OverlayRenderRe
       : null;
   cache.visiblePulse = (hasLogHighlight && visible(logSpans)) ||
     (hasCessionOverlay && (visible(params.cessionOverlay?.activeSpans) ||
-      visible(params.cessionOverlay?.secondaryRegion?.activeSpans)));
+      params.cessionOverlay?.regions?.some(r => visible(r.activeSpans)) === true));
   const animateOverlay = (cache.visiblePulse || hasVisibleSiege) && !params.reducedMotion;
 
   const { width: targetW, height: targetH } = computeOverlayBackingSize(cssW, cssH, dpr);

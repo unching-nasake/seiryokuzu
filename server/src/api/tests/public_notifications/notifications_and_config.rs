@@ -453,7 +453,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -491,7 +491,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -510,7 +510,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -557,7 +557,7 @@ async fn notification_spam_cooldowns_and_pending_request_cap_are_enforced() {
                 expected_war: Some((None, "2026-01-01T00:00:00Z".into())),
                 target_faction_id: fid_a,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await

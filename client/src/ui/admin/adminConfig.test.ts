@@ -542,6 +542,9 @@ describe('adminConfig', () => {
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, season_start_hour: 24 })).toContain('開幕時');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, season_start_minute: 60 })).toContain('開幕分');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, alliance_max_members: -1 })).toContain('加盟上限');
+    expect(DEFAULT_GAME_RULES.ceasefire_alliance_ban_ticks).toBe(100);
+    expect(DEFAULT_GAME_RULES.protectorate_rejoin_cooldown_ticks).toBe(100);
+    expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, ceasefire_alliance_ban_ticks: 1001 })).toContain('同盟加入禁止');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, alliance_rejoin_cooldown_ticks: 1001 })).toContain('待機期間');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, ceasefire_proposal_ticks: 0 })).toContain('有効期限');
     expect(validateGameRulesConfig({ ...DEFAULT_GAME_RULES, ceasefire_grace_ticks: -1 })).toContain('発効猶予');

@@ -51,6 +51,8 @@ pub struct Notice {
     pub pair: Option<(i64, i64)>,
     pub expired_offer: Option<(i64, i64)>,
     pub protectorate_changed: bool,
+    pub alliance_changed: bool,
+    pub ban_changed: bool,
 }
 
 // DB・WS・Push が共通で使う通知を、配信前に署名勢力とその他の参戦国に分ける。
@@ -60,7 +62,7 @@ async fn notify_failure(
 ) -> Result<(), sqlx::Error> {
     let failure = |users, body| Notice {
         war_ended: false, users, title: "停戦条件不成立", body,
-        pair: None, expired_offer: None, protectorate_changed: false,
+        pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false, ban_changed: false,
     };
     if let Some((a,b)) = signers {
         let private: Vec<i64> = sqlx::query_scalar(
@@ -103,7 +105,13 @@ macro_rules! schedule_query {
     ($query:literal) => {
         concat!("WITH classified AS (
             SELECT r.*, terms_json!='[]' AND (sender!=rep1 OR recipient!=rep2 OR
-                count(*) OVER (PARTITION BY season_id,war_id,sender,recipient)>1) AS changed
+                count(*) OVER (PARTITION BY season_id,war_id,sender,recipient)>1 OR EXISTS(
+                    SELECT 1 FROM peace_signatures ps JOIN ceasefire_schedules cs ON cs.rowid=ps.schedule_id
+                    WHERE cs.season_id=r.season_id AND cs.war_id=r.war_id AND cs.sender=r.sender AND cs.recipient=r.recipient
+                      AND NOT EXISTS(SELECT 1 FROM joint_fronts j WHERE j.war_id=r.war_id
+                        AND j.faction_a=ps.a AND j.faction_b=ps.b AND j.rep_a IN (r.rep1,r.rep2) AND j.rep_b IN (r.rep1,r.rep2)
+                        AND (ps.a,ps.b) IN (SELECT value->>0,value->>1 FROM json_each(r.signed_pairs)))
+                )) AS changed
             FROM resolved_schedules r WHERE rep1 IS NOT NULL AND rep2 IS NOT NULL
         ) ", $query)
     }
@@ -196,6 +204,19 @@ pub async fn advance_at_tick_with_plans(
             .bind(war).bind(rep1).bind(rep2).bind(&signed_pairs)
             .fetch_all(&mut **tx)
             .await?;
+            // 先行解散で戦線が消えた場合にも署名者へ不成立を知らせる。
+            let expected = signed_pairs.as_deref().and_then(|s| serde_json::from_str::<Vec<(i64,i64)>>(s).ok());
+            if terms_raw != "[]" && expected.as_ref().is_some_and(|pairs| pairs.len() != joint_rows.len()) {
+                if plans.iter().any(|p| matches!(p,
+                    super::ceasefire_terms::PlannedConditionalCeasefire::Execute { war_id, sender, recipient, .. }
+                        if (*war_id,*sender,*recipient)==(war,a,b))) {
+                    return Err(sqlx::Error::Protocol("署名戦線と発効計画が一致しません".into()));
+                }
+                let recipients = sqlx::query_scalar::<_,i64>("SELECT user_id FROM faction_members WHERE faction_id IN (?,?)")
+                    .bind(a).bind(b).fetch_all(&mut **tx).await?;
+                invalid_users.entry((war,a,b)).or_default().extend(recipients);
+                continue;
+            }
             let Some(&(_, _, rep_a, rep_b)) = joint_rows.first() else {
                 continue;
             };
@@ -291,10 +312,11 @@ pub async fn advance_at_tick_with_plans(
                                 reason: "盤面条件の評価情報が存在しないため停戦条件を履行できませんでした".into(),
                             }
                         } else {
+                            let mut invalid_disband = false;
                             let mut releases = Vec::new();
                             let mut release_pairs = std::collections::HashSet::new();
                             let mut formed = None;
-                            let mut point_transfer_spec = None;
+                            let mut point_transfer_spec = Vec::new();
                             for t in &parsed_terms {
                                 match t {
                                     super::ceasefire_terms::CeasefireTerm::ReleaseProtectorate {
@@ -334,17 +356,25 @@ pub async fn advance_at_tick_with_plans(
                                     } => {
                                         formed = Some((*suzerain_faction_id, *protectorate_faction_id));
                                     }
+                                    super::ceasefire_terms::CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } => {
+                                        invalid_disband |= super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?.is_none();
+                                    }
+                                    super::ceasefire_terms::CeasefireTerm::AllianceBan { .. } => {}
                                     super::ceasefire_terms::CeasefireTerm::PointTransfer {
                                         from_faction_id,
                                         to_faction_id,
                                         amount,
                                     } => {
-                                        point_transfer_spec = Some((*from_faction_id, *to_faction_id, *amount));
+                                        point_transfer_spec.push((*from_faction_id, *to_faction_id, *amount));
                                     }
                                     super::ceasefire_terms::CeasefireTerm::Cession { .. } => {}
                                 }
                             }
-                            let pt_check = if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
+                            let mut payments = Vec::new();
+                            let mut pt_check = Ok(());
+                            let totals = super::ceasefire_terms::payment_totals(&point_transfer_spec);
+                            for (pt_from, pt_to, amount) in point_transfer_spec {
+                                let pt_amt = totals[&pt_from];
                                 let from_pts: Option<i64> = sqlx::query_scalar(
                                     "SELECT points FROM factions WHERE season_id=? AND id=? AND is_extinct=0",
                                 )
@@ -359,27 +389,29 @@ pub async fn advance_at_tick_with_plans(
                                 .bind(pt_to)
                                 .fetch_one(&mut **tx)
                                 .await?;
-                                if let Some(avail) = from_pts {
+                                pt_check = if let Some(avail) = from_pts {
                                     if !to_alive {
                                         Err(Ok("ポイント移譲の受取勢力が存在しないため条件不成立です".into()))
-                                    } else if avail < pt_amt {
+                                    } else if i128::from(avail) < pt_amt {
                                         Err(Ok(format!(
                                             "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
                                         )))
                                     } else {
-                                        Ok(Some(super::ceasefire_terms::AppliedCeasefirePointTransfer {
+                                        payments.push(super::ceasefire_terms::AppliedCeasefirePointTransfer {
                                             from_faction_id: pt_from,
                                             to_faction_id: pt_to,
-                                            amount: pt_amt,
-                                        }))
+                                            amount,
+                                        });
+                                        Ok(())
                                     }
                                 } else {
                                     Err(Ok("ポイント移譲の支払元勢力が存在しないため条件不成立です".into()))
-                                }
-                            } else {
-                                Ok(None)
-                            };
-                            let prot_check = if let Some((suz, prot)) = formed {
+                                };
+                                if pt_check.is_err() { break; }
+                            }
+                            let prot_check = if invalid_disband {
+                                Err(Ok(super::ceasefire_terms::DISBAND_INVALID.into()))
+                            } else if let Some((suz, prot)) = formed {
                                 let already: bool = sqlx::query_scalar(
                                     "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?)",
                                 )
@@ -400,6 +432,7 @@ pub async fn advance_at_tick_with_plans(
                                         rules.protectorate_max_subjects,
                                         rules.protectorate_suzerain_rank_limit,
                                         0, None,
+                                        &parsed_terms,
                                         super::ceasefire_terms::JointScope { war, signed: signed_pairs.as_deref() },
                                     )
                                     .await
@@ -408,7 +441,7 @@ pub async fn advance_at_tick_with_plans(
                                 Ok(())
                             };
                             match (prot_check, pt_check) {
-                                (Ok(()), Ok(point_transfer)) => {
+                                (Ok(()), Ok(())) => {
                                     super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
                                         war_id: war,
                                         sender: a,
@@ -416,7 +449,7 @@ pub async fn advance_at_tick_with_plans(
                                         cessions: Vec::new(),
                                         releases,
                                         formed_protectorate: formed,
-                                        point_transfer,
+                                        point_transfer: payments,
                                     }
                                 }
                                 (Err(Ok(reason)), _) | (_, Err(Ok(reason))) => {
@@ -514,13 +547,28 @@ pub async fn advance_at_tick_with_plans(
                             }
                         }
 
+                        // 署名した代表以外も、発効時点の名前を一度の問い合わせで固定する。
+                        let mut ids = std::collections::BTreeSet::new();
+                        for c in &cessions { ids.extend([c.from_faction_id, c.to_faction_id]); }
+                        for r in &releases { ids.extend([r.suzerain_faction_id, r.protectorate_faction_id]); }
+                        for p in &point_transfer { ids.extend([p.from_faction_id, p.to_faction_id]); }
+                        if let Some((s,p)) = formed_protectorate { ids.extend([s,p]); }
+                        ids.remove(&a);
+                        ids.remove(&b);
+                        let mut names = std::collections::HashMap::new();
+                        if !ids.is_empty() {
+                            let rows: Vec<(i64,String)> = sqlx::query_as(
+                                "SELECT id,name FROM factions WHERE season_id=? AND id IN (SELECT value FROM json_each(?))")
+                                .bind(season).bind(serde_json::json!(ids).to_string()).fetch_all(&mut **tx).await?;
+                            names.extend(rows);
+                        }
                         let fname_of = |fid: i64| -> String {
                             if fid == a {
                                 left.clone()
                             } else if fid == b {
                                 right.clone()
                             } else {
-                                format!("勢力#{fid}")
+                                names.get(&fid).cloned().unwrap_or_else(|| format!("勢力#{fid}"))
                             }
                         };
                         let mut applied_parts = Vec::new();
@@ -529,6 +577,8 @@ pub async fn advance_at_tick_with_plans(
                                 continue;
                             }
                             let ces_payload = serde_json::json!({
+                                "from_name": fname_of(ces.from_faction_id),
+                                "to_name": fname_of(ces.to_faction_id),
                                 "from_faction_id": ces.from_faction_id,
                                 "to_faction_id": ces.to_faction_id,
                                 "cell_count": ces.ceded_cell_count,
@@ -576,6 +626,44 @@ pub async fn advance_at_tick_with_plans(
                             ));
                         }
 
+                        for term in &parsed_terms {
+                            use super::ceasefire_terms::CeasefireTerm;
+                            match term {
+                                CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } => {
+                                    // 署名時の名称は提案書に残し、履歴は実際の解散時点の名称で統一する。
+                                    let alliance_name = super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?
+                                        .ok_or_else(|| sqlx::Error::Protocol(super::ceasefire_terms::DISBAND_INVALID.into()))?;
+                                    // 未参戦国も含め、解散直前の生存加盟国に解散の事実だけを届ける。
+                                    let members: Vec<i64> = sqlx::query_scalar(
+                                        "SELECT DISTINCT f.user_id FROM live_alliance_members m
+                                         JOIN faction_members f ON f.faction_id=m.faction_id
+                                         WHERE m.season_id=? AND m.alliance_id=? AND m.faction_id NOT IN (?,?)")
+                                        .bind(season).bind(alliance_id).bind(a).bind(b).fetch_all(&mut **tx).await?;
+                                    if !members.is_empty() {
+                                        notices.push(Notice {
+                                            war_ended: false, users: members, title: "同盟解散",
+                                            body: format!("所属していた同盟「{alliance_name}」が解散しました。"),
+                                            pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false, ban_changed: false,
+                                        });
+                                    }
+                                    sqlx::query("DELETE FROM alliance_members WHERE season_id=? AND alliance_id=?")
+                                        .bind(season).bind(alliance_id).execute(&mut **tx).await?;
+                                    super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                                        &mut **tx, season, ev_tick, "alliance_dissolved", Some(*faction_id), None,
+                                        &serde_json::json!({"alliance_id": alliance_id, "name": alliance_name}), &now,
+                                    ).await?;
+                                    applied_parts.push(format!("{}が同盟「{}」を解散", fname_of(*faction_id), alliance_name));
+                                }
+                                CeasefireTerm::AllianceBan { faction_id, ticks } => {
+                                    sqlx::query("INSERT INTO alliance_cooldowns(season_id,faction_id,remaining_ticks,ban_ticks)
+                                        VALUES(?,?,0,?) ON CONFLICT(season_id,faction_id) DO UPDATE SET
+                                        ban_ticks=max(ban_ticks,excluded.ban_ticks)")
+                                        .bind(season).bind(faction_id).bind(ticks).execute(&mut **tx).await?;
+                                    applied_parts.push(format!("{}の同盟加入・設立禁止（{} Tick）", fname_of(*faction_id), ticks));
+                                }
+                                _ => {}
+                            }
+                        }
                         let mut prot_changed = false;
                         let mut released_suzerains = Vec::new();
                         for rel in &releases {
@@ -593,11 +681,12 @@ pub async fn advance_at_tick_with_plans(
                             prot_changed = true;
                             released_suzerains.push(rel.suzerain_faction_id);
                             let suz_name = fname_of(rel.suzerain_faction_id);
+                            let subject_name = names.get(&rel.protectorate_faction_id).unwrap_or(&rel.protectorate_name);
                             let end_payload = serde_json::json!({
                                 "suzerain_faction_id": rel.suzerain_faction_id,
                                 "protectorate_faction_id": rel.protectorate_faction_id,
                                 "suzerain_name": suz_name,
-                                "protectorate_name": rel.protectorate_name,
+                                "protectorate_name": subject_name,
                                 "reason": "ceasefire_release",
                             });
                             super::timelapse_diplomacy::record_timelapse_event_in_tx(
@@ -613,7 +702,7 @@ pub async fn advance_at_tick_with_plans(
                             .await?;
                             let rel_log = format!(
                                 "停戦条件：保護解除 宗主「{suz_name}」／「{}」",
-                                rel.protectorate_name
+                                subject_name
                             );
                             super::insert_player_log(
                                 &mut **tx,
@@ -642,10 +731,10 @@ pub async fn advance_at_tick_with_plans(
                                     body: rel_log,
                                     pair: None,
                                     expired_offer: None,
-                                    protectorate_changed: true,
+                                    protectorate_changed: true, alliance_changed: false, ban_changed: false,
                                 });
                             }
-                            applied_parts.push(format!("{}の保護解除", rel.protectorate_name));
+                            applied_parts.push(format!("{}の保護解除", subject_name));
                         }
 
                         if let Some((suz, prot)) = formed_protectorate {
@@ -756,7 +845,7 @@ pub async fn advance_at_tick_with_plans(
                             }
                         }
 
-                        if let Some(pt) = point_transfer {
+                        for pt in point_transfer {
                             let point_unit = sqlx::query_scalar::<_, String>(
                                 "SELECT value FROM game_settings WHERE key = 'point_unit'",
                             )
@@ -835,6 +924,22 @@ pub async fn advance_at_tick_with_plans(
                                 .with_target(b),
                         )
                         .await?;
+                        let users = if war > 0 && parsed_terms.iter().any(|t| matches!(t,
+                            super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. })) {
+                            let private: Vec<i64> = sqlx::query_scalar(
+                                "SELECT DISTINCT user_id FROM faction_members WHERE faction_id IN (?,?)")
+                                .bind(a).bind(b).fetch_all(&mut **tx).await?;
+                            let signed: std::collections::HashSet<_> = private.iter().copied().collect();
+                            let others: Vec<_> = users.into_iter().filter(|u| !signed.contains(u)).collect();
+                            if !others.is_empty() {
+                                notices.push(Notice {
+                                    war_ended: false, users: others, title: "条件付き一括停戦発効",
+                                    body: format!("戦争#{war} 一括停戦発効"), pair: None, expired_offer: None,
+                                    protectorate_changed: false, alliance_changed: false, ban_changed: false,
+                                });
+                            }
+                            private
+                        } else { users };
                         notices.push(Notice {
                             war_ended: true,
                             users,
@@ -843,6 +948,9 @@ pub async fn advance_at_tick_with_plans(
                             pair: (war == 0).then_some((fa, fb)),
                             expired_offer: None,
                             protectorate_changed: prot_changed,
+                            ban_changed: parsed_terms.iter().any(|t| matches!(t, super::ceasefire_terms::CeasefireTerm::AllianceBan { .. })),
+                            alliance_changed: parsed_terms.iter().any(|term| matches!(term,
+                                super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. })),
                         });
                         continue;
                     }
@@ -958,7 +1066,7 @@ pub async fn advance_at_tick_with_plans(
             body,
             pair: (active && war == 0).then_some((a.min(b), a.max(b))),
             expired_offer: (!active && war == 0).then_some((a, b)),
-            protectorate_changed: false,
+            protectorate_changed: false, alliance_changed: false, ban_changed: false,
         });
     }
     for ((war,from,to), users) in invalid_users {

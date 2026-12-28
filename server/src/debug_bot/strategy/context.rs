@@ -229,7 +229,7 @@ pub(super) async fn load_dynamic_diplomacy_context(
 
     // 同盟再加盟クールダウン中の勢力
     let cooldown_rows = sqlx::query(
-        "SELECT faction_id FROM alliance_cooldowns WHERE season_id = ? AND remaining_ticks > 0",
+        "SELECT faction_id FROM alliance_cooldowns WHERE season_id = ? AND max(remaining_ticks,ban_ticks) > 0",
     )
     .bind(season_id)
     .fetch_all(&mut **tx)

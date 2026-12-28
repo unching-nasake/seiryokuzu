@@ -191,6 +191,18 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     return result;
   }
 
+  it('講和要求は一括停戦の正式提案と区別して送る', async () => {
+    const user = makeUser();
+    const h = renderHook(user, makeDiplomacy({ wars: [] }), 1);
+    h.openProposeModal(4, 'faction', 77, true);
+    h.updateDraft(d => ({ ...d, pointTransferChoice: 'demand', pointTransferAmount: '35' }));
+    await h.submitDraft();
+    expect(apiMock.changeCampaign).toHaveBeenCalledWith(77, {
+      action: 'demand', recipient: 4,
+      terms: [{ kind: 'point_transfer', from_faction_id: 4, to_faction_id: 1, amount: 35 }],
+    }, user);
+  });
+
   it('直接交戦していない代表でも一括停戦の相手と賠償方向を維持する', async () => {
     const user = makeUser();
     const h = renderHook(user, makeDiplomacy({ wars: [] }), 1);

@@ -1003,7 +1003,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     try {
       await api.changeCampaign(detail.jointWarId, choice === 'cancel'
         ? { action: 'cancel', offer_id: detail.id }
-        : { action: 'respond', offer_id: detail.id, accept: choice === 'accept', expected_terms_version: detail.terms_version }, user);
+        : { action: 'respond', offer_id: detail.id, accept: choice === 'accept', expected_terms_version:
+            detail.terms.some(t => t.kind === 'disband_alliance' || t.kind === 'alliance_ban')
+              ? `v3:${detail.terms_version}` : detail.terms_version }, user);
       if (action.current()) {
         addToast(choice === 'accept' ? '一括停戦を承認しました。発効まで交戦は続きます' :
           choice === 'reject' ? '一括停戦を拒否しました' : '一括停戦を取り下げました', 'success');

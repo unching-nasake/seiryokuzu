@@ -943,6 +943,10 @@ export function useNotificationController({
         opts.serverId > 0
           ? opts.serverId
           : undefined;
+      if (title === '講和会議' && validServerId !== undefined) {
+        const previous = notificationsRef.current.find(n => n.serverId === validServerId);
+        if (previous) return previous.id;
+      }
       const item: NotificationItem = {
         id:
           validServerId !== undefined

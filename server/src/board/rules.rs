@@ -322,6 +322,8 @@ pub struct GameRulesConfig {
     pub faction_max_members: u16,
     pub alliance_max_members: u16,
     pub alliance_rejoin_cooldown_ticks: u16,
+    #[serde(default = "default_ceasefire_alliance_ban_ticks")]
+    pub ceasefire_alliance_ban_ticks: u16,
     #[serde(default = "default_protectorate_point_tribute_pct")]
     pub protectorate_point_tribute_pct: u8,
     #[serde(default)]
@@ -378,7 +380,8 @@ fn default_ceasefire_proposal_ticks() -> u16 { 20 }
 fn default_ceasefire_grace_ticks() -> u16 { 10 }
 fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
 fn default_protectorate_suzerain_rank_limit() -> u16 { 5 }
-fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 50 }
+fn default_ceasefire_alliance_ban_ticks() -> u16 { 100 }
+fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 100 }
 
 impl Default for GameRulesConfig {
     fn default() -> Self {
@@ -404,6 +407,7 @@ impl Default for GameRulesConfig {
             faction_max_members: 0,
             alliance_max_members: 0,
             alliance_rejoin_cooldown_ticks: 0,
+            ceasefire_alliance_ban_ticks: default_ceasefire_alliance_ban_ticks(),
             protectorate_point_tribute_pct: DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
             protectorate_max_subjects: 0,
             protectorate_suzerain_rank_limit: default_protectorate_suzerain_rank_limit(),
@@ -516,6 +520,9 @@ impl GameRulesConfig {
             return Err("開幕分（JST）は 0〜59 の範囲で指定してください".into());
         }
         crate::season::SeasonSchedule::from_rules(*self).check_frame_limit()?;
+        if self.ceasefire_alliance_ban_ticks > 1000 {
+            return Err("停戦による同盟加入禁止期間は0〜1000 Tickで指定してください".into());
+        }
         if self.alliance_rejoin_cooldown_ticks > 1000 {
             return Err("同盟再加盟の待機期間は 0〜1000 Tick の範囲で指定してください".into());
         }

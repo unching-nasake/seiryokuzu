@@ -89,15 +89,17 @@ impl AppState {
                 })
                 .collect();
             let alliance_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT faction_id, alliance_id FROM alliance_members WHERE season_id = ?",
+                "SELECT faction_id, alliance_id FROM live_alliance_members WHERE season_id = ? ORDER BY alliance_id, designated DESC, id",
             )
             .bind(season_id)
             .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用の同盟取得失敗: {e}"))?;
             let mut alliance_of = HashMap::with_capacity(alliance_rows.len());
+            let mut leaders = HashMap::new();
             for (fid, aid) in alliance_rows {
                 if !extinct_fid_set.contains(&fid) {
+                    leaders.entry(aid).or_insert(fid);
                     alliance_of.insert(fid, aid);
                 }
             }
@@ -139,6 +141,14 @@ impl AppState {
             .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用のクールダウン取得失敗: {e}"))?;
+            // 発効順に消える署名席を追跡する。無所属で署名した勢力の後日加盟とは区別する。
+            let seats: Vec<(i64, i64, i64)> = sqlx::query_as(
+                "SELECT DISTINCT r.war_id,r.fid,r.alliance_id FROM war_roster r
+                 JOIN ceasefire_schedules s ON s.war_id=r.war_id
+                 WHERE s.season_id=? AND s.effective_tick<=? AND r.alliance_id IS NOT NULL")
+                .bind(season_id).bind(next_clock_tick).fetch_all(&mut *projection)
+                .await.map_err(|e| e.to_string())?;
+            let signed_seats: HashMap<_, _> = seats.into_iter().map(|(w,f,a)| ((w,f),a)).collect();
             projection.rollback().await.map_err(|e| e.to_string())?;
             let mut cooldowns = HashMap::with_capacity(cd_rows.len());
             for (fid, rem) in cd_rows {
@@ -219,8 +229,9 @@ impl AppState {
                             (i64::from(fid), (i64::from(terr), i64::from(core)))
                         })
                         .collect();
+                let mut ended = HashSet::new();
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
-                for (war_id, sender, recipient, raw_terms, signed_pairs, unchanged, ..) in due_conditional_rows {
+                'schedule: for (war_id, sender, recipient, raw_terms, signed_pairs, unchanged, ..) in due_conditional_rows {
                     if !unchanged && raw_terms != "[]" { continue; }
                     let pairs = if war_id == 0 {
                         vec![(sender.min(recipient), sender.max(recipient))]
@@ -242,7 +253,18 @@ impl AppState {
                             continue;
                         }
                     };
+                    let seat_lost = |fid| signed_seats.get(&(war_id, fid))
+                        .is_some_and(|aid| sim_state.alliance_of.get(&fid) != Some(aid));
+                    if war_id > 0 && pairs.iter().any(|&(a,b)| ended.contains(&(a,b)) || seat_lost(a) || seat_lost(b)) {
+                        if !parsed.is_empty() {
+                            plans_out.push(crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                war_id, sender, recipient, reason: "先行停戦で署名戦線が変わりました".into(),
+                            });
+                            continue;
+                        }
+                    }
                     if parsed.is_empty() {
+                        ended.extend(pairs.iter().copied());
                         for pair in &pairs { sim_state.active_wars.remove(pair); }
                         continue;
                     }
@@ -257,10 +279,11 @@ impl AppState {
                         });
                         continue;
                     }
+                    let mut disbands = Vec::new();
                     let mut cessions_spec = Vec::new();
                     let mut releases_spec = Vec::new();
                     let mut formed_spec = None;
-                    let mut point_transfer_spec: Option<(i64, i64, i64)> = None;
+                    let mut point_transfer_spec = Vec::new();
                     for t in parsed {
                         match t {
                             crate::db::ceasefire_terms::CeasefireTerm::Cession {
@@ -282,18 +305,28 @@ impl AppState {
                                 suzerain_faction_id,
                                 protectorate_faction_id,
                             } => formed_spec = Some((suzerain_faction_id, protectorate_faction_id)),
+                            crate::db::ceasefire_terms::CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } =>
+                                disbands.push((faction_id, alliance_id)),
+                            crate::db::ceasefire_terms::CeasefireTerm::AllianceBan { .. } => {}
                             crate::db::ceasefire_terms::CeasefireTerm::PointTransfer {
                                 from_faction_id,
                                 to_faction_id,
                                 amount,
                             } => {
-                                point_transfer_spec = Some((from_faction_id, to_faction_id, amount))
+                                point_transfer_spec.push((from_faction_id, to_faction_id, amount))
                             }
                         }
                     }
 
+                    if disbands.iter().any(|(fid, aid)| leaders.get(aid) != Some(fid)) {
+                        plans_out.push(crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                            war_id, sender, recipient, reason: crate::db::ceasefire_terms::DISBAND_INVALID.into(),
+                        });
+                        continue;
+                    }
                     // 1. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
-                    if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
+                    let totals = crate::db::ceasefire_terms::payment_totals(&point_transfer_spec);
+                    for &(pt_from, pt_to, _) in &point_transfer_spec {
                         if !sim_state.alive_factions.contains(&pt_from)
                             || !sim_state.alive_factions.contains(&pt_to)
                         {
@@ -305,31 +338,33 @@ impl AppState {
                                     reason: "ポイント移譲の当事勢力がすでに存在しません".into(),
                                 },
                             );
-                            continue;
+                            continue 'schedule;
                         }
+                        let required = totals[&pt_from];
                         let avail = projected_points.get(&pt_from).copied().unwrap_or(0);
-                        if avail < pt_amt {
+                        if i128::from(avail) < required {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
                                     war_id,
                                     sender,
                                     recipient,
                                     reason: format!(
-                                        "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
+                                        "勢力ポイントが不足しています（必要: {required} / 残高: {avail}）"
                                     ),
                                 },
                             );
-                            continue;
+                            continue 'schedule;
                         }
                     }
 
-                    // 2. 割譲条件（1〜2方向）を仮評価し、全方向通過時のみまとめて適用する
+                    // 2. 割譲条件を仮評価し、全方向通過時のみまとめて適用する
                     let mut cession_fail: Option<String> = None;
                     let mut pending_diffs: Vec<(
                         i64,
                         i64,
                         Option<crate::board::CessionDiffResult>,
                     )> = Vec::with_capacity(cessions_spec.len());
+                    let mut totals = HashMap::new();
                     for (from_id, to_id, spans) in cessions_spec {
                         let (Ok(from_u16), Ok(to_u16)) =
                             (u16::try_from(from_id), u16::try_from(to_id))
@@ -337,9 +372,10 @@ impl AppState {
                             cession_fail = Some("割譲対象の勢力IDが不正です".into());
                             break;
                         };
-                        let eval_res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
+                        let mut eval_res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
                             &tmp_board, from_u16, to_u16, &spans, false, true,
                         );
+                        crate::db::ceasefire_terms::check_total_cessions(&mut totals, from_id, &mut eval_res);
                         if let Some(reason) = eval_res.block_reason {
                             cession_fail = Some(reason);
                             break;
@@ -403,6 +439,7 @@ impl AppState {
                     let check_prot_res = sim_state.check_protectorate_terms(
                         &releases_spec,
                         formed_spec,
+                        &disbands,
                         &pairs,
                         max_subjects,
                         suzerain_rank_limit,
@@ -513,13 +550,18 @@ impl AppState {
                         }
                     }
                     // 周辺・遠隔の包囲経過は停戦発効後の確定TXで照合する。
+                    for (_, aid) in disbands {
+                        leaders.remove(&aid);
+                        sim_state.alliance_of.retain(|_, id| *id != aid);
+                    }
+                    ended.extend(pairs.iter().copied());
                     sim_state.apply_committed_terms(
                         &pairs,
                         &applied_releases,
                         formed_spec,
                         rejoin_cd,
                     );
-                    let applied_point_transfer = point_transfer_spec.map(|(pt_from, pt_to, pt_amt)| {
+                    let applied_point_transfer = point_transfer_spec.into_iter().map(|(pt_from, pt_to, pt_amt)| {
                         let from_bal = projected_points.entry(pt_from).or_insert(0);
                         *from_bal = (*from_bal - pt_amt).max(0);
                         let to_bal = projected_points.entry(pt_to).or_insert(0);
@@ -529,7 +571,7 @@ impl AppState {
                             to_faction_id: pt_to,
                             amount: pt_amt,
                         }
-                    });
+                    }).collect();
                     plans_out.push(
                         crate::db::ceasefire_terms::PlannedConditionalCeasefire::Execute {
                             war_id,
