@@ -1472,6 +1472,31 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
     let gen = state.current_entity_generation().await.unwrap();
     let eff_max_ap = state.effective_max_ap();
 
+    // 許可枠を占有し、元要求が排他を取れない間に照会を完了する。
+    let gate = state.argon2_semaphore.acquire_many(state.argon2_semaphore.available_permits() as u32).await.unwrap();
+    let request = |lookup| admin_debug_seed_factions(
+        ConnectInfo(addr), State(state.clone()), headers.clone(),
+        Json(AdminSeedFactionsPayload {
+            entity_generation: Some(gen.clone()),
+            expected_max_ap: Some(eff_max_ap),
+            faction_count: Some(4),
+            members_per_faction: Some(1),
+            initial_ap: Some(eff_max_ap),
+            place_initial_core: Some(true),
+            operation_id: Some("seed-cancel".into()),
+            lookup_only: Some(lookup),
+        }),
+    );
+    let late = request(false);
+    tokio::pin!(late);
+    tokio::select! {
+        biased;
+        _ = &mut late => panic!("元要求が先に終了"),
+        miss = request(true) => assert_eq!(miss.status(), StatusCode::NOT_FOUND),
+    }
+    drop(gate);
+    assert_eq!(late.await.status(), StatusCode::NOT_FOUND);
+
     // 初回生成（確定後の応答喪失を想定）
     let first = admin_debug_seed_factions(
         ConnectInfo(addr),
@@ -1480,8 +1505,8 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
         Json(AdminSeedFactionsPayload {
             entity_generation: Some(gen.clone()),
             expected_max_ap: Some(eff_max_ap),
-            faction_count: Some(2),
-            members_per_faction: Some(2),
+            faction_count: Some(4),
+            members_per_faction: Some(1),
             initial_ap: Some(eff_max_ap),
             place_initial_core: Some(true),
             operation_id: Some("seed-op-1".into()),
@@ -1505,7 +1530,7 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
         .fetch_one(&state.pool)
         .await
         .unwrap();
-    assert_eq!(factions_after_first, 2);
+    assert_eq!(factions_after_first, 4);
     assert_eq!(users_after_first, 4);
 
     // DBにパスワード平文が保存されていないこと
@@ -1526,12 +1551,12 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
         Json(AdminSeedFactionsPayload {
             entity_generation: Some(gen.clone()),
             expected_max_ap: Some(eff_max_ap),
-            faction_count: Some(2),
-            members_per_faction: Some(2),
+            faction_count: Some(4),
+            members_per_faction: Some(1),
             initial_ap: Some(eff_max_ap),
             place_initial_core: Some(true),
             operation_id: Some("seed-op-1".into()),
-            lookup_only: Some(false),
+            lookup_only: Some(true),
         }),
     )
     .await;
@@ -1542,13 +1567,13 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
     .unwrap();
     assert_eq!(replay_json["replayed"], true);
     assert!(replay_json.get("generated_password").is_none());
-    assert_eq!(replay_json["created_count"], 2);
+    assert_eq!(replay_json["created_count"], 4);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM factions")
             .fetch_one(&state.pool)
             .await
             .unwrap(),
-        2
+        4
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
@@ -1558,31 +1583,10 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
         4
     );
 
-    // 未実行の操作IDを lookup_only=true で照会 -> 404 で作成されない
-    let miss = admin_debug_seed_factions(
-        ConnectInfo(addr),
-        State(state.clone()),
-        headers,
-        Json(AdminSeedFactionsPayload {
-            entity_generation: Some(gen),
-            expected_max_ap: Some(eff_max_ap),
-            faction_count: Some(1),
-            members_per_faction: Some(1),
-            initial_ap: Some(eff_max_ap),
-            place_initial_core: Some(false),
-            operation_id: Some("seed-op-missing".into()),
-            lookup_only: Some(true),
-        }),
-    )
-    .await;
-    assert_eq!(miss.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM factions")
-            .fetch_one(&state.pool)
-            .await
-            .unwrap(),
-        2
-    );
+    assert_eq!(replay_json["placed_cores"], 4);
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM admin_seed_factions_ops WHERE response_json <> 'null'"
+    ).fetch_one(&state.pool).await.unwrap(), 1);
 }
 
 #[tokio::test]

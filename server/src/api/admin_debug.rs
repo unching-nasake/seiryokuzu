@@ -385,6 +385,31 @@ async fn verify_debug_generation(
     Ok(())
 }
 
+// 確定結果だけは再起動をまたいで参照可能。未記録の変更には完全な世代一致を要求する。
+async fn verify_recorded_board(
+    state: &AppState,
+    conn: &mut sqlx::SqliteConnection,
+    saved: &str,
+) -> Result<(), Response> {
+    let current = state.current_entity_generation_in_executor(conn).await
+        .map_err(|e| api_internal_err("記録済み盤面世代取得失敗", e))?;
+    if saved.is_empty() || saved == current {
+        return Ok(());
+    }
+    if let (Some((season, rest)), Some((now_season, now_rest))) =
+        (saved.split_once("-b"), current.split_once("-b"))
+    {
+        if season == now_season && rest.split_once("-e").map(|(_, e)| e)
+            == now_rest.split_once("-e").map(|(_, e)| e)
+            && rest.split_once("-m").map(|(boot, _)| boot)
+                != now_rest.split_once("-m").map(|(boot, _)| boot)
+        {
+            return Ok(());
+        }
+    }
+    Err(admin::board_changed_response())
+}
+
 fn max_ap_changed_response() -> Response {
     api_err_with_code(
         StatusCode::CONFLICT,
@@ -491,11 +516,18 @@ pub async fn admin_debug_seed_factions(
     );
 
     if let Some(op_id) = operation_id.as_deref() {
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("デバッグ勢力生成TX開始失敗", e),
+        };
+        if let Err(resp) = verify_admin_write_session_in_tx(&mut tx, &state, &admin_session).await {
+            return resp;
+        }
         let existing: Option<(String, i64, String, String, String)> = match sqlx::query_as(
             "SELECT admin_id, season_id, entity_generation, request_hash, response_json FROM admin_seed_factions_ops WHERE operation_id = ?",
         )
         .bind(op_id)
-        .fetch_optional(&state.pool)
+        .fetch_optional(&mut *tx)
         .await
         {
             Ok(row) => row,
@@ -515,7 +547,15 @@ pub async fn admin_debug_seed_factions(
                     "同じ操作IDが異なる内容・世代・管理者の勢力生成に既に使用されています",
                 );
             }
-            let _ = saved_season;
+            if let Err(resp) = verify_recorded_board(&state, &mut tx, &saved_gen).await {
+                return resp;
+            }
+            if saved_season != state.current_season_id() {
+                return admin::board_changed_response();
+            }
+            if response_json == "null" {
+                return api_err_with_code(StatusCode::NOT_FOUND, "operation_not_found", "この勢力生成操作は取り消されました");
+            }
             let mut val: serde_json::Value = match serde_json::from_str(&response_json) {
                 Ok(v) => v,
                 Err(e) => return api_internal_err("デバッグ勢力生成操作履歴デコード失敗", e),
@@ -526,12 +566,37 @@ pub async fn admin_debug_seed_factions(
             }
             return Json(val).into_response();
         }
+        if let Err(resp) = verify_debug_generation(&state, &mut tx, payload.entity_generation.as_deref()).await {
+            return resp;
+        }
+
         if lookup_only {
+            // 未実行を確定してから 404 を返す。ハッシュ処理中の元要求もこの記録で停止する。
+            if let Err(e) = sqlx::query(
+                "INSERT INTO admin_seed_factions_ops (operation_id, admin_id, season_id, entity_generation, request_hash, response_json, created_at_unix) VALUES (?, ?, ?, ?, ?, 'null', ?)",
+            )
+            .bind(op_id)
+            .bind(&admin_id)
+            .bind(state.current_season_id())
+            .bind(payload.entity_generation.as_deref().unwrap_or_default())
+            .bind(&req_hash)
+            .bind(Utc::now().timestamp())
+            .execute(&mut *tx)
+            .await {
+                return api_internal_err("勢力生成取消記録失敗", e);
+            }
+            if let Err(e) = tx.commit().await {
+                return api_internal_err("勢力生成取消確定失敗", e);
+            }
             return api_err_with_code(
                 StatusCode::NOT_FOUND,
                 "operation_not_found",
                 "指定された勢力生成操作の結果は見つかりませんでした",
             );
+        }
+        // 候補探索前に照会用の TX を解放する。
+        if let Err(e) = tx.rollback().await {
+            return api_internal_err("勢力生成照会終了失敗", e);
         }
     }
 
