@@ -428,9 +428,9 @@ impl AppState {
         .await
         .map_err(|e| format!("停戦期間減算失敗: {}", e))?;
 
-        sqlx::query("DELETE FROM alliance_cooldowns WHERE season_id=? AND remaining_ticks<=1")
+        sqlx::query("DELETE FROM alliance_cooldowns WHERE season_id=? AND max(remaining_ticks,ban_ticks)<=1")
             .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("同盟再加盟待機解除失敗: {e}"))?;
-        sqlx::query("UPDATE alliance_cooldowns SET remaining_ticks=remaining_ticks-1 WHERE season_id=?")
+        sqlx::query("UPDATE alliance_cooldowns SET remaining_ticks=max(0,remaining_ticks-1), ban_ticks=max(0,ban_ticks-1) WHERE season_id=?")
             .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("同盟再加盟待機更新失敗: {e}"))?;
         sqlx::query("DELETE FROM protectorate_cooldowns WHERE season_id=? AND remaining_ticks<=1")
             .bind(season_id).execute(&mut **tx).await.map_err(|e| format!("保護国再締結待機解除失敗: {e}"))?;

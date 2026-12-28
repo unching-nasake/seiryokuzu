@@ -63,6 +63,7 @@ async fn build_ceasefire_detail_response(
     let mut prot_details: Vec<(usize, crate::db::ceasefire_terms::CeasefireTermDetail)> = Vec::new();
     let mut cession_inputs: Vec<(usize, i64, i64, Vec<[u16; 3]>, u32, u32)> = Vec::new();
 
+    let mut accept_block_reasons = Vec::new();
     for (idx, term) in parsed_terms.iter().enumerate() {
         match term {
             crate::db::ceasefire_terms::CeasefireTerm::Cession {
@@ -129,6 +130,22 @@ async fn build_ceasefire_detail_response(
                 ));
             }
             crate::db::ceasefire_terms::CeasefireTerm::Protectorate { .. } => {}
+            crate::db::ceasefire_terms::CeasefireTerm::DisbandAlliance { faction_id, alliance_id, alliance_name } => {
+                use crate::db::ceasefire_terms as ct;
+                match ct::led_alliance(&mut tx, season_id, *faction_id, *alliance_id).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => accept_block_reasons.push(ct::DISBAND_INVALID.into()),
+                    Err(e) => return api_internal_err("盟主確認失敗", e),
+                }
+                prot_details.push((idx, ct::CeasefireTermDetail::DisbandAlliance {
+                    faction_id: *faction_id, alliance_id: *alliance_id, alliance_name: alliance_name.clone(),
+                }));
+            }
+            crate::db::ceasefire_terms::CeasefireTerm::AllianceBan { faction_id, ticks } => {
+                prot_details.push((idx, crate::db::ceasefire_terms::CeasefireTermDetail::AllianceBan {
+                    faction_id: *faction_id, ticks: *ticks,
+                }));
+            }
             crate::db::ceasefire_terms::CeasefireTerm::PointTransfer {
                 from_faction_id,
                 to_faction_id,
@@ -268,7 +285,6 @@ async fn build_ceasefire_detail_response(
     indexed.sort_by_key(|(idx, _)| *idx);
     let details: Vec<_> = indexed.into_iter().map(|(_, d)| d).collect();
 
-    let mut accept_block_reasons = Vec::new();
     if changed {
         accept_block_reasons.push("代表変更または陣営分裂のため、このままでは一括停戦は成立しません".into());
     }

@@ -10,6 +10,7 @@ import { MAX_CESSION_SPANS } from '../../shared/cession';
 import type {
   CeasefireProposal,
   CeasefireProposalDetail,
+  AllianceTermInput,
   CeasefireTermInput,
   CessionDirection,
   CessionSpan,
@@ -42,6 +43,7 @@ export interface CeasefireTermsModalDraft {
   offerCession: CeasefireCessionDraft | null;
   requestCession: CeasefireCessionDraft | null;
   protectorateChoice: CeasefireProtectorateChoice;
+  allianceTerms?: AllianceTermInput[];
   releaseKeys: string[];
   pointTransferChoice: CeasefirePointTransferChoice;
   pointTransferAmount: string;
@@ -503,6 +505,7 @@ export function useCeasefireTermsController({
       let offerCession: CeasefireCessionDraft | null = null;
       let requestCession: CeasefireCessionDraft | null = null;
       let protectorateChoice: CeasefireProtectorateChoice = 'none';
+      const allianceTerms: NonNullable<CeasefireTermsModalDraft['allianceTerms']> = [];
       const releaseKeys: string[] = [];
       let pointTransferChoice: CeasefirePointTransferChoice = 'none';
       let pointTransferAmount = '';
@@ -512,6 +515,8 @@ export function useCeasefireTermsController({
           if (t.kind === 'protectorate') {
             protectorateChoice =
               t.suzerain_faction_id === myFid ? 'demand_target' : 'offer_self';
+          } else if (t.kind === 'disband_alliance' || t.kind === 'alliance_ban') {
+            allianceTerms.push(t);
           } else if (t.kind === 'release_protectorate') {
             releaseKeys.push(releasePairKey(t.suzerain_faction_id, t.protectorate_faction_id));
           } else if (t.kind === 'point_transfer') {
@@ -548,6 +553,8 @@ export function useCeasefireTermsController({
             } else if (t.kind === 'protectorate') {
               protectorateChoice =
                 t.suzerain_faction_id === myFid ? 'demand_target' : 'offer_self';
+            } else if (t.kind === 'disband_alliance' || t.kind === 'alliance_ban') {
+              allianceTerms.push(t);
             } else if (t.kind === 'release_protectorate') {
               releaseKeys.push(releasePairKey(t.suzerain_faction_id, t.protectorate_faction_id));
             } else if (t.kind === 'point_transfer') {
@@ -583,6 +590,7 @@ export function useCeasefireTermsController({
         offerCession,
         requestCession,
         protectorateChoice,
+        allianceTerms,
         releaseKeys: releaseKeys.slice(0, MAX_CEASEFIRE_RELEASE_TERMS),
         pointTransferChoice,
         pointTransferAmount,
@@ -829,6 +837,7 @@ export function useCeasefireTermsController({
         spans: draft.requestCession.spans,
       });
     }
+    terms.push(...(draft.allianceTerms ?? []));
     for (const key of draft.releaseKeys) {
       const [suzStr, protStr] = key.split(':');
       const suz = Number(suzStr);

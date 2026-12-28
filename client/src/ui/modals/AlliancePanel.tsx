@@ -255,6 +255,7 @@ export function AlliancePanel({diplomacy, factions, fid, logoutId, manage, locke
   return <>
     <div class="section-title"><span class="color-dot" style={{background: PALETTE_HEX[mine.color_id]}} />{mine.name}（{mine.members.length}{limit > 0 && ` / ${limit}`}勢力）</div>
     <p class="muted-note">防衛は自動参戦、侵略は任意参戦です。参戦時に設立保護が解除されます。</p>
+    {remaining > 0 && <p>同盟の新規設立・加盟まであと{remaining} Tickです。現在の所属は維持されます。</p>}
     {leader && <details>
       <summary>同盟名・同盟色を変更</summary>
       <AllianceForm key={JSON.stringify([mine.id, fid, logoutId])}

@@ -110,7 +110,7 @@ pub(super) async fn caller_alliance_data<'e>(
     // 宛先勢力と送信同盟の索引をそれぞれ使えるよう、招待IDを UNION で集める。
     let rows = sqlx::query_as::<_, (i64, i64, Option<i64>, Option<i64>, Option<i64>)>(
         "WITH caller AS MATERIALIZED (
-             SELECT f.id AS fid, COALESCE(c.remaining_ticks, 0) AS remaining, m.alliance_id AS aid
+             SELECT f.id AS fid, COALESCE(max(c.remaining_ticks,c.ban_ticks), 0) AS remaining, m.alliance_id AS aid
              FROM users u
              JOIN factions f ON f.id = u.faction_id AND f.season_id = ?1
              LEFT JOIN alliance_members m ON m.season_id = f.season_id AND m.faction_id = f.id
@@ -263,7 +263,7 @@ async fn check_join(
     }
     ensure_not_protectorate(tx, season, fid).await?;
     let ticks: Option<i64> = sqlx::query_scalar(
-        "SELECT remaining_ticks FROM alliance_cooldowns WHERE season_id=? AND faction_id=? AND remaining_ticks>0")
+        "SELECT max(remaining_ticks,ban_ticks) FROM alliance_cooldowns WHERE season_id=? AND faction_id=? AND max(remaining_ticks,ban_ticks)>0")
         .bind(season).bind(fid).fetch_optional(&mut *tx).await.map_err(db_err)?;
     if let Some(ticks) = ticks {
         return Err(api_err(StatusCode::CONFLICT, format!("同盟の設立・加盟まであと{ticks} Tickです")));
@@ -490,7 +490,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
     if matches!(action, AllianceAction::Leave { .. } | AllianceAction::Disband { .. })
         && rules.alliance_rejoin_cooldown_ticks > 0
     {
-        sqlx::query("INSERT OR REPLACE INTO alliance_cooldowns(season_id,faction_id,remaining_ticks) VALUES(?,?,?)")
+        sqlx::query("INSERT INTO alliance_cooldowns(season_id,faction_id,remaining_ticks) VALUES(?,?,?) ON CONFLICT(season_id,faction_id) DO UPDATE SET remaining_ticks=excluded.remaining_ticks")
             .bind(season).bind(fid).bind(rules.alliance_rejoin_cooldown_ticks)
             .execute(&mut *tx).await.map_err(db_err)?;
     }

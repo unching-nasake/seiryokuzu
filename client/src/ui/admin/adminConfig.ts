@@ -163,6 +163,7 @@ export const DEFAULT_GAME_RULES: GameRulesConfig = {
   faction_max_members: 0,
   alliance_max_members: 0,
   alliance_rejoin_cooldown_ticks: 0,
+  ceasefire_alliance_ban_ticks: 100,
   protectorate_point_tribute_pct: DEFAULT_PROTECTORATE_POINT_TRIBUTE_PCT,
   protectorate_max_subjects: 0,
   protectorate_suzerain_rank_limit: 5,
@@ -246,6 +247,7 @@ export function mergeGameRulesSection(
         ...base,
         faction_max_members: source.faction_max_members,
         alliance_max_members: source.alliance_max_members,
+        ceasefire_alliance_ban_ticks: source.ceasefire_alliance_ban_ticks ?? DEFAULT_GAME_RULES.ceasefire_alliance_ban_ticks,
         alliance_rejoin_cooldown_ticks: source.alliance_rejoin_cooldown_ticks,
         protectorate_point_tribute_pct: source.protectorate_point_tribute_pct ?? DEFAULT_GAME_RULES.protectorate_point_tribute_pct,
         protectorate_max_subjects: source.protectorate_max_subjects ?? DEFAULT_GAME_RULES.protectorate_max_subjects,
@@ -309,6 +311,7 @@ export const GAME_RULES_SECTION_KEYS: Record<GameRulesSection, readonly (keyof G
   diplomacy: [
     'faction_max_members',
     'alliance_max_members',
+    'ceasefire_alliance_ban_ticks',
     'alliance_rejoin_cooldown_ticks',
     'protectorate_point_tribute_pct',
     'protectorate_max_subjects',
@@ -922,6 +925,10 @@ export function checkGameRulesConfig(rules: GameRulesConfig): { fields: (keyof G
   const protRankLimit = rules.protectorate_suzerain_rank_limit ?? DEFAULT_GAME_RULES.protectorate_suzerain_rank_limit ?? 5;
   if (!Number.isInteger(protRankLimit) || protRankLimit < 0 || protRankLimit > 1000) {
     return { fields: ['protectorate_suzerain_rank_limit'], text: '保護国を持てる順位上限は0（無制限）〜1000の整数で指定してください' };
+  }
+  const ban = rules.ceasefire_alliance_ban_ticks ?? 100;
+  if (!Number.isInteger(ban) || ban < 0 || ban > 1000) {
+    return { fields: ['ceasefire_alliance_ban_ticks'], text: '停戦による同盟加入禁止期間は0〜1000 Tickで指定してください' };
   }
   const protCd = rules.protectorate_rejoin_cooldown_ticks ?? 100;
   if (!Number.isInteger(protCd) || protCd < 0 || protCd > 1000) {

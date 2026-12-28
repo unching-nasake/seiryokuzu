@@ -328,6 +328,9 @@ async fn validate_existing_db_structure(
     if version >= 41 {
         required_columns.push(("war_members", "defense_suzerain_seat"));
     }
+    if version >= 44 {
+        required_columns.push(("alliance_cooldowns", "ban_ticks"));
+    }
     if version >= 43 {
         required_columns.push(("war_offers", "terms_json"));
     }

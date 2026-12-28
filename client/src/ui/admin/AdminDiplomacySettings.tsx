@@ -33,6 +33,7 @@ export function AdminDiplomacySettings({
               faction_max_members: DEFAULT_GAME_RULES.faction_max_members,
               alliance_max_members: DEFAULT_GAME_RULES.alliance_max_members,
               alliance_rejoin_cooldown_ticks: 0,
+              ceasefire_alliance_ban_ticks: DEFAULT_GAME_RULES.ceasefire_alliance_ban_ticks,
               protectorate_point_tribute_pct: DEFAULT_GAME_RULES.protectorate_point_tribute_pct,
               protectorate_max_subjects: DEFAULT_GAME_RULES.protectorate_max_subjects,
               protectorate_suzerain_rank_limit: DEFAULT_GAME_RULES.protectorate_suzerain_rank_limit,
@@ -60,6 +61,7 @@ export function AdminDiplomacySettings({
           {([
             ['faction_max_members', '勢力の人数上限（人）', 65535, '勢力主を含む人数。0で無制限。上限を下げても既存メンバーは残ります。'],
             ['alliance_max_members', '同盟の加盟上限（勢力数）', 65535, '盟主を含む勢力数。0で無制限。既存の加盟勢力は維持されます。'],
+            ['ceasefire_alliance_ban_ticks', '停戦による同盟加入禁止期間（Tick / 標準100）', 1000, '0で新規提案を無効化。提案時の期間だけ発効後の設立・加入を禁止します。'],
             ['alliance_rejoin_cooldown_ticks', '自主脱退・盟主による解散後の待機期間（Tick）', 1000, '0で待機なし。解散時は盟主勢力だけが対象です。待機中は同盟の設立・加盟ができません。'],
             ['protectorate_point_tribute_pct', '保護国の純利益移転割合（% / 標準 50）', 90, '決算ごとに保護国の純利益（中核産出 − 占領地維持費）が正のとき指定割合（端数切捨）を宗主国へ移転します。0で移転なし。'],
             ['protectorate_max_subjects', '保護国の最大保有数（勢力数 / 0で制限なし）', 50, '1つの宗主国が同時に持てる保護国の上限数。0で無制限。上限を下げても既存の保護国は維持されます。'],

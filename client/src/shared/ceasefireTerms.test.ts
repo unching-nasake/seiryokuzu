@@ -277,3 +277,12 @@ it('同じ一括停戦の対象戦線だけを保護国化の交戦判定から�
   expect(eligible(7)).toBe(true);
   expect(eligible(8)).toBe(false);
 });
+
+it('同盟条件は対象勢力基準で要求と提供を区別し同盟名と期間を表示する', () => {
+  const disband = { kind: 'disband_alliance', faction_id: 2, alliance_id: 8, alliance_name: '東西' } as const;
+  const ban = { kind: 'alliance_ban', faction_id: 1, ticks: 37 } as const;
+  expect(classifyCeasefireTerm(disband, 1)).toBe('demand');
+  expect(classifyCeasefireTerm(ban, 1)).toBe('offer');
+  expect(formatCeasefireTermText(disband, factionMap)).toBe('青国 が同盟「東西」を解散');
+  expect(formatCeasefireTermText(ban, factionMap)).toContain('37 Tick');
+});

@@ -504,6 +504,12 @@ fn ensure_ceasefire_terms_display_supported(
     parsed: &[crate::db::ceasefire_terms::CeasefireTerm],
     display_version: Option<u32>,
 ) -> Result<(), Response> {
+    use crate::db::ceasefire_terms::CeasefireTerm;
+    if display_version.unwrap_or(0) < 3 && parsed.iter().any(|t| matches!(t,
+        CeasefireTerm::DisbandAlliance { .. } | CeasefireTerm::AllianceBan { .. })) {
+        return Err(api_err_with_code(StatusCode::CONFLICT, "client_upgrade_required",
+            "同盟条件を表示できる最新版に更新してから承認してください"));
+    }
     let has_point_transfer = parsed.iter().any(|t| {
         matches!(
             t,
@@ -1230,6 +1236,19 @@ pub(in crate::api) async fn finish_terms(
     // 保護国解除・保護国化条件をトランザクション内で最新 DB に対して検証し、保護国名を確定する
     let mut final_terms = evaluated_cessions;
     if let Some(ref inputs) = validated_inputs {
+        use crate::db::ceasefire_terms::{self as ct, CeasefireTerm};
+        for &(faction_id, alliance_id) in &inputs.disbands {
+            let alliance_name = ct::led_alliance(tx, season_id, faction_id, alliance_id).await
+                .map_err(|e| api_internal_err("盟主確認失敗", e))?
+                .ok_or_else(|| api_err(StatusCode::CONFLICT, ct::DISBAND_INVALID))?;
+            final_terms.push(CeasefireTerm::DisbandAlliance { faction_id, alliance_id, alliance_name });
+        }
+        for &(faction_id, ticks) in &inputs.bans {
+            if ticks != state.current_game_rules().ceasefire_alliance_ban_ticks {
+                return Err(api_err(StatusCode::CONFLICT, "同盟加入禁止期間が変更されました。条件を再確認してください"));
+            }
+            final_terms.push(CeasefireTerm::AllianceBan { faction_id, ticks });
+        }
         let mut released_pairs = std::collections::HashSet::new();
         if !inputs.releases.is_empty() {
             match crate::db::ceasefire_terms::validate_release_terms_in_db(

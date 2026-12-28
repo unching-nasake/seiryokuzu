@@ -18,6 +18,9 @@ type TermLike = CeasefireTermSummary | CeasefireTermDetail;
 
 /** 閲覧勢力視点で条件が「相手への要求 (demand)」か「自勢力からの提供 (offer)」か判定する */
 export function classifyCeasefireTerm(term: TermLike, viewerFactionId: number): CeasefireTermRole {
+  if (term.kind === 'disband_alliance' || term.kind === 'alliance_ban') {
+    return term.faction_id === viewerFactionId ? 'offer' : 'demand';
+  }
   if (term.kind === 'cession' || term.kind === 'point_transfer') {
     return term.to_faction_id === viewerFactionId ? 'demand' : 'offer';
   }
@@ -56,6 +59,12 @@ export function formatCeasefireTermText(
     const coreText =
       term.core_count > 0 ? `（うち中核 ${term.core_count.toLocaleString()}マス）` : '';
     return `${fromName} → ${toName} へ ${term.cell_count.toLocaleString()}マス割譲${coreText}`;
+  }
+  if (term.kind === 'disband_alliance') {
+    return `${factionName(factionMap, term.faction_id)} が同盟「${term.alliance_name}」を解散`;
+  }
+  if (term.kind === 'alliance_ban') {
+    return `${factionName(factionMap, term.faction_id)} の同盟加入・設立禁止（${term.ticks} Tick）`;
   }
   if (term.kind === 'point_transfer') {
     const fromName = factionName(factionMap, term.from_faction_id);

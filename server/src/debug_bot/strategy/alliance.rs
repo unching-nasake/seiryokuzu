@@ -154,8 +154,8 @@ pub(super) async fn step_alliance_leaves(
 
             if rules.alliance_rejoin_cooldown_ticks > 0 {
                 sqlx::query(
-                    "INSERT OR REPLACE INTO alliance_cooldowns(season_id, faction_id, remaining_ticks)
-                     VALUES (?, ?, ?)",
+                    "INSERT INTO alliance_cooldowns(season_id, faction_id, remaining_ticks)
+                     VALUES (?, ?, ?) ON CONFLICT(season_id,faction_id) DO UPDATE SET remaining_ticks=excluded.remaining_ticks",
                 )
                 .bind(season_id)
                 .bind(fid)

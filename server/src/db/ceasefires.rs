@@ -51,6 +51,7 @@ pub struct Notice {
     pub pair: Option<(i64, i64)>,
     pub expired_offer: Option<(i64, i64)>,
     pub protectorate_changed: bool,
+    pub alliance_changed: bool,
 }
 
 // DB・WS・Push が共通で使う通知を、配信前に署名勢力とその他の参戦国に分ける。
@@ -60,7 +61,7 @@ async fn notify_failure(
 ) -> Result<(), sqlx::Error> {
     let failure = |users, body| Notice {
         war_ended: false, users, title: "停戦条件不成立", body,
-        pair: None, expired_offer: None, protectorate_changed: false,
+        pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false,
     };
     if let Some((a,b)) = signers {
         let private: Vec<i64> = sqlx::query_scalar(
@@ -291,6 +292,7 @@ pub async fn advance_at_tick_with_plans(
                                 reason: "盤面条件の評価情報が存在しないため停戦条件を履行できませんでした".into(),
                             }
                         } else {
+                            let mut invalid_disband = false;
                             let mut releases = Vec::new();
                             let mut release_pairs = std::collections::HashSet::new();
                             let mut formed = None;
@@ -334,6 +336,10 @@ pub async fn advance_at_tick_with_plans(
                                     } => {
                                         formed = Some((*suzerain_faction_id, *protectorate_faction_id));
                                     }
+                                    super::ceasefire_terms::CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } => {
+                                        invalid_disband |= super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?.is_none();
+                                    }
+                                    super::ceasefire_terms::CeasefireTerm::AllianceBan { .. } => {}
                                     super::ceasefire_terms::CeasefireTerm::PointTransfer {
                                         from_faction_id,
                                         to_faction_id,
@@ -379,7 +385,9 @@ pub async fn advance_at_tick_with_plans(
                             } else {
                                 Ok(None)
                             };
-                            let prot_check = if let Some((suz, prot)) = formed {
+                            let prot_check = if invalid_disband {
+                                Err(Ok(super::ceasefire_terms::DISBAND_INVALID.into()))
+                            } else if let Some((suz, prot)) = formed {
                                 let already: bool = sqlx::query_scalar(
                                     "SELECT EXISTS(SELECT 1 FROM protectorates WHERE season_id=? AND suzerain_faction_id=? AND protectorate_faction_id=?)",
                                 )
@@ -576,6 +584,31 @@ pub async fn advance_at_tick_with_plans(
                             ));
                         }
 
+                        for term in &parsed_terms {
+                            use super::ceasefire_terms::CeasefireTerm;
+                            match term {
+                                CeasefireTerm::DisbandAlliance { faction_id, alliance_id, alliance_name } => {
+                                    if super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?.is_none() {
+                                        return Err(sqlx::Error::Protocol(super::ceasefire_terms::DISBAND_INVALID.into()));
+                                    }
+                                    sqlx::query("DELETE FROM alliance_members WHERE season_id=? AND alliance_id=?")
+                                        .bind(season).bind(alliance_id).execute(&mut **tx).await?;
+                                    super::timelapse_diplomacy::record_timelapse_event_in_tx(
+                                        &mut **tx, season, ev_tick, "alliance_dissolved", Some(*faction_id), None,
+                                        &serde_json::json!({"alliance_id": alliance_id, "name": alliance_name}), &now,
+                                    ).await?;
+                                    applied_parts.push(format!("{}が同盟「{}」を解散", fname_of(*faction_id), alliance_name));
+                                }
+                                CeasefireTerm::AllianceBan { faction_id, ticks } => {
+                                    sqlx::query("INSERT INTO alliance_cooldowns(season_id,faction_id,remaining_ticks,ban_ticks)
+                                        VALUES(?,?,0,?) ON CONFLICT(season_id,faction_id) DO UPDATE SET
+                                        ban_ticks=max(ban_ticks,excluded.ban_ticks)")
+                                        .bind(season).bind(faction_id).bind(ticks).execute(&mut **tx).await?;
+                                    applied_parts.push(format!("{}の同盟加入・設立禁止（{} Tick）", fname_of(*faction_id), ticks));
+                                }
+                                _ => {}
+                            }
+                        }
                         let mut prot_changed = false;
                         let mut released_suzerains = Vec::new();
                         for rel in &releases {
@@ -642,7 +675,7 @@ pub async fn advance_at_tick_with_plans(
                                     body: rel_log,
                                     pair: None,
                                     expired_offer: None,
-                                    protectorate_changed: true,
+                                    protectorate_changed: true, alliance_changed: false,
                                 });
                             }
                             applied_parts.push(format!("{}の保護解除", rel.protectorate_name));
@@ -843,6 +876,9 @@ pub async fn advance_at_tick_with_plans(
                             pair: (war == 0).then_some((fa, fb)),
                             expired_offer: None,
                             protectorate_changed: prot_changed,
+                            alliance_changed: parsed_terms.iter().any(|term| matches!(term,
+                                super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. }
+                                | super::ceasefire_terms::CeasefireTerm::AllianceBan { .. })),
                         });
                         continue;
                     }
@@ -958,7 +994,7 @@ pub async fn advance_at_tick_with_plans(
             body,
             pair: (active && war == 0).then_some((a.min(b), a.max(b))),
             expired_offer: (!active && war == 0).then_some((a, b)),
-            protectorate_changed: false,
+            protectorate_changed: false, alliance_changed: false,
         });
     }
     for ((war,from,to), users) in invalid_users {

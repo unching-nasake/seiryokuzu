@@ -89,15 +89,17 @@ impl AppState {
                 })
                 .collect();
             let alliance_rows: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT faction_id, alliance_id FROM alliance_members WHERE season_id = ?",
+                "SELECT faction_id, alliance_id FROM live_alliance_members WHERE season_id = ? ORDER BY alliance_id, designated DESC, id",
             )
             .bind(season_id)
             .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用の同盟取得失敗: {e}"))?;
             let mut alliance_of = HashMap::with_capacity(alliance_rows.len());
+            let mut leaders = HashMap::new();
             for (fid, aid) in alliance_rows {
                 if !extinct_fid_set.contains(&fid) {
+                    leaders.entry(aid).or_insert(fid);
                     alliance_of.insert(fid, aid);
                 }
             }
@@ -257,6 +259,7 @@ impl AppState {
                         });
                         continue;
                     }
+                    let mut disbands = Vec::new();
                     let mut cessions_spec = Vec::new();
                     let mut releases_spec = Vec::new();
                     let mut formed_spec = None;
@@ -282,6 +285,9 @@ impl AppState {
                                 suzerain_faction_id,
                                 protectorate_faction_id,
                             } => formed_spec = Some((suzerain_faction_id, protectorate_faction_id)),
+                            crate::db::ceasefire_terms::CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } =>
+                                disbands.push((faction_id, alliance_id)),
+                            crate::db::ceasefire_terms::CeasefireTerm::AllianceBan { .. } => {}
                             crate::db::ceasefire_terms::CeasefireTerm::PointTransfer {
                                 from_faction_id,
                                 to_faction_id,
@@ -292,6 +298,12 @@ impl AppState {
                         }
                     }
 
+                    if disbands.iter().any(|(fid, aid)| leaders.get(aid) != Some(fid)) {
+                        plans_out.push(crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                            war_id, sender, recipient, reason: crate::db::ceasefire_terms::DISBAND_INVALID.into(),
+                        });
+                        continue;
+                    }
                     // 1. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
                     if let Some((pt_from, pt_to, pt_amt)) = point_transfer_spec {
                         if !sim_state.alive_factions.contains(&pt_from)
@@ -513,6 +525,10 @@ impl AppState {
                         }
                     }
                     // 周辺・遠隔の包囲経過は停戦発効後の確定TXで照合する。
+                    for (_, aid) in disbands {
+                        leaders.remove(&aid);
+                        sim_state.alliance_of.retain(|_, id| *id != aid);
+                    }
                     sim_state.apply_committed_terms(
                         &pairs,
                         &applied_releases,

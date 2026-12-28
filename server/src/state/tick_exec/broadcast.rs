@@ -223,6 +223,9 @@ impl AppState {
             self.broadcast_event_frame(encode_event_json(r#"{"type":"faction_points_updated"}"#));
         }
 
+        if ceasefires.iter().any(|n| n.alliance_changed) {
+            self.broadcast_event_frame(encode_event_json(r#"{"type":"alliance_changed"}"#));
+        }
         let any_protectorate_changed = ceasefires.iter().any(|n| n.protectorate_changed);
         for (index, notice) in ceasefires.into_iter().enumerate() {
             if let Some(pair) = notice.pair {

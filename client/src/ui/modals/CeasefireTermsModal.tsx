@@ -7,6 +7,7 @@ import {
 } from '../../shared/ceasefireTerms';
 import { MAX_CESSION_SPANS } from '../../shared/cession';
 import {
+  type AllianceTermInput,
   CessionDirection,
   DEFAULT_POINT_UNIT,
   DiplomacyState,
@@ -169,7 +170,13 @@ export function CeasefireTermsModal({
     (!Number.isSafeInteger(parsedPointAmount) || parsedPointAmount <= 0);
   const totalSpans =
     (draft.offerCession?.spans.length ?? 0) + (draft.requestCession?.spans.length ?? 0);
+  const allianceTerms = draft.allianceTerms ?? [];
+  const banTicks = diplomacy.ceasefire_alliance_ban_ticks ?? 100;
+  const ledBy = (fid: number) => diplomacy.alliances?.find(a => a.members[0] === fid);
+  const staleAlliance = allianceTerms.some(t => t.kind === 'disband_alliance'
+    ? ledBy(t.faction_id)?.id !== t.alliance_id : t.ticks !== banTicks);
   const termCount =
+    allianceTerms.length +
     (draft.offerCession ? 1 : 0) +
     (draft.requestCession ? 1 : 0) +
     (draft.protectorateChoice !== 'none' ? 1 : 0) +
@@ -182,6 +189,7 @@ export function CeasefireTermsModal({
   const emptyCession = [draft.offerCession, draft.requestCession]
     .some(c => c && (!c.cellCount || !c.spans.length));
   const canSubmit =
+    !staleAlliance &&
     !emptyCession &&
     !busy &&
     !spansOver &&
@@ -350,6 +358,32 @@ export function CeasefireTermsModal({
             両方向合計スパン数: {totalSpans.toLocaleString()} / {MAX_CESSION_SPANS.toLocaleString()}
           </div>
 
+          <div class="section-title">同盟解散・加入禁止</div>
+          <p>加入禁止は発効後の新規加入・設立に適用されます。現在の所属は変わりません。</p>
+          {([draft.targetFactionId, myFactionId]).map(fid => {
+            const alliance = ledBy(fid);
+            const party = fid === myFactionId ? myName : targetName;
+            const options: [AllianceTermInput, string][] = [];
+            if (alliance) options.push([{ kind: 'disband_alliance', faction_id: fid, alliance_id: alliance.id },
+              `${party} が盟主の同盟「${alliance.name}」を解散`]);
+            if (banTicks > 0) options.push([{ kind: 'alliance_ban', faction_id: fid, ticks: banTicks },
+              `${party} の同盟加入・設立を ${banTicks} Tick 禁止`]);
+            return options.map(([option, label]) => {
+              const matches = (t: typeof option) => t.kind === option.kind && t.faction_id === fid;
+              return <label key={fid + option.kind} style={{ display: 'block' }}>
+                <input type="checkbox" checked={allianceTerms.some(matches)} disabled={busy || staleAlliance}
+                  onChange={() => onUpdateDraft(prev => {
+                    const terms = prev.allianceTerms ?? [];
+                    return { ...prev, allianceTerms: terms.some(matches)
+                      ? terms.filter(t => !matches(t)) : [...terms, option] };
+                  })} /> {label}
+              </label>;
+            });
+          })}
+          {staleAlliance && <p>盟主または禁止期間が変更されました。
+            <button type="button" class="btn btn-sm" disabled={busy}
+              onClick={() => onUpdateDraft(prev => ({ ...prev, allianceTerms: [] }))}>同盟条件をクリア</button>
+          </p>}
           <div class="section-title">保護国解除（最大 {MAX_CEASEFIRE_RELEASE_TERMS} 件・保護国化判定の前に適用）</div>
           {targetSubjects.length === 0 && mySubjects.length === 0 && staleReleaseKeys.length === 0 ? (
             <p class="muted-note">当事国が現在宗主国となっている保護国はありません。</p>

@@ -2385,3 +2385,19 @@ async fn migrate_schema_v43_preserves_unconditional_war_offers() {
         .fetch_one(&pool).await.unwrap();
     assert_eq!(row, (30, "[]".into()));
 }
+
+#[tokio::test]
+async fn migrate_schema_v44_preserves_alliance_cooldown() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE alliance_cooldowns DROP COLUMN ban_ticks",
+        "INSERT INTO alliance_cooldowns VALUES(1,2,30)",
+        "PRAGMA user_version=43",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let row: (i64, i64) = sqlx::query_as("SELECT remaining_ticks, ban_ticks FROM alliance_cooldowns")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (30, 0));
+}

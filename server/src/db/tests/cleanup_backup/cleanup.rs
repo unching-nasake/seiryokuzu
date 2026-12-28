@@ -56,7 +56,7 @@ async fn cleanup_timelapse_diplomacy_preserves_retained_and_recent_seasons() {
 #[tokio::test]
 async fn cleanup_finds_standalone_alliance_cooldowns() {
     let pool = init_memory_db().await.unwrap();
-    sqlx::query("INSERT INTO alliance_cooldowns VALUES(1,1,3),(2,1,3)").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO alliance_cooldowns(season_id,faction_id,remaining_ticks) VALUES(1,1,3),(2,1,3)").execute(&pool).await.unwrap();
     cleanup_old_data(&pool, 5).await;
     let remaining: Vec<i64> = sqlx::query_scalar("SELECT season_id FROM alliance_cooldowns")
         .fetch_all(&pool).await.unwrap();

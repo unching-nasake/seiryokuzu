@@ -61,7 +61,7 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v41: 参戦要請の最終送信時刻を戦役名簿に保存する。
 // v42: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
 // v43: 一括停戦提案に条件を保存する。従来の提案は無条件。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 43;
+pub(in crate::db) const SCHEMA_VERSION: i64 = 44;
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -155,6 +155,16 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         ).fetch_one(&mut *conn).await?;
         if !exists {
             sqlx::query("ALTER TABLE war_offers ADD COLUMN terms_json TEXT NOT NULL DEFAULT '[]'")
+                .execute(&mut *conn).await?;
+        }
+    }
+    // v44: 通常の脱退待機と停戦による加入禁止は独立して満了する。
+    if version < 44 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('alliance_cooldowns') WHERE name='ban_ticks')",
+        ).fetch_one(&mut *conn).await?;
+        if !exists {
+            sqlx::query("ALTER TABLE alliance_cooldowns ADD COLUMN ban_ticks INTEGER NOT NULL DEFAULT 0")
                 .execute(&mut *conn).await?;
         }
     }

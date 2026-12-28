@@ -2479,3 +2479,35 @@ async fn draft_is_bound_to_original_war() {
     }
     assert_eq!(send(Some((None, "W2".into()))).await.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn alliance_ceasefire_requires_leader_configured_duration_and_current_display() {
+    use crate::db::ceasefire_terms::{terms_version_token, CeasefireTermInput};
+    let (state, addr) = two_leaders().await;
+    for sql in [
+        "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')",
+        "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'Ally',9)",
+        "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2)",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    for (fid, ticks, status) in [(1,100,StatusCode::CONFLICT),(2,101,StatusCode::CONFLICT),(2,100,StatusCode::OK)] {
+        let response = propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_x"),
+            Json(CeasefireProposePayload { expected_war: Some((None, "2026".into())), target_faction_id: 2,
+                terms: vec![
+                    CeasefireTermInput::DisbandAlliance { faction_id: fid, alliance_id: 1 },
+                    CeasefireTermInput::AllianceBan { faction_id: 2, ticks },
+                ], counter_proposal_id: None })).await;
+        assert_eq!(response.status(), status, "{:?}", axum::body::to_bytes(response.into_body(), 65536).await.unwrap());
+    }
+    let (id, raw): (i64, String) = sqlx::query_as("SELECT id, terms_json FROM ceasefire_proposals")
+        .fetch_one(&state.pool).await.unwrap();
+    for (version, status) in [(2,StatusCode::CONFLICT),(3,StatusCode::OK)] {
+        let resp = respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
+            Path(id), Json(CeasefireRespondPayload {
+                accept: true, expected_proposal_id: Some(id),
+                expected_terms_version: Some(terms_version_token(&raw)), terms_display_version: Some(version),
+            })).await;
+        assert_eq!(resp.status(), status);
+    }
+}

@@ -144,6 +144,8 @@ pub enum CeasefireTermInput {
         suzerain_faction_id: i64,
         protectorate_faction_id: i64,
     },
+    DisbandAlliance { faction_id: i64, alliance_id: i64 },
+    AllianceBan { faction_id: i64, ticks: u16 },
     PointTransfer {
         from_faction_id: i64,
         to_faction_id: i64,
@@ -173,6 +175,8 @@ pub enum CeasefireTerm {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protectorate_name: Option<String>,
     },
+    DisbandAlliance { faction_id: i64, alliance_id: i64, alliance_name: String },
+    AllianceBan { faction_id: i64, ticks: u16 },
     PointTransfer {
         from_faction_id: i64,
         to_faction_id: i64,
@@ -201,6 +205,8 @@ pub enum CeasefireTermSummary {
         #[serde(skip_serializing_if = "Option::is_none")]
         protectorate_name: Option<String>,
     },
+    DisbandAlliance { faction_id: i64, alliance_id: i64, alliance_name: String },
+    AllianceBan { faction_id: i64, ticks: u16 },
     PointTransfer {
         from_faction_id: i64,
         to_faction_id: i64,
@@ -246,6 +252,8 @@ pub enum CeasefireTermDetail {
         fulfillable: bool,
         block_reason: Option<String>,
     },
+    DisbandAlliance { faction_id: i64, alliance_id: i64, alliance_name: String },
+    AllianceBan { faction_id: i64, ticks: u16 },
     PointTransfer {
         from_faction_id: i64,
         to_faction_id: i64,
@@ -325,6 +333,8 @@ impl PlannedConditionalCeasefire {
 /// 構造検証済み条件（盤面評価前）
 #[derive(Debug, Clone)]
 pub struct ValidatedTermInputs {
+    pub disbands: Vec<(i64, i64)>,
+    pub bans: Vec<(i64, u16)>,
     pub cessions: Vec<(i64, i64, Vec<[u16; 3]>)>,
     pub protectorate: Option<(i64, i64)>,
     pub releases: Vec<(i64, i64)>,
@@ -385,6 +395,10 @@ pub fn summarize_terms(terms: &[CeasefireTerm]) -> Vec<CeasefireTermSummary> {
                 protectorate_faction_id: *protectorate_faction_id,
                 protectorate_name: protectorate_name.clone(),
             },
+            CeasefireTerm::DisbandAlliance { faction_id, alliance_id, alliance_name } =>
+                CeasefireTermSummary::DisbandAlliance { faction_id: *faction_id, alliance_id: *alliance_id, alliance_name: alliance_name.clone() },
+            CeasefireTerm::AllianceBan { faction_id, ticks } =>
+                CeasefireTermSummary::AllianceBan { faction_id: *faction_id, ticks: *ticks },
             CeasefireTerm::PointTransfer {
                 from_faction_id,
                 to_faction_id,
@@ -419,6 +433,10 @@ pub fn format_terms_brief_with_unit(
     let mut parts = Vec::with_capacity(terms.len());
     for term in terms {
         match term {
+            CeasefireTerm::DisbandAlliance { faction_id, alliance_name, .. } =>
+                parts.push(format!("{}が同盟「{}」を解散", fname(*faction_id), alliance_name)),
+            CeasefireTerm::AllianceBan { faction_id, ticks } =>
+                parts.push(format!("{}の同盟加入・設立禁止（{} Tick）", fname(*faction_id), ticks)),
             CeasefireTerm::Cession {
                 from_faction_id,
                 to_faction_id,
@@ -487,6 +505,8 @@ pub fn validate_terms_structure(
     let mut releases: Vec<(i64, i64)> = Vec::new();
     let mut release_set: HashSet<(i64, i64)> = HashSet::new();
     let mut point_transfer: Option<(i64, i64, i64)> = None;
+    let mut disbands = Vec::new();
+    let mut bans = Vec::new();
     let mut total_spans: usize = 0;
 
     for input in inputs {
@@ -548,6 +568,20 @@ pub fn validate_terms_structure(
                 }
                 releases.push((*suzerain_faction_id, *protectorate_faction_id));
             }
+            CeasefireTermInput::DisbandAlliance { faction_id, alliance_id } => {
+                if ![from_fid, to_fid].contains(faction_id) || *alliance_id <= 0
+                    || disbands.iter().any(|(fid, _)| fid == faction_id) {
+                    return Err("同盟解散は各交戦当事国に1件まで指定できます".into());
+                }
+                disbands.push((*faction_id, *alliance_id));
+            }
+            CeasefireTermInput::AllianceBan { faction_id, ticks } => {
+                if ![from_fid, to_fid].contains(faction_id) || !(1..=1000).contains(ticks)
+                    || bans.iter().any(|(fid, _)| fid == faction_id) {
+                    return Err("同盟加入禁止は各交戦当事国に1件まで、1〜1000 Tickで指定できます".into());
+                }
+                bans.push((*faction_id, *ticks));
+            }
             CeasefireTermInput::PointTransfer {
                 from_faction_id,
                 to_faction_id,
@@ -568,6 +602,8 @@ pub fn validate_terms_structure(
     }
 
     Ok(ValidatedTermInputs {
+        disbands,
+        bans,
         cessions,
         protectorate,
         releases,
@@ -1039,7 +1075,12 @@ pub async fn validate_protectorate_terms_for_schedule_with_deltas(
             } => {
                 prot_pair = Some((*suzerain_faction_id, *protectorate_faction_id));
             }
-            CeasefireTerm::Cession { .. } | CeasefireTerm::PointTransfer { .. } => {}
+            CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } => {
+                if led_alliance(conn, season_id, *faction_id, *alliance_id).await.map_err(Err)?.is_none() {
+                    return Err(Ok(DISBAND_INVALID.into()));
+                }
+            }
+            CeasefireTerm::AllianceBan { .. } | CeasefireTerm::Cession { .. } | CeasefireTerm::PointTransfer { .. } => {}
         }
     }
     if !release_list.is_empty() {
@@ -1275,4 +1316,16 @@ mod tests {
         assert_eq!(live.get(&1), Some(&(-2, 0)));
         assert_eq!(live.get(&2), Some(&(2, 0)));
     }
+}
+
+pub const DISBAND_INVALID: &str = "解散対象の同盟が存在しないか、対象勢力が盟主ではありません";
+
+pub async fn led_alliance(
+    conn: &mut SqliteConnection, season: i64, fid: i64, aid: i64,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT name FROM alliances WHERE season_id=?1 AND id=?2 AND ?3=(
+            SELECT faction_id FROM live_alliance_members WHERE season_id=?1 AND alliance_id=?2
+            ORDER BY designated DESC,id LIMIT 1)",
+    ).bind(season).bind(aid).bind(fid).fetch_optional(conn).await
 }

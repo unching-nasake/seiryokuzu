@@ -1237,3 +1237,41 @@ async fn conditional_cession_updates_joint_port_supply_in_another_campaign() {
         }
     }
 }
+
+#[tokio::test]
+async fn conditional_ceasefire_disbands_only_signed_alliance_and_counts_from_effective_tick() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm};
+    for changed in [false, true] {
+        let state = setup_conditional_ceasefire_state().await;
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'Ally',9)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,1),(1,1,3)",
+        ] {
+            sqlx::query(sql).execute(&state.pool).await.unwrap();
+        }
+        if changed {
+            sqlx::query("UPDATE alliance_members SET designated=1 WHERE faction_id=3")
+                .execute(&state.pool).await.unwrap();
+        }
+        let terms = serialize_terms(&[
+            CeasefireTerm::DisbandAlliance { faction_id: 1, alliance_id: 1, alliance_name: "Ally".into() },
+            CeasefireTerm::AllianceBan { faction_id: 1, ticks: 2 },
+        ]).unwrap();
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
+                     VALUES(1,0,1,2,1,?)").bind(terms).execute(&state.pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let result: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM alliances), (SELECT count(*) FROM diplomacy_wars WHERE faction_a=1 AND faction_b=2),
+             coalesce((SELECT ban_ticks FROM alliance_cooldowns WHERE faction_id=1),0)")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(result, if changed { (1, 1, 0) } else { (0, 0, 2) });
+        if !changed {
+            for expected in [1_i64, 0] {
+                state.execute_hourly_tick(true).await.unwrap();
+                let ticks: i64 = sqlx::query_scalar("SELECT coalesce(max(ban_ticks),0) FROM alliance_cooldowns")
+                    .fetch_one(&state.pool).await.unwrap();
+                assert_eq!(ticks, expected);
+            }
+        }
+    }
+}

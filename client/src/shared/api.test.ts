@@ -94,7 +94,7 @@ describe('api client', () => {
       accept: true,
       expected_proposal_id: 10,
       expected_terms_version: 'v1:0123456789abcdef',
-      terms_display_version: 2,
+      terms_display_version: 3,
     });
     expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toEqual({
       accept: false,

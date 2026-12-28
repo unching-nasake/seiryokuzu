@@ -179,7 +179,7 @@ pub async fn get_diplomacy(
         public_data,
         resolved_uid,
         caller_fid,
-        mut remaining_ticks,
+        remaining_ticks,
         invites,
         requests,
         generation,
@@ -397,9 +397,6 @@ pub async fn get_diplomacy(
             )
         };
     let rules = state.current_game_rules();
-    if rules.alliance_rejoin_cooldown_ticks == 0 {
-        remaining_ticks = 0;
-    }
     if rules.protectorate_rejoin_cooldown_ticks == 0 {
         prot_remaining_ticks = 0;
     }
@@ -454,6 +451,7 @@ pub async fn get_diplomacy(
         "alliance_generation": generation,
         "points_generation": points_generation,
         "alliance_max_members": rules.alliance_max_members,
+        "ceasefire_alliance_ban_ticks": rules.ceasefire_alliance_ban_ticks,
         "alliance_rejoin_cooldown_ticks": rules.alliance_rejoin_cooldown_ticks,
         "alliance_rejoin_remaining_ticks": remaining_ticks,
         "protectorates": &public_data.protectorates,
@@ -669,10 +667,17 @@ pub(super) async fn evaluate_joint_acceptance(
     state: &AppState, raw: &str, expected: &str,
 ) -> Result<JointEvaluation, Response> {
     use crate::db::ceasefire_terms as ct;
+    let terms = ct::parse_terms_json_strict(raw).map_err(|msg| api_err(StatusCode::CONFLICT, msg))?;
+    // 一括停戦は旧画面が未表示の同盟条件を承認できないよう、表示対応版を照合する。
+    let expected = if terms.iter().any(|t| matches!(t,
+        ct::CeasefireTerm::DisbandAlliance { .. } | ct::CeasefireTerm::AllianceBan { .. })) {
+        expected.strip_prefix("v3:").unwrap_or_default()
+    } else {
+        expected
+    };
     if expected.is_empty() || expected != ct::terms_version_token(raw) {
         return Err(api_err(StatusCode::CONFLICT, "一括停戦の条件を再確認してください"));
     }
-    let terms = ct::parse_terms_json_strict(raw).map_err(|msg| api_err(StatusCode::CONFLICT, msg))?;
     let evaluated = evaluate_terms(state, &terms, false, false).await?;
     if let Some(reason) = evaluated.cessions.values().find_map(|v| v.block_reason.clone()) {
         return Err(api_err(StatusCode::CONFLICT, reason));

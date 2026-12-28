@@ -824,7 +824,7 @@ async fn alliance_approval_rechecks_generation_role_war_and_cooldown() {
     for (setup, undo, status) in [
         ("UPDATE factions SET leader_user_id=3 WHERE id=1", "UPDATE factions SET leader_user_id=1 WHERE id=1", StatusCode::FORBIDDEN),
         ("INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at) VALUES(1,1,2,'2026')", "DELETE FROM diplomacy_wars", StatusCode::CONFLICT),
-        ("INSERT INTO alliance_cooldowns VALUES(1,2,3)", "DELETE FROM alliance_cooldowns", StatusCode::CONFLICT),
+        ("INSERT INTO alliance_cooldowns(season_id,faction_id,remaining_ticks) VALUES(1,2,3)", "DELETE FROM alliance_cooldowns", StatusCode::CONFLICT),
     ] {
         sqlx::query(setup).execute(&state.pool).await.unwrap();
         assert_eq!(approve().await.status(), status);
