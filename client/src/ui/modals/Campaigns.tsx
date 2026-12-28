@@ -422,7 +422,11 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
         key={JSON.stringify([actor.id, actor.logout_id, fid, actor.season_id, actor.map_generation, diplomacy.season_id, diplomacy.map_generation, c.id])}
         actor={actor} pointUnit={pointUnit} war={c.id} name={name} locked={!!disabled} onToast={onToast} onRefresh={onRefresh}
         onPropose={onPropose} opponents={[...joint].flatMap(w => w.faction_a === fid ? [w.faction_b] : w.faction_b === fid ? [w.faction_a] : [])}
-        representatives={[...(representatives.get(fid) ?? [])]} /> : null}
+        representatives={leader && (c.schedules || c.effective_in == null)
+          ? [...(representatives.get(fid) ?? [])].filter(id => !incoming.some(o => o.from === id)
+            && !outgoing.some(o => o.to === id)
+            && !c.schedules?.some(p => (p.from === fid && p.to === id) || (p.to === fid && p.from === id)))
+          : []} /> : null}
       {(heading || c.parent_id != null) && <CampaignTimeline campaign={c} sources={sources} pairs={pairs} />}
       <details>
         <summary>勢力別戦績・交戦相手</summary>

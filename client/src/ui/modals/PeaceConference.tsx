@@ -117,8 +117,9 @@ export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, nam
     try {
       await api.changeCampaign(war, action, actor);
       if (!alive.current) return;
-      onToast?.(action.action === 'convene' ? '講和案を正式に提案しました' : '講和会議を更新しました', 'success');
-      if (action.action === 'convene') await onRefresh?.();
+      const proposed = action.action === 'convene' || action.action === 'propose_to';
+      onToast?.(proposed ? '講和案を正式に提案しました' : '講和会議を更新しました', 'success');
+      if (proposed) await onRefresh?.();
     } catch (e) {
       if (alive.current) setError(e instanceof Error ? e.message : '講和会議を更新できませんでした');
     } finally {
@@ -160,6 +161,11 @@ export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, nam
         </div>}
       </div>;
     })}
+    {representatives.map(other => <button key={`unconditional-${other}`} class="btn" disabled={disabled}
+      onClick={() => {
+        if (window.confirm(`${name(other)} に無条件の一括停戦を提案しますか？ 同意済みの要求も含めません。相手の承認後も発効までは交戦が続きます。`))
+          void run({action:'propose_to', recipient:other});
+      }}>{name(other)} に無条件の一括停戦を提案</button>)}
     {representatives.map(other => {
       const ids = conferenceBundle(rows, fid, other).map(d => d.id);
       if (ids.length > 40) return <p role="alert" key={other}>{name(other)} との要求は40件までです。採用件数を減らしてください。</p>;

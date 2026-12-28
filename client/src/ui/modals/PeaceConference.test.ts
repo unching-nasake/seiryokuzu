@@ -34,6 +34,36 @@ it('双方の代表の組が一致し、採用・同意済みで未提案の要�
 });
 
 
+it('要求がなくても代表は確認後に無条件の一括停戦を提案できる', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  const actor = {id:1, faction_id:1, logout_id:'a', season_id:1, map_generation:1};
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const onRefresh = vi.fn(async () => {});
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', {confirm});
+  const apiCall = vi.spyOn(api, 'changeCampaign').mockResolvedValue({
+    ok:true, demands:[], user_id:1, faction_id:1, season_id:1, map_generation:1, war_id:1,
+  });
+  try {
+    const show = (representatives: number[]) => act(() => render(h(PeaceConference, {
+      actor, war:1, name:String, locked:false, opponents:[2], representatives, onRefresh,
+    }), root));
+    show([]);
+    const details = doc.body.findAll(n => n.tagName === 'DETAILS')[0];
+    Object.assign(details, {open:true});
+    await act(async () => { details.dispatchToggle(); await afterResponses(); });
+    const proposal = () => doc.body.findButtons().find(b => b.textContent === '2 に無条件の一括停戦を提案');
+    expect(proposal()).toBeUndefined();
+    show([2]);
+    proposal()!.click();
+    expect(apiCall).toHaveBeenCalledTimes(1);
+    await act(async () => { proposal()!.click(); await afterResponses(); });
+    expect(apiCall).toHaveBeenNthCalledWith(2, 1, {action:'propose_to', recipient:2}, actor);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  } finally { render(null, root); vi.restoreAllMocks(); vi.unstubAllGlobals(); }
+});
+
 it('40件の講和案で閉じた割譲の詳細通信とSVG生成を行わない', async () => {
   const doc = new FakeDocument();
   const root = doc.body as unknown as Element;
