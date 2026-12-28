@@ -1,7 +1,14 @@
 import { useCallback, useState } from 'preact/hooks';
 import { loadBoolPref, saveBoolPref } from '../appHelpers';
 
+const MULTI_SUPPORT_KEY = 'seiryokuzu_multi_support';
+
 export function useMapPreferences() {
+  const [multiSupport, setMultiSupport] = useState(() => loadBoolPref(MULTI_SUPPORT_KEY, true));
+  const handleToggleMultiSupport = useCallback((checked: boolean) => {
+    setMultiSupport(checked);
+    saveBoolPref(MULTI_SUPPORT_KEY, checked);
+  }, []);
   const [confirmTapMode, setConfirmTapMode] = useState<boolean>(() =>
     loadBoolPref('seiryokuzu_confirm_tap_mode', true)
   );
@@ -30,6 +37,7 @@ export function useMapPreferences() {
     });
   }, []);
   return {
+    multiSupport, handleToggleMultiSupport,
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
     showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
   };
