@@ -2225,3 +2225,23 @@ async fn conference_history_distinguishes_identical_notices_after_disconnect() {
     assert!(same[0].id>first && !same[0].read);
     assert!(same[1].id==first && same[1].read);
 }
+
+#[tokio::test]
+async fn conference_read_works_during_freeze_without_action_lock() {
+    let (state,addr,_) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    sqlx::query(r#"INSERT INTO peace_demands(war_id,author,target,own_rep,enemy_rep,terms_json)
+        VALUES(?,1,2,1,2,'[{"kind":"cession","from_faction_id":2,"to_faction_id":1,"cell_count":1,"core_count":0,"bbox":null,"spans":[[1,2,2]]}]')"#)
+        .bind(war).execute(&state.pool).await.unwrap();
+    *state.phase_override.write()=Some(SeasonPhase::Frozen);
+    let run = |action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers("tok_x"),Path(war),Json(action));
+    let guard = state.action_mutex.lock().await;
+    for (action,n) in [(WarAction::Conference,0),(WarAction::ConferenceDetail{demand_id:1},1)] {
+        let response = run(action).await;
+        assert_eq!(response.status(),StatusCode::OK);
+        let data:serde_json::Value=serde_json::from_slice(&axum::body::to_bytes(response.into_body(),8192).await.unwrap()).unwrap();
+        assert_eq!(data["demands"][0]["terms"][0]["spans"].as_array().unwrap().len(),n);
+    }
+    drop(guard);
+    assert_eq!(run(WarAction::Propose).await.status(),StatusCode::FORBIDDEN);
+}

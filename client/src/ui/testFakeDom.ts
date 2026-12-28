@@ -160,6 +160,16 @@ export class FakeHTMLElement extends FakeNode {
     );
   }
 
+  ontoggle: unknown = null;
+  dispatchToggle(): void {
+    const ev: FakeEvent = {
+      type: 'toggle', target: this, currentTarget: this,
+      defaultPrevented: false, propagationStopped: false,
+      preventDefault() {}, stopPropagation() {},
+    };
+    for (const cb of this.listeners.get('toggle') ?? []) cb.call(this, ev);
+  }
+
   dispatchScroll(): void {
     const ev: FakeEvent = {
       type: 'scroll',

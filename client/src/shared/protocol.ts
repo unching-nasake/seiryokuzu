@@ -1257,10 +1257,11 @@ export interface PeaceDemand {
   adopted: boolean;
   agreed: boolean;
   offer_id: number | null;
-  terms: CeasefireTermInput[];
+  terms: (CeasefireTermInput & {cell_count?: number})[];
 }
 export type WarAction =
   | { action: 'conference' }
+  | { action: 'conference_detail'; demand_id: number }
   | { action: 'demand'; recipient: number; terms: CeasefireTermInput[] }
   | { action: 'decide'; demand_id: number; decision: 'adopt' | 'drop' | 'agree' | 'revoke' | 'refuse' | 'withdraw' }
   | { action: 'convene'; recipient: number; demands: number[] }

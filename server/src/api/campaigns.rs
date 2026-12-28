@@ -13,6 +13,7 @@ pub enum WarAction {
     RequestJoin { recipient: i64 },
     Propose,
     Conference,
+    ConferenceDetail { demand_id:i64 },
     Demand { recipient: i64, terms: Vec<crate::db::ceasefire_terms::CeasefireTermInput> },
     Decide { demand_id: i64, decision: conference::Decision },
     Convene { recipient: i64, demands: Vec<i64> },
@@ -34,6 +35,12 @@ pub async fn change_campaign(
     Path(war): Path<i64>,
     Json(action): Json<WarAction>,
 ) -> Response {
+    if matches!(action, WarAction::Conference | WarAction::ConferenceDetail { .. }) {
+        let ip = extract_client_ip_with_config(addr, &headers, &state.config);
+        if let Err(r) = check_read_rate_limit(&state, &ip) { return r; }
+        let id = match action { WarAction::ConferenceDetail { demand_id } => Some(demand_id), _ => None };
+        return match conference::read(&state, &headers, war, id).await { Ok(r) | Err(r) => r };
+    }
     let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
         Ok(id) => id,
         Err(r) => return r,
@@ -103,11 +110,7 @@ pub(super) async fn change(
             "勢力主・副主のみ操作できます",
         ));
     }
-    if matches!(action, WarAction::Conference | WarAction::Demand { .. } | WarAction::Decide { .. }) {
-        if matches!(action, WarAction::Conference) {
-            let rows = conference::list(&mut tx, season, war, fid).await?;
-            return Ok(Json(serde_json::json!({"ok":true,"demands":rows})).into_response());
-        }
+    if matches!(action, WarAction::Demand { .. } | WarAction::Decide { .. }) {
         let (parties, label) = if let WarAction::Demand { recipient, .. } = action {
             let (owner, inputs) = prepared.ok_or_else(|| api_err(StatusCode::BAD_REQUEST,"要求条件を指定してください"))?;
             if owner != fid { return Err(stale()); }
@@ -404,7 +407,7 @@ pub(super) async fn change(
                     "一括停戦拒否"
                 }
             }
-            WarAction::Join { .. } | WarAction::RequestJoin { .. } | WarAction::Conference | WarAction::Demand { .. } | WarAction::Decide { .. } => unreachable!(),
+            WarAction::Join { .. } | WarAction::RequestJoin { .. } | WarAction::Conference | WarAction::ConferenceDetail { .. } | WarAction::Demand { .. } | WarAction::Decide { .. } => unreachable!(),
         }
     };
     let should_invalidate_all = joining || matches!(action, WarAction::Respond { accept: true, .. });

@@ -38,21 +38,60 @@ fn stale() -> Response {
 }
 type Notice = ([i64; 4], &'static str);
 
+pub(super) async fn read(
+    state: &AppState,
+    headers: &HeaderMap,
+    war: i64,
+    id: Option<i64>,
+) -> Result<Response, Response> {
+    let _lifecycle = state.season_lifecycle_lock.read().await;
+    let season = state.current_season_id();
+    let (uid, mut tx) = faction_read_session(state, headers).await?;
+    let role = fetch_user_faction_role_ex(&mut *tx, season, uid).await?;
+    verify_confirmed_actor(headers, uid, role.faction_id)?;
+    if role.faction_id <= 0 || !(role.is_leader || role.is_vice_leader) {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "勢力主・副主のみ閲覧できます",
+        ));
+    }
+    let rows = query(&mut tx, season, war, role.faction_id, id, id.is_none()).await?;
+    tx.commit().await.map_err(db)?;
+    if id.is_some() && rows.is_empty() {
+        return Err(stale());
+    }
+    Ok(Json(serde_json::json!({"ok":true,"demands":rows})).into_response())
+}
+
 pub(super) async fn list(
     conn: &mut SqliteConnection,
     season: i64,
     war: i64,
     fid: i64,
 ) -> Result<Vec<Demand>, Response> {
+    query(conn, season, war, fid, None, false).await
+}
+
+async fn query(
+    conn: &mut SqliteConnection,
+    season: i64,
+    war: i64,
+    fid: i64,
+    id: Option<i64>,
+    summary: bool,
+) -> Result<Vec<Demand>, Response> {
     // 未採用の要求は提出国と自陣営代表だけに見せる。
     let rows:Vec<(i64,i64,i64,i64,i64,bool,bool,Option<i64>,String)>=sqlx::query_as(
-        "SELECT d.id,author,target,own_rep,enemy_rep,adopted,agreed,offer_id,terms_json
+        "SELECT d.id,author,target,own_rep,enemy_rep,adopted,agreed,offer_id,
+        CASE WHEN ?5 THEN (SELECT json_group_array(json(CASE WHEN value->>'kind'='cession'
+            THEN json_set(value,'$.spans',json('[]')) ELSE value END)) FROM json_each(d.terms_json))
+        ELSE terms_json END
         FROM peace_demands d
         JOIN war_joint j ON j.war_id=d.war_id AND j.faction_a=min(author,target) AND j.faction_b=max(author,target)
-        WHERE d.war_id IN (SELECT id FROM campaigns WHERE season_id=?1) AND d.war_id=?2 AND (?3 IN (author,own_rep) OR (adopted AND ?3 IN (target,enemy_rep)))
+        WHERE d.war_id IN (SELECT id FROM campaigns WHERE season_id=?1) AND d.war_id=?2 AND (?4 IS NULL OR d.id=?4) AND (?3 IN (author,own_rep) OR (adopted AND ?3 IN (target,enemy_rep)))
         AND own_rep=CASE WHEN author=j.faction_a THEN rep_a ELSE rep_b END
         AND enemy_rep=CASE WHEN target=j.faction_a THEN rep_a ELSE rep_b END ORDER BY d.id")
-        .bind(season).bind(war).bind(fid).fetch_all(conn).await.map_err(db)?;
+        .bind(season).bind(war).bind(fid).bind(id).bind(summary).fetch_all(conn).await.map_err(db)?;
     rows.into_iter()
         .map(
             |(id, author, target, own_rep, enemy_rep, adopted, agreed, offer_id, raw)| {
@@ -304,11 +343,46 @@ fn conference_rejects_conflicting_terms() {
 async fn conference_refusal_and_withdrawal_remove_demand() {
     let pool = crate::db::init_memory_db().await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    for (fid, decision) in [(1,Decision::Withdraw),(2,Decision::Refuse)] {
+    for (fid, decision) in [(1, Decision::Withdraw), (2, Decision::Refuse)] {
         let id = sqlx::query("INSERT INTO peace_demands(war_id,author,target,own_rep,enemy_rep,terms_json,adopted) VALUES(1,1,2,1,2,'[]',1)")
             .execute(&mut *conn).await.unwrap().last_insert_rowid();
-        let row = Demand { id, author:1, target:2, own_rep:1, enemy_rep:2, adopted:true, agreed:false, offer_id:None, terms:vec![] };
-        decide(&mut conn,&[row],id,fid,decision).await.unwrap();
-        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM peace_demands").fetch_one(&mut *conn).await.unwrap(),0);
+        let row = Demand {
+            id,
+            author: 1,
+            target: 2,
+            own_rep: 1,
+            enemy_rep: 2,
+            adopted: true,
+            agreed: false,
+            offer_id: None,
+            terms: vec![],
+        };
+        decide(&mut conn, &[row], id, fid, decision).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM peace_demands")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap(),
+            0
+        );
     }
+}
+
+#[tokio::test]
+async fn conference_reader_allows_independent_writer() {
+    let path = std::env::temp_dir().join(format!("peace-read-{}.db", rand::random::<u64>()));
+    let pool = crate::db::init_db(&path).await.unwrap();
+    let mut read = pool.begin().await.unwrap();
+    let rows = query(&mut read, 1, 1, 1, None, true).await.unwrap();
+    assert!(rows.is_empty());
+    // 読取スナップショットを保持したまま、別接続で書き込みを確定する。
+    let mut writer = crate::db::begin_immediate(&pool).await.unwrap();
+    sqlx::query("UPDATE membership_clock SET ticks=ticks+1")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    read.commit().await.unwrap();
+    pool.close().await;
+    std::fs::remove_file(path).unwrap();
 }

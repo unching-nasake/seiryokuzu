@@ -21,7 +21,32 @@ export function conferenceBundle(rows: PeaceDemand[], fid: number, other: number
     ((d.own_rep === fid && d.enemy_rep === other) || (d.own_rep === other && d.enemy_rep === fid)));
 }
 
-function Area({ spans }: { spans: [number, number, number][] }) {
+function Area({actor, war, id, index, count}: Pick<Props,'actor'|'war'> & {id:number; index:number; count:number}) {
+  const [open, setOpen] = useState(false);
+  const [spans, setSpans] = useState<[number, number, number][] | null>(null);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  async function toggle(value: boolean) {
+    setOpen(value);
+    if (!value || pending.current || spans) return;
+    pending.current = true;
+    setError('');
+    try {
+      const result = await api.changeCampaign(war, {action:'conference_detail', demand_id:id}, actor);
+      const row = result.demands?.[0];
+      const term = row?.terms[index];
+      if (row?.id !== id || term?.kind !== 'cession' || !term.spans.length) throw new Error('要求を再確認してください');
+      setSpans(term.spans);
+    } catch (e) { setError(e instanceof Error ? e.message : '範囲を取得できませんでした'); }
+    finally { pending.current = false; }
+  }
+  return <details onToggle={e => void toggle(e.currentTarget.open)}>
+    <summary>割譲範囲 {count.toLocaleString()} マス</summary>
+    {open && (spans ? <AreaMap spans={spans} /> : error || '取得中…')}
+  </details>;
+}
+
+function AreaMap({ spans }: { spans: [number, number, number][] }) {
   let left = Infinity, right = 0, top = Infinity, bottom = 0, count = 0;
   for (const [y, x, end] of spans) {
     left = Math.min(left, x);
@@ -30,13 +55,13 @@ function Area({ spans }: { spans: [number, number, number][] }) {
     bottom = Math.max(bottom, y);
     count += end - x + 1;
   }
-  return <details>
-    <summary>割譲範囲 {count.toLocaleString()} マス（x {left}～{right}、y {top}～{bottom}）</summary>
+  return <div>
+    {count.toLocaleString()} マス（x {left}～{right}、y {top}～{bottom}）
     <svg width="100%" height="130" viewBox={`${left} ${top} ${right-left+1} ${bottom-top+1}`} role="img" aria-label="割譲範囲">
       <path fill="currentColor" d={spans.map(([y,x,end]) => `M${x} ${y}h${end-x+1}v1H${x}Z`).join('')} />
     </svg>
     <div style={{maxHeight: '6rem', overflow: 'auto'}}>{spans.map(([y,x,end]) => `y=${y} / x=${x}～${end}`).join('、')}</div>
-  </details>;
+  </div>;
 }
 
 export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, name, opponents, representatives, locked, onPropose, onToast, onRefresh}: Props) {
@@ -76,7 +101,7 @@ export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, nam
     <summary>講和会議</summary>
     <p class="muted-note">要求提出 → 自陣営代表が採用 → 対象国が同意 → 両代表が決裁。正式提案後は各国で撤回できません。</p>
     <div class="campaign-row">
-      <button class="btn btn-sm" disabled={disabled} onClick={() => run()}>{busy ? '更新中…' : '更新'}</button>
+      <button class="btn btn-sm" disabled={busy} onClick={() => run()}>{busy ? '更新中…' : '更新'}</button>
       {opponents.map(id => <button key={id} class="btn btn-sm" disabled={disabled || !onPropose || rows.some(d => d.author === fid && d.target === id)}
         onClick={() => onPropose?.(id, war, true)}>{name(id)} に要求</button>)}
     </div>
@@ -88,7 +113,7 @@ export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, nam
         <strong>#{d.id}　{name(d.author)} から {name(d.target)} への要求</strong>
         <div class="muted-note">{d.offer_id != null ? '正式提案中' : d.agreed ? '対象国同意済み' : d.adopted ? '対象国の同意待ち' : '代表の採用待ち'}</div>
         {d.terms.map((t,i) => <div key={i}>
-          {t.kind === 'cession' ? <>{name(t.from_faction_id)} → {name(t.to_faction_id)} <Area spans={t.spans} /></>
+          {t.kind === 'cession' ? <>{name(t.from_faction_id)} → {name(t.to_faction_id)} <Area actor={actor} war={war} id={d.id} index={i} count={t.cell_count ?? 0} /></>
             : t.kind === 'point_transfer' ? `${name(t.from_faction_id)} → ${name(t.to_faction_id)}　賠償 ${t.amount.toLocaleString()}${pointUnit}`
             : `${name(t.suzerain_faction_id)} による ${name(t.protectorate_faction_id)} の${t.kind === 'protectorate' ? '保護国化' : '保護解除'}`}
         </div>)}
