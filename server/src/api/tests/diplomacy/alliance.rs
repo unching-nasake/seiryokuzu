@@ -2084,3 +2084,229 @@ async fn alliance_join_notice_covers_invite_request_exclusions_and_unique_push_t
     assert_eq!(m3[2].1, 0);
     assert_ne!(m3[0].0, m3[2].0);
 }
+
+#[tokio::test]
+async fn conference_requires_consent_and_applies_all_demands_together() {
+    use WarAction::*;
+    for (amount, leave) in [(7,false),(40,false),(7,true)] {
+        let (state, addr, _) = alliance_fixture().await;
+        insert_test_user(&state.pool, "tok_d", "tok_d").await;
+        let created = create_faction(ConnectInfo(addr), State(state.clone()), auth_headers("tok_d"),
+            Json(CreateFactionPayload { name: "D".into(), color_id: 4, x: Some(1), y: Some(4), expected_ap_cost: None })).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        for sql in [
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(2,1,'防衛',2)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3),(1,2,2),(1,2,4)",
+        ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+        let run = |token: &str, action| {
+            let client = match token {
+                "tok_x" => "127.0.0.11:12345", "tok_y" => "127.0.0.12:12345",
+                "tok_z" => "127.0.0.13:12345", _ => "127.0.0.14:12345",
+            };
+            change_campaign(ConnectInfo(client.parse().unwrap()),State(state.clone()),auth_headers(token),Path(war),Json(action))
+        };
+        assert_eq!(run("tok_z",Join { expected_immediate:Some(vec![2,4]), expected_waiting:Some(vec![]) }).await.status(),StatusCode::OK);
+        let decide = |id,decision:&str| serde_json::from_value::<WarAction>(serde_json::json!({
+            "action":"decide","demand_id":id,"decision":decision
+        })).unwrap();
+        let propose = || Convene { recipient:2, demands:vec![1,2], terms_display_version:None };
+        for (id,author,token) in [(1,3,"tok_z"),(2,1,"tok_x")] {
+            let demand=Demand {recipient:4, terms:vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+                from_faction_id:4,to_faction_id:author,amount
+            }]};
+            assert_eq!(run(token,demand).await.status(),StatusCode::OK);
+            assert_eq!(run("tok_z",decide(id,"adopt")).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run("tok_x",decide(id,"adopt")).await.status(),StatusCode::OK);
+            assert_eq!(run("tok_y",decide(id,"agree")).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run("tok_x",propose()).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run("tok_d",decide(id,"agree")).await.status(),StatusCode::OK);
+        }
+        assert_eq!(run("tok_d",decide(1,"revoke")).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_x",propose()).await.status(),StatusCode::CONFLICT);
+        assert_eq!(run("tok_d",decide(1,"agree")).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_x",propose()).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_d",decide(1,"revoke")).await.status(),StatusCode::CONFLICT);
+        assert_eq!(run("tok_z",decide(1,"withdraw")).await.status(),StatusCode::CONFLICT);
+        let raw:String=sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(&state.pool).await.unwrap();
+        let version=crate::db::ceasefire_terms::terms_version_token(&raw);
+        assert_eq!(run("tok_y",Respond{offer_id:1,accept:true,expected_terms_version:Some(version)}).await.status(),StatusCode::OK);
+        if leave {
+            sqlx::query("DELETE FROM alliance_members WHERE faction_id=3").execute(&state.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE factions SET points=50").execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let points:Vec<i64>=sqlx::query_scalar("SELECT points FROM factions ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        if amount == 40 {
+            let messages: Vec<(i64,String)> = sqlx::query_as("SELECT user_id,message FROM user_notifications WHERE title='停戦条件不成立'")
+                .fetch_all(&state.pool).await.unwrap();
+            assert_eq!(messages.len(),4);
+            for (uid, message) in messages {
+                if uid <= 2 {
+                    assert!(message.contains(&format!("必要: 80 / 残高: {}",points[3])), "{message}");
+                } else { assert!(!message.contains("残高")); }
+            }
+        }
+        let paid=if amount==7 && !leave {7} else {0};
+        assert_eq!(points[0]-points[1],paid);
+        assert_eq!(points[2]-points[1],paid);
+        assert_eq!(points[1]-points[3],2*paid);
+        if paid > 0 {
+            sqlx::query("UPDATE factions SET name='改名後' WHERE id=3").execute(&state.pool).await.unwrap();
+            let log:String=sqlx::query_scalar("SELECT summary FROM player_logs WHERE summary LIKE '停戦条件：支払%' AND target_faction_id=3")
+                .fetch_one(&state.pool).await.unwrap();
+            assert!(log.contains("tok_z") && log.contains("D"), "{log}");
+        }
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(),if paid==0 {4} else {0});
+    }
+}
+
+#[tokio::test]
+async fn conference_transfer_back_requires_new_consent() {
+    let (state, addr, generation) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| {
+        let client = if token == "tok_x" { "127.0.0.11:12345" } else { "127.0.0.12:12345" };
+        change_campaign(ConnectInfo(client.parse().unwrap()),State(state.clone()),auth_headers(token),Path(war),Json(action))
+    };
+    let propose = |id| WarAction::Convene {recipient:2, demands:vec![id], terms_display_version:None};
+    for id in [1,2] {
+        if id == 2 {
+            for (token, faction_id) in [("tok_x",3),("tok_z",1)] {
+                let transfer = AllianceAction::Transfer { alliance_id:1, faction_id, expected_member_id:None, expected_target_member_id:None };
+                assert_eq!(alliance_op(&state,addr,&generation,token,transfer).await.status(),StatusCode::OK);
+            }
+            assert_eq!(run("tok_x",propose(1)).await.status(),StatusCode::CONFLICT);
+        }
+        let demand = WarAction::Demand {recipient:2, terms:vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+            from_faction_id:2,to_faction_id:1,amount:7
+        }]};
+        assert_eq!(run("tok_x",demand).await.status(),StatusCode::OK);
+        for (token, decision) in [("tok_x","adopt"),("tok_y","agree")] {
+            let action=serde_json::from_value(serde_json::json!({"action":"decide","demand_id":id,"decision":decision})).unwrap();
+            assert_eq!(run(token,action).await.status(),StatusCode::OK);
+        }
+    }
+    assert_eq!(run("tok_x",propose(2)).await.status(),StatusCode::OK);
+}
+
+#[tokio::test]
+async fn conference_history_distinguishes_identical_notices_after_disconnect() {
+    let (state,addr,_) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers("tok_z"),Path(war),Json(action));
+    assert_eq!(run(WarAction::Join { expected_immediate:Some(vec![2]), expected_waiting:Some(vec![]) }).await.status(),StatusCode::OK);
+    let demand = || WarAction::Demand {recipient:2,terms:vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+        from_faction_id:2,to_faction_id:3,amount:10
+    }]};
+    let (tx,mut rx)=tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(1,"peace-history".into(),tx);
+    let (enemy,mut enemy_rx)=tokio::sync::mpsc::channel(16);
+    state.register_ws_user_sender(2,"peace-enemy".into(),enemy);
+    assert_eq!(run(demand()).await.status(),StatusCode::OK);
+    let mut history_id = None;
+    let mut refreshed = false;
+    while let Ok(frame)=rx.try_recv() {
+        if let Ok(e)=serde_json::from_slice::<serde_json::Value>(&frame[1..]) {
+            if e["title"]=="講和会議" { history_id=e["server_id"].as_i64(); }
+            if e["type"]=="conference_changed" {
+                assert_eq!(e["war_id"],war);
+                assert_eq!(e["user_id"],1);
+                assert!(e.get("terms").is_none() && e.get("demands").is_none());
+                refreshed = true;
+            }
+        }
+    }
+    assert!(refreshed);
+    assert!(enemy_rx.try_recv().is_err(), "未採用の要求は相手へ通知しない");
+    let first=history_id.unwrap();
+    drop(rx);
+    crate::db::mark_user_notifications_read(&mut *state.pool.acquire().await.unwrap(),1,1,false,&[first]).await.unwrap();
+    let withdraw=serde_json::from_value(serde_json::json!({"action":"decide","decision":"withdraw","demand_id":1})).unwrap();
+    assert_eq!(run(withdraw).await.status(),StatusCode::OK);
+    assert_eq!(run(demand()).await.status(),StatusCode::OK);
+    let history=crate::db::list_user_notifications(&state.pool,1,1,50).await.unwrap().0;
+    let same:Vec<_>=history.iter().filter(|n|n.message.contains("要求が提出されました")).collect();
+    assert_eq!(same.len(),2);
+    assert!(same[0].id>first && !same[0].read);
+    assert!(same[1].id==first && same[1].read);
+}
+
+#[tokio::test]
+async fn conference_read_works_during_freeze_without_action_lock() {
+    let (state,addr,_) = alliance_fixture().await;
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    sqlx::query(r#"INSERT INTO peace_demands(war_id,author,target,own_rep,enemy_rep,terms_json)
+        VALUES(?,1,2,1,2,'[{"kind":"cession","from_faction_id":2,"to_faction_id":1,"cell_count":1,"core_count":0,"bbox":null,"spans":[[1,2,2]]}]')"#)
+        .bind(war).execute(&state.pool).await.unwrap();
+    *state.phase_override.write()=Some(SeasonPhase::Frozen);
+    let run = |action| change_campaign(ConnectInfo(addr),State(state.clone()),auth_headers("tok_x"),Path(war),Json(action));
+    let guard = state.action_mutex.lock().await;
+    for (action,n) in [(WarAction::Conference,0),(WarAction::ConferenceDetail{demand_id:1},1)] {
+        let response = run(action).await;
+        assert_eq!(response.status(),StatusCode::OK);
+        let data:serde_json::Value=serde_json::from_slice(&axum::body::to_bytes(response.into_body(),8192).await.unwrap()).unwrap();
+        assert_eq!(data["demands"][0]["terms"][0]["spans"].as_array().unwrap().len(),n);
+    }
+    drop(guard);
+    assert_eq!(run(WarAction::Propose).await.status(),StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn conference_alliance_terms_after_split_schema_migration() {
+    use crate::db::ceasefire_terms::{terms_version_token, CeasefireTermInput::*};
+    for (ban, peace) in [(false,false),(true,false),(false,true),(true,true)] {
+        let (state,_,_) = alliance_fixture().await;
+        let pool = &state.pool;
+        if !ban {
+            sqlx::query("ALTER TABLE alliance_cooldowns DROP COLUMN ban_ticks").execute(pool).await.unwrap();
+        }
+        if !peace {
+            for sql in [
+                "DROP TRIGGER clear_peace_campaign", "DROP TRIGGER clear_peace_front",
+                "DROP TRIGGER clear_peace_offer", "DROP TRIGGER clear_peace_signatures",
+                "DROP TABLE peace_demands", "DROP TABLE peace_signatures",
+            ] { sqlx::query(sql).execute(pool).await.unwrap(); }
+        }
+        sqlx::query(if ban || peace {"PRAGMA user_version=44"} else {"PRAGMA user_version=43"})
+            .execute(pool).await.unwrap();
+        crate::db::migrate_test_db(pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+        let run = |token: &str, action| {
+            let addr = if token == "tok_x" { "127.0.0.11:12345" } else { "127.0.0.12:12345" };
+            change_campaign(ConnectInfo(addr.parse().unwrap()),State(state.clone()),
+                auth_headers(token),Path(war),Json(action))
+        };
+        let demand = WarAction::Demand { recipient:2, terms: vec![
+            DisbandAlliance { faction_id:1, alliance_id:1 },
+            AllianceBan { faction_id:2, ticks:100 },
+        ] };
+        assert_eq!(run("tok_x", demand).await.status(),StatusCode::OK);
+        for (token,decision) in [("tok_x","adopt"),("tok_y","agree")] {
+            let decide = |version| serde_json::from_value(serde_json::json!({
+                "action":"decide","demand_id":1,"decision":decision,"terms_display_version":version
+            })).unwrap();
+            assert_eq!(run(token,decide(2)).await.status(),StatusCode::CONFLICT);
+            assert_eq!(run(token,decide(3)).await.status(),StatusCode::OK);
+        }
+        let propose = |version| WarAction::Convene { recipient:2, demands:vec![1], terms_display_version:version };
+        assert_eq!(run("tok_x",propose(None)).await.status(),StatusCode::CONFLICT);
+        assert_eq!(run("tok_x",propose(Some(3))).await.status(),StatusCode::OK);
+        let raw:String = sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(pool).await.unwrap();
+        let accept = |version| WarAction::Respond { offer_id:1,accept:true,expected_terms_version:Some(version) };
+        let version = terms_version_token(&raw);
+        assert_eq!(run("tok_y",accept(version.clone())).await.status(),StatusCode::CONFLICT);
+        assert_eq!(run("tok_y",accept(format!("v3:{version}"))).await.status(),StatusCode::OK);
+        sqlx::query("UPDATE membership_clock SET ticks=(SELECT effective_tick-1 FROM ceasefire_schedules)").execute(pool).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let result:(i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM alliances),
+            (SELECT count(*) FROM diplomacy_wars), (SELECT ban_ticks FROM alliance_cooldowns WHERE faction_id=2)")
+            .fetch_one(pool).await.unwrap();
+        assert_eq!(result,(0,0,100));
+    }
+}

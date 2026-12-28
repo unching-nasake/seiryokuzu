@@ -2334,3 +2334,11 @@ describe('timelapse shared helpers', () => {
     );
   });
 });
+
+it('講和割譲の当時名を改名後も表示する', () => {
+  const event = { id: 5, tick_number: 10, created_at: '2026-12-28', kind: 'cession', faction_a: 3, faction_b: 4,
+    payload: { from_name:'旧国A', to_name:'旧国B', cell_count:3 } } as Parameters<typeof formatTimelapseEventSummary>[0];
+  const text = formatTimelapseEventSummary(event, new Map(), 2).text;
+  expect(text).toContain('旧国A');
+  expect(text).toContain('旧国B');
+});

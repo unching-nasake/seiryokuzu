@@ -60,6 +60,12 @@ async fn build_ceasefire_detail_response(
     };
     // 保護国解除・保護国化のライブ可否を同一スナップショット TX 内で評価
     let mut released_pairs = std::collections::HashSet::new();
+    let mut obligations = std::collections::HashMap::new();
+    for term in &parsed_terms {
+        if let crate::db::ceasefire_terms::CeasefireTerm::PointTransfer { from_faction_id, amount, .. } = term {
+            *obligations.entry(*from_faction_id).or_insert(0i128) += i128::from(*amount);
+        }
+    }
     let mut prot_details: Vec<(usize, crate::db::ceasefire_terms::CeasefireTermDetail)> = Vec::new();
     let mut cession_inputs: Vec<(usize, i64, i64, Vec<[u16; 3]>, u32, u32)> = Vec::new();
 
@@ -163,11 +169,12 @@ async fn build_ceasefire_detail_response(
                     Ok(None) => 0,
                     Err(e) => return api_internal_err("停戦ポイント残高確認失敗", e),
                 };
-                let fulfillable = current_points >= *amount;
+                let required = obligations[from_faction_id];
+                let fulfillable = i128::from(current_points) >= required;
                 let block_reason = (!fulfillable).then(|| {
                     let unit = state.current_point_unit();
                     format!(
-                        "現在の保有ポイントが不足しています（保有: {current_points}{unit} / 必要: {amount}{unit}）。発効時の産出後残高で最終判定されます"
+                        "現在の保有ポイントが不足しています（保有: {current_points}{unit} / 必要: {required}{unit}）。発効時の産出後残高で最終判定されます"
                     )
                 });
                 prot_details.push((

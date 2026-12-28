@@ -1408,3 +1408,16 @@ it('旧停戦提案の既読を同文の新提案や識別子なしの履歴へ�
   expect(result.merged.filter(n => !n.read).map(n => n.ceasefireProposalId)).toEqual([2]);
   expect(mergeServerNotifications([local], [row]).syncReadIds).toEqual([]);
 });
+
+it('同時刻の講和要求は履歴IDで照合し切断中の新着を未読に保つ', () => {
+  const first: NotificationItem = { id:'srv:11', serverId:11, kind:'war', title:'講和会議',
+    message:'戦争#1 講和会議：要求が提出されました', createdAt:'2026-12-28T10:00:00Z', read:true };
+  expect(sameNotificationEvent(first, {...first})).toBe(true);
+  expect(sameNotificationEvent(first, {...first,serverId:12})).toBe(false);
+  expect(sameNotificationEvent({...first,serverId:undefined}, {...first,serverId:12})).toBe(false);
+  const result = mergeServerNotifications([first], [11,12].map(id => ({ id, kind:'war' as const,
+    title:first.title, message:first.message, created_at:first.createdAt, read:id===11,
+    action_kind:null, action_target_id:null, proposal_id:null })));
+  expect(result.syncReadIds).toEqual([]);
+  expect(result.merged.find(n => n.serverId===12)?.read).toBe(false);
+});

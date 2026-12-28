@@ -1,3 +1,4 @@
+import { conferenceChanged } from '../../../shared/conferenceSync';
 import { noteDevelopmentSequence } from '../../../shared/developmentSequence';
 import { beginMapDevelopment, noteMapDevelopment } from '../../../renderer/mapDevelopment';
 import { inspectContexts } from './inspectSync';
@@ -670,6 +671,7 @@ if (msg.connected) {
   if (params.wsSessionIdentityRef) params.wsSessionIdentityRef.current = null;
   if (params.wsSubscribedKeyRef) params.wsSubscribedKeyRef.current = null;
   if (isWsReconnect) {
+    conferenceChanged(params.stateRef.current.user);
     // サーバー再起動でプロセス内 map_generation がリセットされても受理できるよう
     // 旧接続の残高・タイマー・保留通知・取得中 /me を失効させて現行残高を再取得する。
     // ユーザー初期化前の実切断でも当該接続で確実に再取得する。

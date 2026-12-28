@@ -12,13 +12,16 @@ import {
 /** 1停戦案に含められる保護国解除条件の上限件数（サーバー側と同期） */
 export const MAX_CEASEFIRE_RELEASE_TERMS = 20;
 
-export type CeasefireTermRole = 'demand' | 'offer';
+export type CeasefireTermRole = 'demand' | 'offer' | 'other';
 
 type TermLike = CeasefireTermSummary | CeasefireTermDetail;
 
 /** 閲覧勢力視点で条件が「相手への要求 (demand)」か「自勢力からの提供 (offer)」か判定する */
-export function classifyCeasefireTerm(term: TermLike, viewerFactionId: number): CeasefireTermRole {
+export function classifyCeasefireTerm(term: TermLike, viewerFactionId: number, partnerId?: number): CeasefireTermRole {
+  if (term.kind === 'release_protectorate' && partnerId != null &&
+      term.suzerain_faction_id !== viewerFactionId && term.suzerain_faction_id !== partnerId) return 'other';
   if (term.kind === 'disband_alliance' || term.kind === 'alliance_ban') {
+    if (partnerId != null && term.faction_id !== viewerFactionId && term.faction_id !== partnerId) return 'other';
     return term.faction_id === viewerFactionId ? 'offer' : 'demand';
   }
   if (term.kind === 'cession' || term.kind === 'point_transfer') {
@@ -204,6 +207,9 @@ export function evaluateProtectorateTermEligibility({
       if (scope?.joint.has(w)) {
         const a = scope.roster.get(w.faction_a)?.leader;
         const b = scope.roster.get(w.faction_b)?.leader;
+        const suzRep = scope.roster.get(suzerainId)?.leader;
+        const protRep = scope.roster.get(protectorateId)?.leader;
+        if (suzRep && protRep && ((a === suzRep && b === protRep) || (b === suzRep && a === protRep))) continue;
         if ((a === suzerainId && b === protectorateId) || (b === suzerainId && a === protectorateId)) continue;
       }
       const other =

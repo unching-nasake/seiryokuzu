@@ -282,7 +282,16 @@ it('同盟条件は対象勢力基準で要求と提供を区別し同盟名と�
   const disband = { kind: 'disband_alliance', faction_id: 2, alliance_id: 8, alliance_name: '東西' } as const;
   const ban = { kind: 'alliance_ban', faction_id: 1, ticks: 37 } as const;
   expect(classifyCeasefireTerm(disband, 1)).toBe('demand');
+  expect(classifyCeasefireTerm(disband, 1, 3)).toBe('other');
   expect(classifyCeasefireTerm(ban, 1)).toBe('offer');
   expect(formatCeasefireTermText(disband, factionMap)).toBe('青国 が同盟「東西」を解散');
   expect(formatCeasefireTermText(ban, factionMap)).toContain('37 Tick');
+});
+
+it('保護解除の宗主国と代表の組を照合する', () => {
+  const term = { kind: 'release_protectorate' as const, suzerain_faction_id: 3, protectorate_faction_id: 4 };
+  expect(classifyCeasefireTerm(term, 1, 2)).toBe('other');
+  expect(classifyCeasefireTerm(term, 2, 1)).toBe('other');
+  expect(classifyCeasefireTerm(term, 1, 3)).toBe('demand');
+  expect(classifyCeasefireTerm(term, 3, 1)).toBe('offer');
 });

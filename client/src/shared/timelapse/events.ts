@@ -425,8 +425,8 @@ export function formatTimelapseEventSummary(
       return { badge: '保護国終了', tone: 'alliance', text: `${suz}・${sub} の保護国関係が${reason}` };
     }
     case 'cession': {
-      const fromName = fname(p.from_faction_id ?? event.faction_a);
-      const toName = fname(p.to_faction_id ?? event.faction_b);
+      const fromName = savedOrFname(p.from_faction_id ?? event.faction_a, p.from_name);
+      const toName = savedOrFname(p.to_faction_id ?? event.faction_b, p.to_name);
       const cells = typeof p.cell_count === 'number' ? p.cell_count : 0;
       const isAnnex = Boolean(p.is_annexation);
       return {

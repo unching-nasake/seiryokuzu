@@ -327,7 +327,6 @@ impl AppState {
                     // 1. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
                     let totals = crate::db::ceasefire_terms::payment_totals(&point_transfer_spec);
                     for &(pt_from, pt_to, _) in &point_transfer_spec {
-                        let pt_amt = totals[&pt_from];
                         if !sim_state.alive_factions.contains(&pt_from)
                             || !sim_state.alive_factions.contains(&pt_to)
                         {
@@ -341,15 +340,16 @@ impl AppState {
                             );
                             continue 'schedule;
                         }
+                        let required = totals[&pt_from];
                         let avail = projected_points.get(&pt_from).copied().unwrap_or(0);
-                        if i128::from(avail) < pt_amt {
+                        if i128::from(avail) < required {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
                                     war_id,
                                     sender,
                                     recipient,
                                     reason: format!(
-                                        "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
+                                        "勢力ポイントが不足しています（必要: {required} / 残高: {avail}）"
                                     ),
                                 },
                             );
@@ -357,14 +357,14 @@ impl AppState {
                         }
                     }
 
-                    // 2. 割譲条件（1〜2方向）を仮評価し、全方向通過時のみまとめて適用する
+                    // 2. 割譲条件を仮評価し、全方向通過時のみまとめて適用する
                     let mut cession_fail: Option<String> = None;
                     let mut pending_diffs: Vec<(
                         i64,
                         i64,
                         Option<crate::board::CessionDiffResult>,
                     )> = Vec::with_capacity(cessions_spec.len());
-                    let mut ceded = HashMap::<i64,(u64,u64)>::new();
+                    let mut totals = HashMap::new();
                     for (from_id, to_id, spans) in cessions_spec {
                         let (Ok(from_u16), Ok(to_u16)) =
                             (u16::try_from(from_id), u16::try_from(to_id))
@@ -372,9 +372,10 @@ impl AppState {
                             cession_fail = Some("割譲対象の勢力IDが不正です".into());
                             break;
                         };
-                        let eval_res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
+                        let mut eval_res = crate::db::ceasefire_terms::evaluate_cession_term_on_board(
                             &tmp_board, from_u16, to_u16, &spans, false, true,
                         );
+                        crate::db::ceasefire_terms::check_total_cessions(&mut totals, from_id, &mut eval_res);
                         if let Some(reason) = eval_res.block_reason {
                             cession_fail = Some(reason);
                             break;
@@ -382,14 +383,6 @@ impl AppState {
                         if eval_res.already_owned_by_target {
                             pending_diffs.push((from_id, to_id, None));
                             continue;
-                        }
-                        let total = ceded.entry(from_id).or_default();
-                        total.0 += u64::from(eval_res.eval.active_cell_count);
-                        total.1 += u64::from(eval_res.eval.active_core_count);
-                        if total.0 >= u64::from(eval_res.eval.from_total_territory)
-                            || total.1 >= u64::from(eval_res.eval.from_total_cores) {
-                            cession_fail = Some("割譲の合計で領土または中核がなくなります".into());
-                            break;
                         }
                         let Some(&to_color) = faction_color_map.get(&to_u16) else {
                             cession_fail = Some("受取勢力が存在しないため条件不成立です".into());

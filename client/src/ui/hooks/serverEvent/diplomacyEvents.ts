@@ -1,3 +1,4 @@
+import { conferenceChanged } from '../../../shared/conferenceSync';
 import { compareDiplomacyClock, extractDiplomacyClock } from '../../../shared/diplomacy';
 import { DiplomacyState, FactionSummary } from '../../../shared/protocol';
 import { clearCellMetaCache } from '../../HudSubcomponents';
@@ -66,14 +67,28 @@ function clearCessionConfirmByProposalId(deps: ServerEventDeps, proposalId: numb
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boolean {
+  if (e.type === 'conference_changed') {
+    const user = deps.stateRef.current.user;
+    if (user && e.user_id === user.id && e.faction_id === user.faction_id &&
+        e.season_id === user.season_id && e.map_generation === user.map_generation) {
+      conferenceChanged(user, e.war_id);
+    }
+    return true;
+  }
   if (e.type === 'campaign_notice') {
+    if (e.title === '講和会議' && e.user_id != null &&
+        (e.user_id !== deps.stateRef.current.user?.id || e.season_id !== deps.stateRef.current.season.season_id)) return true;
     if (e.expired_offer_from > 0 && e.expired_offer_to === deps.stateRef.current.user?.faction_id) {
       deps.markActionNotificationsRead('ceasefire_offer', e.expired_offer_from);
     }
-    deps.pushNotification(e.kind === 'war' ? 'war' : 'ceasefire', e.title ?? '戦況更新', e.message, 'info', { pushTarget: e.push_target === true });
+    deps.pushNotification(e.kind === 'war' ? 'war' : 'ceasefire', e.title ?? '戦況更新', e.message, 'info', {
+      pushTarget: e.push_target === true,
+      ...(Number.isSafeInteger(e.server_id) && e.server_id > 0 ? {serverId:e.server_id} : {}),
+    });
     return true;
   }
   if (e.type === 'campaign_changed') {
+    conferenceChanged(deps.stateRef?.current?.user, e.war_id);
     clearCellMetaCache();
     if (e.scope_changed !== false) deps.refreshEncirclementTicks?.(true, true);
     applyProtectionChanges(deps, e.protection_broken_faction_ids);

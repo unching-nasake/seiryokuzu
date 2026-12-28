@@ -81,7 +81,7 @@ async fn validate_existing_db_structure(
     version: i64,
 ) -> Result<(), sqlx::Error> {
     let existing_objects: std::collections::HashSet<(String, String)> = sqlx::query_as(
-        "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')",
+        "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger', 'index')",
     )
     .fetch_all(&mut *conn)
     .await?
@@ -191,6 +191,17 @@ async fn validate_existing_db_structure(
         ] {
             if !existing_objects.contains(&("table".to_string(), table.to_string())) {
                 missing.push(format!("table:{table}"));
+            }
+        }
+    }
+    if version >= 45 {
+        for (kind, name) in [
+            ("table", "peace_demands"), ("table", "peace_signatures"), ("index", "peace_offer"),
+            ("trigger", "clear_peace_campaign"), ("trigger", "clear_peace_front"),
+            ("trigger", "clear_peace_offer"), ("trigger", "clear_peace_signatures"),
+        ] {
+            if !existing_objects.contains(&(kind.to_string(), name.to_string())) {
+                missing.push(format!("{kind}:{name}"));
             }
         }
     }
@@ -371,6 +382,14 @@ async fn validate_existing_db_structure(
     }
     if version >= 43 {
         required_columns.push(("war_offers", "terms_json"));
+    }
+    if version >= 45 {
+        for column in ["id","war_id","author","target","own_rep","enemy_rep","terms_json","adopted","agreed","offer_id"] {
+            required_columns.push(("peace_demands", column));
+        }
+        for column in ["schedule_id","a","b"] {
+            required_columns.push(("peace_signatures", column));
+        }
     }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {

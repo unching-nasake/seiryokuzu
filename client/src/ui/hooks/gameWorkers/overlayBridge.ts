@@ -239,27 +239,7 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       } else if (deps.ceasefirePreviewRef?.current) {
         const cfCessions = extractCeasefireDetailCessions(deps.ceasefirePreviewRef.current);
         if (cfCessions.length > 0) {
-          const [first, second] = cfCessions;
-          const firstTargetFac = deps.factionMapRef.current.get(first.to_faction_id);
-          const secondTargetFac = second
-            ? deps.factionMapRef.current.get(second.to_faction_id)
-            : undefined;
-          cessionOverlay = {
-            activeSpans: first.active_spans,
-            lostSpans: first.lost_spans,
-            targetColorId: firstTargetFac?.color_id ?? null,
-            isAnnexation: false,
-            accentColor: '#fde047',
-            secondaryRegion: second
-              ? {
-                  activeSpans: second.active_spans,
-                  lostSpans: second.lost_spans,
-                  targetColorId: secondTargetFac?.color_id ?? null,
-                  isAnnexation: false,
-                  accentColor: '#38bdf8',
-                }
-              : null,
-          };
+          cessionOverlay = ceasefireOverlay(cfCessions, id => deps.factionMapRef.current.get(id)?.color_id ?? null);
         }
       }
     }
@@ -363,4 +343,14 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
       renderer.requestRender();
     }
   };
+}
+
+export function ceasefireOverlay(cessions: ReturnType<typeof extractCeasefireDetailCessions>,
+  color: (id: number) => number | null): CessionOverlayState | null {
+  const [first, ...regions] = cessions.map((c, i) => ({
+    activeSpans: c.active_spans, lostSpans: c.lost_spans,
+    targetColorId: color(c.to_faction_id), isAnnexation: false,
+    accentColor: i === 0 ? '#fde047' : i === 1 ? '#38bdf8' : `hsl(${(i * 137 + 50) % 360} 85% 65%)`,
+  }));
+  return first ? { ...first, regions } : null;
 }

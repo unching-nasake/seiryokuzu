@@ -72,6 +72,18 @@ describe('api client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(12);
   });
 
+  it('講和会議の採用・同意・正式提案で同盟条件の表示対応版を送信する', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const actor = { id: 8, faction_id: 3, logout_id: 'displayed' };
+    for (const decision of ['adopt', 'agree'] as const) {
+      await api.changeCampaign(5, { action: 'decide', demand_id: 1, decision }, actor);
+    }
+    await api.changeCampaign(5, { action: 'convene', recipient: 4, demands: [1] }, actor);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).terms_display_version))
+      .toEqual([3, 3, 3]);
+  });
+
   it('条件付き停戦提案・逆提案は専用経路を使い、無条件提案と分離する', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true, id: 10 }));
     vi.stubGlobal('fetch', fetchMock);

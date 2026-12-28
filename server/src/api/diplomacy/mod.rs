@@ -77,10 +77,12 @@ async fn evaluate_terms(
         let _permit = permit;
         let board = live_board.read();
         let mut out = TermSnapshot { version, ..Default::default() };
+        let mut totals = std::collections::HashMap::new();
         for (i, term) in terms.iter().enumerate() {
             if let Term::Cession { from_faction_id: from, to_faction_id: to, spans, .. } = term {
                 let (a, b) = (u16::try_from(*from).unwrap_or(0), u16::try_from(*to).unwrap_or(0));
-                let res = ct::evaluate_cession_term_on_board(&board, a, b, spans, detail, scheduled);
+                let mut res = ct::evaluate_cession_term_on_board(&board, a, b, spans, detail, scheduled);
+                ct::check_total_cessions(&mut totals, *from, &mut res);
                 // 承認では最初の失効理由だけを返す。詳細表示は全条件を評価する。
                 if !detail && !scheduled && res.block_reason.is_some() {
                     out.cessions.insert(i, res);

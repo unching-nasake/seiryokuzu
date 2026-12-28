@@ -314,6 +314,7 @@ pub(super) async fn step_alliance_leadership(
                 .execute(&mut **tx)
                 .await?;
 
+                crate::db::wars::invalidate_peace_demands(&mut **tx, aid, cur_leader).await?;
                 let aname = ctx.alliance_names.get(&aid).cloned().unwrap_or_default();
                 let leader_name = ctx.faction_names.get(&cur_leader).cloned().unwrap_or_default();
                 let next_name = ctx.faction_names.get(&strongest).cloned().unwrap_or_default();

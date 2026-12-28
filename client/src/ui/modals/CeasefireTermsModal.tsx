@@ -193,7 +193,7 @@ export function CeasefireTermsModal({
     (draft.protectorateChoice === 'offer_self' && !offerProtCheck.eligible);
   const emptyCession = [draft.offerCession, draft.requestCession]
     .some(c => c && (!c.cellCount || !c.spans.length));
-  const canSubmit =
+  const canSubmit = (!draft.conference || termCount > 0) &&
     !staleAlliance &&
     !emptyCession &&
     !busy &&
@@ -203,7 +203,7 @@ export function CeasefireTermsModal({
     !pointAmountInvalid &&
     staleReleaseKeys.length === 0;
 
-  const submitLabel = isCounter
+  const submitLabel = draft.conference ? '講和会議に提出' : isCounter
     ? '逆提案を送信'
     : termCount === 0
       ? '無条件で停戦を提案'
@@ -254,7 +254,7 @@ export function CeasefireTermsModal({
       >
         <div class="modal-header">
           <h2 id="ceasefire-terms-modal-title">
-            {draft.jointWarId ? '一括停戦の条件提示' : isCounter ? '停戦の逆提案（条件変更）' : '停戦の条件提示'}
+            {draft.conference ? '講和会議への要求' : draft.jointWarId ? '一括停戦の条件提示' : isCounter ? '停戦の逆提案（条件変更）' : '停戦の条件提示'}
           </h2>
           <button type="button" class="btn btn-sm btn-exit" disabled={busy} onClick={onClose}>
             閉じる
@@ -263,7 +263,8 @@ export function CeasefireTermsModal({
 
         <div class="modal-body" style={{ fontSize: '12.5px', lineHeight: 1.6 }}>
           <div style={{ marginBottom: '10px' }}>
-            {draft.jointWarId && <p>条件は両代表勢力の間で一度だけ適用されます。承認時の交戦・待機のうち、発効時も資格が有効な組が対象です。条件付きの場合、代表交代や陣営分裂で合意は失効します。</p>}
+            {draft.conference && <p>自国の提供分にも同意して提出します。自陣営代表の採用と対象国の同意を経て、両代表が最終決定します。期限は正式提案から始まります。</p>}
+            {draft.jointWarId && !draft.conference && <p>承認時の交戦・待機のうち、発効時も資格が有効な組が対象です。条件付きの場合、代表交代や陣営分裂で合意は失効します。</p>}
             相手勢力:{' '}
             <strong>
               {targetFaction && (

@@ -1260,7 +1260,23 @@ export interface Campaign {
   schedules?: {changed?: 0 | 1; conditional?: 0 | 1; from:number; to:number; effective_in:number; pairs?: [number, number][] | null}[];
   offers: (CeasefireTiming & { conditional?: 0 | 1; id: number; from: number; to: number })[];
 }
+export interface PeaceDemand {
+  id: number;
+  author: number;
+  target: number;
+  own_rep: number;
+  enemy_rep: number;
+  adopted: boolean;
+  agreed: boolean;
+  offer_id: number | null;
+  terms: (CeasefireTermInput & {cell_count?: number; alliance_name?: string})[];
+}
 export type WarAction =
+  | { action: 'conference' }
+  | { action: 'conference_detail'; demand_id: number }
+  | { action: 'demand'; recipient: number; terms: CeasefireTermInput[] }
+  | { action: 'decide'; demand_id: number; decision: 'adopt' | 'drop' | 'agree' | 'revoke' | 'refuse' | 'withdraw' }
+  | { action: 'convene'; recipient: number; demands: number[] }
   | { action: 'join'; expected_immediate?: number[]; expected_waiting?: number[] }
   | { action: 'propose' }
   | { action: 'request_join'; recipient: number }
