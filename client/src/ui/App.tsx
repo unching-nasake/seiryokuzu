@@ -2341,6 +2341,20 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             }}
           >
             <span>{timelapseOpenError.message}</span>
+            {timelapseSeasonControls.seasons.some(s => s.season_id !== timelapseOpenError.seasonId) && (
+              <select
+                aria-label="別のシーズンを再生"
+                value=""
+                onChange={event => {
+                  const id = event.currentTarget.value;
+                  if (id) void openTimelapse(Number(id));
+                }}
+              >
+                <option value="">別のシーズンを再生</option>
+                {timelapseSeasonControls.seasons.filter(s => s.season_id !== timelapseOpenError.seasonId)
+                  .map(s => <option key={s.season_id} value={s.season_id}>シーズン #{s.season_number}</option>)}
+              </select>
+            )}
             <span style={{ display: 'inline-flex', gap: '6px' }}>
               <button
                 type="button"

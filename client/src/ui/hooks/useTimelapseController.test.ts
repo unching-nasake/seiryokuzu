@@ -276,7 +276,7 @@ describe('タイムラプスフレーム取得', () => {
     } finally { host.unmount(); }
   });
 
-  it.each([false, true])('初回タイムアウト=%s では先頭フレーム確認後に切替し、切替先の404では元のシーズンを維持する', async timeout => {
+  it.each([false, true, 'broken'] as const)('初回タイムアウト=%s では先頭フレーム確認後に切替し、切替先の404では元のシーズンを維持する', async timeout => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
     const container = doc.body as unknown as Element;
@@ -291,7 +291,9 @@ describe('タイムラプスフレーム取得', () => {
     }));
     const frame = () => new Response(new Uint8Array(80000));
     const fetch = vi.fn();
-    if (timeout) fetch.mockResolvedValueOnce({ ok: true, arrayBuffer: () => new Promise(() => {}) });
+    if (timeout === 'broken') {
+      fetch.mockResolvedValueOnce(new Response(null, { status: 500 })).mockResolvedValueOnce(new Response(null, { status: 500 }));
+    } else if (timeout) fetch.mockResolvedValueOnce({ ok: true, arrayBuffer: () => new Promise(() => {}) });
     fetch.mockResolvedValueOnce(frame()).mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(frame());
     vi.stubGlobal('fetch', fetch);
@@ -313,6 +315,31 @@ describe('タイムラプスフレーム取得', () => {
       await act(() => controller.openTimelapse());
       expect(params.addToast).toHaveBeenCalledWith('まだタイムラプス履歴がありません', 'info');
       expect(api.listTimelapseFrames).not.toHaveBeenCalled();
+      if (timeout === 'broken') {
+        await act(() => controller.openTimelapse());
+        expect(controller.timelapseSeasonControls.seasons).toEqual(seasons);
+        expect(controller.timelapseOpenError?.seasonId).toBe(2);
+        await act(() => controller.openTimelapse(2));
+        expect(controller.timelapseMode).toBe(false);
+        expect(params.onBeforeEnterTimelapseRef.current).not.toHaveBeenCalled();
+        expect(params.rendererRef.current.uploadFullBoard).not.toHaveBeenCalled();
+        // 中断を無視する旧一覧応答が別のシーズンの再生開始後に到着する。
+        let release!: () => void;
+        const started = new Promise<void>(ready => {
+          vi.mocked(api.listTimelapseFrames).mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({ season: seasons[0], frames: [], factions: [] });
+            ready();
+          }));
+        });
+        const late = controller.openTimelapse(2);
+        await started;
+        await act(() => controller.openTimelapse(1));
+        await act(async () => { release(); await late; });
+        await vi.waitFor(() => expect(controller.lastTimelapseFrameIdRef.current).toBe(1));
+        expect(controller.timelapseFactions[0].color_id).toBe(1);
+        expect(controller.timelapseOpenError).toBeNull();
+        return;
+      }
       if (timeout) {
         vi.useFakeTimers();
         const openPromise = controller.openTimelapse();

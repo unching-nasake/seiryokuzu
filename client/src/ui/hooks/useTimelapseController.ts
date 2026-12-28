@@ -759,6 +759,8 @@ export function useTimelapseController({
     try {
       const { seasons: choices } = await api.listTimelapseSeasons(controller.signal);
       if (openGen !== timelapseSwitchGenRef.current) return;
+      // 先頭の読込失敗時にもライブ表示から別の記録を選べるようにする。
+      setSeasons(choices);
       const selected = seasonId ?? choices[0]?.season_id;
       targetSeasonId = selected;
       if (selected === undefined) {
@@ -768,7 +770,8 @@ export function useTimelapseController({
       let res = await api.listTimelapseFrames(selected, controller.signal);
       if (openGen !== timelapseSwitchGenRef.current) return;
       if (seasonId === undefined && !res.frames.length && choices.length > 1) {
-        res = await api.listTimelapseFrames(choices[1].season_id, controller.signal);
+        targetSeasonId = choices[1].season_id;
+        res = await api.listTimelapseFrames(targetSeasonId, controller.signal);
         if (openGen !== timelapseSwitchGenRef.current) return;
         addToast('現在のシーズンは未撮影のため、直近のアーカイブを開きました', 'info');
       }
@@ -799,7 +802,6 @@ export function useTimelapseController({
         addToast('一括操作の実行中はタイムラプス再生へ切り替えできません', 'info');
         return;
       }
-      setSeasons(choices);
       timelapseCacheRef.current.clear();
       timelapseCacheRef.current.set(firstId, first);
       lastTimelapseGpuRef.current = null;
