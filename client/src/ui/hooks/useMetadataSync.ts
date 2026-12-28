@@ -358,6 +358,7 @@ export function useMetadataSync({
   const [failedDiplomacy, setFailedDiplomacy] = useState<string | null>(null);
   const [failedFactions, setFailedFactions] = useState<string | null>(null);
   const currentBoardKey = () => {
+    if (!stateRef.current.season) return null;
     const { season_id, map_generation } = stateRef.current.season;
     return String(season_id) + ':' + map_generation;
   };
@@ -1060,7 +1061,7 @@ export function useMetadataSync({
     (raw: DiplomacyState, gen: number, seqAtStart: number, publicPreviewOnly = false) => {
       if (gen !== diplomacyGenRef.current) return;
       const season = stateRef.current.season;
-      if (season.map_generation != null && raw.map_generation != null &&
+      if (season?.map_generation != null && raw.map_generation != null &&
           (season.season_id !== raw.season_id || season.map_generation !== raw.map_generation)) return;
       const incomingClock = extractDiplomacyClock(raw);
       const currentClock = extractDiplomacyClock(stateRef.current.diplomacy);
