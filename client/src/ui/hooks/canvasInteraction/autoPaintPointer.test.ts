@@ -497,3 +497,37 @@ it.each(['rect', 'move', 'capture', 'replace'])('%s は視点が変わった場�
     expect(deps.autoPaintRectTransformRef.current).toBeNull();
   }
 });
+
+it.each(['cell', 'erase'])('%s は盤外移動を端に投影せず再進入までを一履歴にする', tool => {
+  const renderer = { cameraVersion: 1, screenToBoard: (x: number, y: number) => ({ x, y }) } as BoardGLRenderer;
+  const touched: number[][] = [];
+  const deps = {
+    rendererRef: { current: renderer },
+    stateRef: { current: { boardWidth: 32, boardHeight: 32, boardLoaded: true } },
+    autoPaintEditActiveRef: { current: true }, autoPaintSavingRef: { current: false },
+    autoPaintSpacePanRef: { current: false }, autoPaintEditToolRef: { current: tool },
+    autoPaintDraftRef: { current: { targets: { rects: [], cells: [] } } },
+    autoPaintSelectedRectIndexRef: { current: null }, autoPaintBrushColorRef: { current: null },
+    autoPaintRectTransformRef: { current: null }, autoPaintRectDragRef: { current: null },
+    autoPaintCellStrokeRef: { current: null }, timelapseModeRef: { current: false },
+    autoPaintUndoStackRef: { current: [] }, autoPaintRedoStackRef: { current: [] },
+    syncAutoPaintHistoryCounts: vi.fn(), finishAutoPaintCellStroke: vi.fn(),
+    hitTestSelectedAutoPaintRectHandle: () => null,
+    applyAutoPaintEraseAt(x: number, y: number) { touched.push([x, y]); return { changed: true }; },
+    applyAutoPaintCellStrokeBatch(points: {x:number; y:number}[]) {
+      for (const { x, y } of points) touched.push([x, y]);
+      return { changed: true };
+    },
+  } as unknown as AutoPaintPointerDeps;
+  const ev = (clientX: number, clientY: number) => ({ clientX, clientY, pointerId: 1, pointerType: 'mouse' } as PointerEvent);
+  handleAutoPaintPointerDown(deps, ev(0, 2), false);
+  handleAutoPaintPointerMove(deps, ev(-2, 2), renderer);
+  handleAutoPaintPointerMove(deps, ev(-2, 20), renderer);
+  expect(touched).toEqual([[0, 2]]);
+  handleAutoPaintPointerMove(deps, ev(2, 24), renderer);
+  handleAutoPaintPointerMove(deps, ev(4, 24), renderer);
+  handleAutoPaintPointerUp(deps, ev(4, 24));
+  expect(touched).toEqual([[0, 2], [0, 22], [1, 23], [2, 24], [3, 24], [4, 24]]);
+  expect(deps.autoPaintUndoStackRef.current).toHaveLength(1);
+  expect(deps.finishAutoPaintCellStroke).toHaveBeenCalledOnce();
+});

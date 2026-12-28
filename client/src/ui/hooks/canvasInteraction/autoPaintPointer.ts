@@ -19,11 +19,11 @@ import {
   MAX_AUTO_PAINT_TOTAL_CELLS,
   OwnedColorGridSnapshot,
   pushAutoPaintUndo,
-  rasterizeLine,
   scanOwnedColorsInRect,
   trimOwnedColorGrid,
   upsertAutoPaintRect,
 } from '../../../shared/autoPaint';
+import { strokeSegment } from './strokeSegment';
 import { clampRectToBoard } from '../../../shared/multiPaint';
 import {
   CELL_BYTES,
@@ -677,14 +677,13 @@ export function handleAutoPaintPointerMove(
     const bw = deps.stateRef.current.boardWidth;
     const bh = deps.stateRef.current.boardHeight;
     const rawPos = renderer.screenToBoard(e.clientX, e.clientY);
-    const tx = Math.max(0, Math.min(bw - 1, rawPos.x));
-    const ty = Math.max(0, Math.min(bh - 1, rawPos.y));
+    const { x: tx, y: ty } = rawPos;
     if (bw > 0 && bh > 0) {
       if (tx !== cellStroke.lastX || ty !== cellStroke.lastY) {
         cellStroke.movedCell = true;
       }
       const pts = cellStroke.cameraVersion === renderer.cameraVersion
-        ? rasterizeLine(cellStroke.lastX, cellStroke.lastY, tx, ty) : [{ x: tx, y: ty }];
+        ? strokeSegment(cellStroke.lastX, cellStroke.lastY, tx, ty, bw, bh) : [{ x: tx, y: ty }];
       cellStroke.cameraVersion = renderer.cameraVersion;
       cellStroke.lastX = tx;
       cellStroke.lastY = ty;
