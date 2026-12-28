@@ -659,6 +659,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             sqlx::query("DELETE FROM war_offers WHERE (sender=?1 OR recipient=?1) AND war_id IN
                 (SELECT war_id FROM war_roster WHERE alliance_id=?2)")
                 .bind(fid).bind(alliance_id).execute(&mut *tx).await.map_err(db_err)?;
+            crate::db::wars::invalidate_peace_demands(&mut tx, alliance_id, fid).await.map_err(db_err)?;
             recipient = Some(faction_id);
             notify_all(collect_faction_member_uids_ex(&mut *tx, faction_id).await?,
                 "盟主交代", "盟主の委譲により、自勢力が盟主になりました。".into());

@@ -991,3 +991,13 @@ pub(crate) async fn load_active_enemies_by_owners<'e>(
     }
     Ok(result)
 }
+
+/// 代表復帰で以前の同意が復活しないよう、委譲と同じTXで旧代表の草案を破棄する。
+pub(crate) async fn invalidate_peace_demands(
+    conn: &mut sqlx::SqliteConnection, alliance: i64, former: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM peace_demands WHERE offer_id IS NULL AND ?1 IN (own_rep,enemy_rep)
+        AND war_id IN (SELECT war_id FROM war_roster WHERE alliance_id=?2)")
+        .bind(former).bind(alliance).execute(conn).await?;
+    Ok(())
+}

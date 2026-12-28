@@ -2141,3 +2141,34 @@ async fn conference_requires_consent_and_applies_all_demands_together() {
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(),if paid==0 {4} else {0});
     }
 }
+
+#[tokio::test]
+async fn conference_transfer_back_requires_new_consent() {
+    let (state, addr, generation) = alliance_fixture().await;
+    sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+        .execute(&state.pool).await.unwrap();
+    let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let run = |token: &str, action| {
+        let client = if token == "tok_x" { "127.0.0.11:12345" } else { "127.0.0.12:12345" };
+        change_campaign(ConnectInfo(client.parse().unwrap()),State(state.clone()),auth_headers(token),Path(war),Json(action))
+    };
+    let propose = |id| WarAction::Convene {recipient:2, demands:vec![id]};
+    for id in [1,2] {
+        if id == 2 {
+            for (token, faction_id) in [("tok_x",3),("tok_z",1)] {
+                let transfer = AllianceAction::Transfer { alliance_id:1, faction_id, expected_member_id:None, expected_target_member_id:None };
+                assert_eq!(alliance_op(&state,addr,&generation,token,transfer).await.status(),StatusCode::OK);
+            }
+            assert_eq!(run("tok_x",propose(1)).await.status(),StatusCode::CONFLICT);
+        }
+        let demand = WarAction::Demand {recipient:2, terms:vec![crate::db::ceasefire_terms::CeasefireTermInput::PointTransfer {
+            from_faction_id:2,to_faction_id:1,amount:7
+        }]};
+        assert_eq!(run("tok_x",demand).await.status(),StatusCode::OK);
+        for (token, decision) in [("tok_x","adopt"),("tok_y","agree")] {
+            let action=serde_json::from_value(serde_json::json!({"action":"decide","demand_id":id,"decision":decision})).unwrap();
+            assert_eq!(run(token,action).await.status(),StatusCode::OK);
+        }
+    }
+    assert_eq!(run("tok_x",propose(2)).await.status(),StatusCode::OK);
+}
