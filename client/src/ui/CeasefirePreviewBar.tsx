@@ -86,6 +86,7 @@ export function CeasefirePreviewBar({
             pointUnit={pointUnit}
             compact
           />
+          {cessionCount > 2 && <div class="muted-note">割譲 {cessionCount} 件をすべて地図に表示中です。</div>}
           {cessionCount === 2 && (
             <div class="muted-note" style={{ marginTop: '2px' }}>
               ※ 領土交換: 1方向目は黄枠、2方向目は水色枠で表示しています。
