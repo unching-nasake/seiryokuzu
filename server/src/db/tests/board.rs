@@ -67,6 +67,26 @@ async fn build_new_board_in_memory_and_persist_board_in_tx_roundtrip() {
 }
 
 #[tokio::test]
+async fn protectorate_default_preserves_saved_rules_and_running_timer() {
+    let pool = init_memory_db().await.unwrap();
+    let defaults = load_game_rules(&pool).await.unwrap();
+    assert_eq!(defaults.protectorate_rejoin_cooldown_ticks, 100);
+    sqlx::query("INSERT INTO protectorate_cooldowns(season_id,faction_id,remaining_ticks) VALUES(1,2,17)")
+        .execute(&pool).await.unwrap();
+    let key = "protectorate_rejoin_cooldown_ticks";
+    let mut json = serde_json::to_value(defaults).unwrap();
+    json.as_object_mut().unwrap().remove(key);
+    for expected in [100, 50, 0] {
+        if expected != 100 { json[key] = serde_json::json!(expected); }
+        save_setting(&pool, "game_rules", &json.to_string()).await.unwrap();
+        assert_eq!(load_game_rules(&pool).await.unwrap().protectorate_rejoin_cooldown_ticks, expected);
+        let remaining: i64 = sqlx::query_scalar("SELECT remaining_ticks FROM protectorate_cooldowns WHERE season_id=1 AND faction_id=2")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 17);
+    }
+}
+
+#[tokio::test]
 async fn new_db_territory_defaults_do_not_override_saved_rules() {
     let pool = init_memory_db().await.unwrap();
     let defaults = load_game_rules(&pool).await.unwrap();
