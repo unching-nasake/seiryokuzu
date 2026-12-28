@@ -61,3 +61,5 @@ render(
   </AppErrorBoundary>,
   document.getElementById('app')!
 );
+// 静的依存を含めて初回描画が完了するまで HTML の復旧導線を残す。
+document.getElementById('startup')?.remove();

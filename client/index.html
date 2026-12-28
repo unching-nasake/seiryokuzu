@@ -21,7 +21,17 @@
     <title>勢力図</title>
   </head>
   <body>
+    <style>
+      #startup { position: fixed; inset: 0; display: grid; place-content: center; padding: 1.5rem;
+        font: 1rem/1.7 system-ui, sans-serif; background: #0d1828; color: #e2e8f0; text-align: center; }
+      #startup a { color: #7dd3fc; padding: .75rem; }
+    </style>
     <div id="app"></div>
+    <div id="startup" role="status">
+      <strong>勢力図を読み込んでいます</strong>
+      <p>画面が切り替わらない場合は、読み込みに失敗した可能性があります。</p>
+      <a href="">ページを再読み込み</a>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
