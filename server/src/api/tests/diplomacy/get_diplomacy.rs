@@ -157,7 +157,7 @@ async fn get_diplomacy_caches_public_data_and_invalidates_on_ceasefire_mutation(
             expected_war: Some((None, now.clone())),
             target_faction_id: 2,
             terms: Vec::new(),
-            counter_proposal_id: None,
+            terms_display_version: None, counter_proposal_id: None,
         }),
     )
     .await;

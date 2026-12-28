@@ -1016,7 +1016,7 @@ async fn conditional_cession_rechecks_third_party_encirclement_at_commit() {
             Json(api::CeasefireProposePayload {
                 expected_war: Some((None, "2026".into())),
                 target_faction_id: receiver,
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
                 terms: if mode == 1 {
                     vec![]
                 } else if mode == 2 {

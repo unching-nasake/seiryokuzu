@@ -9,6 +9,7 @@ pub struct CeasefireProposePayload {
     pub terms: Vec<crate::db::ceasefire_terms::CeasefireTermInput>,
     #[serde(default)]
     pub counter_proposal_id: Option<i64>,
+    pub terms_display_version: Option<u32>,
     // 当事者は確認済みの所属と宛先で固定。旧戦役行は war_id が NULL のことがある。
     #[serde(default)]
     pub expected_war: Option<(Option<i64>, String)>,
@@ -224,6 +225,25 @@ pub async fn propose_ceasefire(
     let has_terms = !final_terms.is_empty();
 
     let replaced_proposal_id = if let Some(counter_id) = counter_proposal_id {
+        // 逆方向の送信済み案も同時に置換するため、両方を同じ書込TXで確認する。
+        let originals: Vec<String> = match sqlx::query_scalar(
+            "SELECT terms_json FROM ceasefire_proposals WHERE season_id=?1 AND expires_tick>?2 AND
+             ((id=?3 AND from_faction_id=?4 AND to_faction_id=?5) OR
+              (from_faction_id=?5 AND to_faction_id=?4))")
+            .bind(season_id).bind(current_tick).bind(counter_id).bind(payload.target_faction_id).bind(op_fid)
+            .fetch_all(&mut *tx).await {
+                Ok(rows) => rows,
+                Err(e) => return api_internal_err("逆提案条件の取得失敗", e),
+            };
+        for raw in originals {
+            let terms = match crate::db::ceasefire_terms::parse_terms_json_strict(&raw) {
+                Ok(terms) => terms,
+                Err(msg) => return api_err(StatusCode::CONFLICT, msg),
+            };
+            if let Err(r) = ensure_ceasefire_terms_display_supported(&terms, payload.terms_display_version) {
+                return r;
+            }
+        }
         let deleted = match sqlx::query(
             "DELETE FROM ceasefire_proposals
              WHERE id = ? AND season_id = ? AND from_faction_id = ? AND to_faction_id = ?

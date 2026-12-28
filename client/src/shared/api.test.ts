@@ -89,6 +89,7 @@ describe('api client', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ target_faction_id: 4 });
     expect(fetchMock.mock.calls[1][0]).toBe('/api/diplomacy/ceasefire/propose-conditional');
     expect(fetchMock.mock.calls[2][0]).toBe('/api/diplomacy/ceasefire/propose-conditional');
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ counter_proposal_id: 77, terms_display_version: 3 });
     expect(fetchMock.mock.calls[3][0]).toBe('/api/diplomacy/ceasefire/10/respond');
     expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
       accept: true,

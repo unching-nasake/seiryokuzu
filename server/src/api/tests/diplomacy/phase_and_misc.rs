@@ -237,7 +237,7 @@ async fn preparation_phase_blocks_all_faction_and_diplomacy_mutations() {
                 expected_war: Some((None, now.clone())),
                 target_faction_id: fid_b,
                 terms: Vec::new(),
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await
@@ -754,7 +754,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             State(state.clone()),
             auth_headers("tok_st_a"),
             Json(CeasefireProposePayload {
-        expected_war: Some((None, now.clone())), target_faction_id: fid_b, terms: Vec::new(), counter_proposal_id: None }),
+        expected_war: Some((None, now.clone())), target_faction_id: fid_b, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -813,7 +813,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             State(state.clone()),
             auth_headers("tok_st_a"),
             Json(CeasefireProposePayload {
-        expected_war: Some((None, now.clone())), target_faction_id: fid_c, terms: Vec::new(), counter_proposal_id: None }),
+        expected_war: Some((None, now.clone())), target_faction_id: fid_c, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -957,7 +957,7 @@ async fn update_auto_paint_strategy_validation_and_war_end_resets() {
             State(state.clone()),
             auth_headers("tok_st_a"),
             Json(CeasefireProposePayload {
-        expected_war: Some((None, now.clone())), target_faction_id: fid_d, terms: Vec::new(), counter_proposal_id: None }),
+        expected_war: Some((None, now.clone())), target_faction_id: fid_d, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
         )
         .await
         .status(),
@@ -1200,7 +1200,7 @@ async fn freeze_during_write_lock_wait_rejects_dissolve_secession_settings_and_d
                 State(st),
                 auth_headers("tok_frz_la"),
                 Json(CeasefireProposePayload {
-            expected_war: None, target_faction_id: fid_b, terms: Vec::new(), counter_proposal_id: None }),
+            expected_war: None, target_faction_id: fid_b, terms: Vec::new(), terms_display_version: None, counter_proposal_id: None }),
             ).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

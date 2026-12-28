@@ -734,7 +734,7 @@ export const api = {
                 expected_war: options?.expected_war,
                 ...(options?.terms?.length ? { terms: options.terms } : {}),
                 ...(options?.counter_proposal_id != null
-                  ? { counter_proposal_id: options.counter_proposal_id }
+                  ? { counter_proposal_id: options.counter_proposal_id, terms_display_version: CEASEFIRE_TERMS_DISPLAY_VERSION }
                   : {}),
               }
             : { target_faction_id, expected_war: options?.expected_war }

@@ -1200,7 +1200,7 @@ async fn ceasefire_point_transfer_validation_and_detail_preview() {
                     to_faction_id: 1,
                     amount: 50,
                 }],
-                counter_proposal_id: None,
+                terms_display_version: None, counter_proposal_id: None,
             }),
         )
         .await,
