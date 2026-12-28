@@ -1,3 +1,4 @@
+import { MetadataStatus, type MetadataState } from './MetadataStatus';
 import { useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from '../useModalFocusTrap';
 import { getProtectorateIds, getSuzerainId, getWarCaptureStats, resolveWarSides, warCount } from '../../shared/diplomacy';
@@ -13,6 +14,9 @@ import { WarCaptureBar } from './WarCaptureBar';
 type DiplomacyTab = 'wars' | 'truces' | 'alliances' | 'protectorates' | 'protection';
 
 export interface DiplomacyModalProps {
+  factionState?: MetadataState;
+  onRetry?: () => void;
+  diplomacyState?: MetadataState;
   factions: FactionSummary[];
   diplomacy: DiplomacyState;
   onClose: () => void;
@@ -20,6 +24,7 @@ export interface DiplomacyModalProps {
 
 /** 全勢力の交戦状況・停戦状況・同盟・設立後保護期間をタブ分けして一覧表示する世界情勢モーダル */
 export function DiplomacyModal({
+  factionState = 'ready', onRetry, diplomacyState = 'ready',
   factions,
   diplomacy,
   onClose,
@@ -75,6 +80,8 @@ export function DiplomacyModal({
     return null;
   };
 
+  const tabState = (id: DiplomacyTab) => id === 'protection' ? factionState : diplomacyState;
+  const status = tabState(activeTab);
   const tabs: { id: DiplomacyTab; label: string; count: number }[] = [
     { id: 'wars', label: '戦争', count: activeWarCount },
     { id: 'truces', label: '停戦', count: allTruces.length },
@@ -116,12 +123,14 @@ export function DiplomacyModal({
                 onClick={() => setActiveTab(tab.id)}
               >
                 <span>{tab.label}</span>
-                <span class="notif-tab-count">({tab.count})</span>
+                <span class="notif-tab-count">({['ready', 'stale'].includes(tabState(tab.id)) ? tab.count : '—'})</span>
               </button>
             );
           })}
         </div>
 
+        <MetadataStatus name={activeTab === 'protection' ? '勢力情報' : '外交情報'} state={status} retry={onRetry} />
+        {(status === 'ready' || status === 'stale') && <>
         {activeTab === 'wars' && (
           <div id="diplomacy-panel-wars" role="tabpanel" aria-labelledby="diplomacy-tab-wars">
             <div class="section-title">全勢力の交戦状況</div>
@@ -381,6 +390,7 @@ export function DiplomacyModal({
             </div>
           </div>
         )}
+        </>}
       </div>
     </div>
   );

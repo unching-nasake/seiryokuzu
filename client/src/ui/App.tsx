@@ -1038,7 +1038,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     confirmedSettings,
     metadataError,
     registrationPolicyStatus,
-    diplomacyLoaded,
+    diplomacyLoaded, acceptedFactions, failedDiplomacy, failedFactions,
     refreshAlliance,
     acceptedDiplomacyGenRef,
     boardGenerationRef,
@@ -2691,6 +2691,9 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         myFaction={myFaction}
         diplomacy={diplomacy}
         diplomacyLoaded={diplomacyLoaded}
+        acceptedFactions={acceptedFactions}
+        failedDiplomacy={failedDiplomacy}
+        failedFactions={failedFactions}
         onOpenAlliance={() => {
           setFactionInitialTab('alliance');
           setModal('faction');

@@ -1,3 +1,4 @@
+import { MetadataStatus, type MetadataState } from './MetadataStatus';
 import {
   useCallback,
   useEffect,
@@ -85,6 +86,8 @@ function buildAllianceSnapshot(
 }
 
 export interface RankingModalProps {
+  factionState?: MetadataState;
+  onRetry?: () => void;
   onFactionSubscription?: (active: boolean) => void;
   factions: FactionSummary[];
   diplomacy?: DiplomacyState;
@@ -100,6 +103,7 @@ export interface RankingModalProps {
 }
 
 export function RankingModal({
+  factionState = 'ready', onRetry,
   factions,
   onFactionSubscription,
   diplomacy,
@@ -463,6 +467,7 @@ export function RankingModal({
           />
         </div>
 
+        {activeTab === 'factions' && <MetadataStatus name="勢力ランキング" state={factionState} retry={onRetry} />}
         {activeTab === 'factions' ? (
           <>
           <div class="table-scroll">
@@ -583,7 +588,7 @@ export function RankingModal({
                   <td>{f.member_count}</td>
                 </tr>
               ))}
-              {rankedFactions.length === 0 && (
+              {(factionState === 'ready' || factionState === 'stale') && rankedFactions.length === 0 && (
                 <tr>
                   <td colSpan={5} style={{ color: 'var(--text-muted)' }}>
                     {factions.length === 0

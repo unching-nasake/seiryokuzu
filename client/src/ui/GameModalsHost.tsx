@@ -1,3 +1,4 @@
+import { metadataState } from './modals/MetadataStatus';
 import type { SubscribeGeography } from './hooks/useProtectorateConnectivity';
 import type { ActionHelpTopic } from '../shared/protocol';
 import { BatchWarActor, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
@@ -77,6 +78,9 @@ export interface GameModalsHostProps {
   myFaction: FactionSummary | undefined;
   diplomacy: DiplomacyState;
   diplomacyLoaded?: boolean;
+  acceptedFactions?: string | null;
+  failedDiplomacy?: string | null;
+  failedFactions?: string | null;
   onOpenAlliance: () => void;
   onOpenPoints?: () => void;
   factionInitialTab: FactionModalTab | undefined;
@@ -296,7 +300,7 @@ export function GameModalsHost({
   factionMap,
   myFaction,
   diplomacy,
-  diplomacyLoaded = true,
+  diplomacyLoaded = true, acceptedFactions, failedDiplomacy, failedFactions,
   onOpenAlliance,
   onOpenPoints,
   factionInitialTab,
@@ -478,6 +482,17 @@ export function GameModalsHost({
     lastTrackedSelectionRef.current = selectedCell;
     factionCreateSelectionEpochRef.current += 1;
   }
+
+  const board = String(season.season_id) + ':' + season.map_generation;
+  const worldReady = diplomacyLoaded && season.map_generation != null &&
+    diplomacy.season_id === season.season_id && diplomacy.map_generation === season.map_generation;
+  const first = factions[0];
+  const listBoard = (factions as typeof factions & { boardGeneration?: string }).boardGeneration ??
+    (first ? String(first.season_id) + ':' + first.map_generation : acceptedFactions);
+  const listReady = season.map_generation != null && acceptedFactions === board && listBoard === board;
+  const currentFactions = listReady ? factions : [];
+  const worldState = metadataState(worldReady, failedDiplomacy === board);
+  const rankingState = metadataState(listReady, failedFactions === board);
 
   return (
     <>
@@ -717,16 +732,21 @@ export function GameModalsHost({
       )}
       {modal === 'diplomacy' && (
         <LazyDiplomacyModal
-          factions={factions}
+          onRetry={forceRefreshMetadata}
+          diplomacyState={worldState}
+          factionState={rankingState}
+          factions={currentFactions}
           diplomacy={diplomacy}
           onClose={() => setModal(null)}
         />
       )}
       {modal === 'ranking' && (
         <LazyRankingModal
+          onRetry={forceRefreshMetadata}
+          factionState={rankingState}
           onFactionSubscription={onFactionSubscription}
-          factions={factions}
-          diplomacy={diplomacy}
+          factions={currentFactions}
+          diplomacy={worldReady ? diplomacy : undefined}
           phase={season.phase}
           seasonId={season.season_number ?? season.season_id}
           apiSeasonId={season.season_id}

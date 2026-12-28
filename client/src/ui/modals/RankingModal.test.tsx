@@ -76,6 +76,7 @@ describe('RankingModal', () => {
   const renderModal = (
     props: {
       onFactionSubscription?: (active: boolean) => void;
+      factionState?: 'waiting' | 'failed' | 'ready' | 'stale';
       factions?: FactionSummary[];
       phase?: SeasonPhase;
       seasonId?: number;
@@ -87,6 +88,7 @@ describe('RankingModal', () => {
     render(
       <RankingModal
         onFactionSubscription={props.onFactionSubscription}
+        factionState={props.factionState}
         factions={props.factions ?? SAMPLE_FACTIONS}
         phase={props.phase ?? 'active'}
         seasonId={props.seasonId ?? 1}
@@ -98,6 +100,15 @@ describe('RankingModal', () => {
       container as unknown as Element
     );
   };
+
+  it('未取得・失敗時は空の勢力ランキングを確定表示しない', () => {
+    for (const factionState of ['waiting', 'failed', 'ready', 'stale'] as const) {
+      renderModal({ factions: [], factionState });
+      expect(container.textContent.includes('まだ勢力が登録されていません')).toBe(
+        factionState === 'ready' || factionState === 'stale');
+      if (factionState === 'stale') expect(container.textContent).toContain('前回取得');
+    }
+  });
 
   const clickTab = async (label: string) => {
     const btn = container.findButtons().find((b) => b.textContent === label);

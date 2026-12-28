@@ -353,6 +353,14 @@ export function useMetadataSync({
   const registrationPolicyReadyRef = useRef(false);
   const [diplomacyLoaded, setDiplomacyLoaded] = useState(false);
   const diplomacyLoadedRef = useRef(false);
+  const [diplomacyBoard, setDiplomacyBoard] = useState<string | null>(null);
+  const [acceptedFactions, setAcceptedFactions] = useState<string | null>(null);
+  const [failedDiplomacy, setFailedDiplomacy] = useState<string | null>(null);
+  const [failedFactions, setFailedFactions] = useState<string | null>(null);
+  const currentBoardKey = () => {
+    const { season_id, map_generation } = stateRef.current.season;
+    return String(season_id) + ':' + map_generation;
+  };
   const metadataRetryTimerRef = useRef<number | null>(null);
   const metadataRetryCountRef = useRef(0);
   const userInitRetryTimerRef = useRef<number | null>(null);
@@ -1051,6 +1059,9 @@ export function useMetadataSync({
   const applyDiplomacyResponse = useCallback(
     (raw: DiplomacyState, gen: number, seqAtStart: number, publicPreviewOnly = false) => {
       if (gen !== diplomacyGenRef.current) return;
+      const season = stateRef.current.season;
+      if (season.map_generation != null && raw.map_generation != null &&
+          (season.season_id !== raw.season_id || season.map_generation !== raw.map_generation)) return;
       const incomingClock = extractDiplomacyClock(raw);
       const currentClock = extractDiplomacyClock(stateRef.current.diplomacy);
       if (incomingClock && compareDiplomacyClock(currentClock, incomingClock) === 'stale') {
@@ -1075,6 +1086,8 @@ export function useMetadataSync({
       stateRef.current = { ...stateRef.current, diplomacy: d };
       acceptedDiplomacyGenRef.current = gen;
       setDiplomacy(d);
+      setDiplomacyBoard(String(d.season_id) + ':' + d.map_generation);
+      setFailedDiplomacy(null);
       if (!diplomacyLoadedRef.current) {
         diplomacyLoadedRef.current = true;
         setDiplomacyLoaded(true);
@@ -1174,6 +1187,8 @@ export function useMetadataSync({
       return;
     }
     pendingFactionsRef.current = null;
+    setAcceptedFactions(key);
+    setFailedFactions(null);
     detailsAppliedRef.current = true;
     listFactionsFailedRef.current = false;
     factionRetryCountRef.current = 0;
@@ -1186,6 +1201,7 @@ export function useMetadataSync({
   const noteFactionBoard = useCallback((generation: string | null | undefined) => {
     if (generation === undefined || (boardGenerationRef.current !== undefined &&
         generation !== boardGenerationRef.current)) {
+      setAcceptedFactions(null);
       detailsAppliedRef.current = false;
       factionRetryCountRef.current = 0;
     }
@@ -1201,6 +1217,7 @@ export function useMetadataSync({
 
   // シーズン取得が成功しても詳細一覧だけが失敗することがある。WS 由来の予約と集約する。
   const retryFactionDetails = useCallback(() => {
+    setFailedFactions(currentBoardKey());
     listFactionsFailedRef.current = true;
     if (detailsAppliedRef.current !== false || unmountedRef.current || listFactionsTimerRef.current !== null ||
         factionRetryTimerRef.current !== undefined || factionRetryCountRef.current >= 4) return;
@@ -1372,12 +1389,14 @@ export function useMetadataSync({
             applyPendingFactions();
           }
         }
+        if (result.status === 'rejected' && dGen === diplomacyGenRef.current) setFailedDiplomacy(currentBoardKey());
         if (pendingDiplomacy.current === dGen) pendingDiplomacy.current = -1;
         return result;
       });
       const [[factionsRes], diplomacyRes] = await Promise.all([factionsResult, diplomacyReady, meReady]);
       if (gen !== refreshGenRef.current) return;
       if (factionsRes.status === 'rejected') {
+        if (fGen === listFactionsGenRef.current) setFailedFactions(currentBoardKey());
         anyCriticalFailure = true;
       }
 
@@ -1654,6 +1673,7 @@ export function useMetadataSync({
       applyDiplomacyResponse(d, gen, seqAtStart);
       if (gen === diplomacyGenRef.current) pointRequestRetries.current = 0;
     } catch (error) {
+      if (gen === diplomacyGenRef.current) setFailedDiplomacy(currentBoardKey());
       if (error instanceof ApiError && error.status > 0 && error.status < 500 && ![408, 429].includes(error.status)) return;
       if (pointRequestRetries.current > 0 && gen === diplomacyGenRef.current &&
           !unmountedRef.current && diplomacyTimerRef.current === null) {
@@ -1739,7 +1759,8 @@ export function useMetadataSync({
     confirmedSettings,
     metadataError,
     registrationPolicyStatus,
-    diplomacyLoaded,
+    diplomacyLoaded: diplomacyLoaded && diplomacyBoard === currentBoardKey(),
+    acceptedFactions, failedDiplomacy, failedFactions,
     refreshMetadata,
     forceRefreshMetadata,
     cancelPendingMetadataRefresh,

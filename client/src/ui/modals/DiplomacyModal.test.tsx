@@ -230,3 +230,19 @@ it('戦争タブを開いたまま途中加盟・防衛参戦・候補の脱退�
   show(false);
   expect(root.textContent).not.toContain('参戦可能性国');
 });
+
+it('未取得・失敗・有効な空一覧・前回値を区別する', () => {
+  const retry = vi.fn();
+  for (const status of ['waiting', 'failed', 'ready', 'stale'] as const) {
+    const diplomacy = status === 'ready' ? { ...sampleDiplomacy, wars: [], campaigns: [] } : sampleDiplomacy;
+    act(() => render(<DiplomacyModal diplomacyState={status} factions={factions} diplomacy={diplomacy}
+      onRetry={retry} onClose={vi.fn()} />, root as unknown as Element));
+    expect(root.textContent.includes('戦争はありません')).toBe(status === 'ready');
+    if (status === 'failed') {
+      expect(root.textContent).toContain('取得できません');
+      root.findButtons().find(b => b.textContent === '再試行')!.click();
+      expect(retry).toHaveBeenCalledOnce();
+    }
+    if (status === 'stale') expect(root.textContent).toContain('前回取得');
+  }
+});
