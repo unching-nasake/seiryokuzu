@@ -181,6 +181,7 @@ export function FactionModal({
   const detailGenRef = useRef(0);
   const detailRunning = useRef(false);
   const pointsPending = useRef(false);
+  const [balancePending, setBalancePending] = useState(false);
   const geographyPending = useRef(false);
   const geographyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextGeography = useRef(0);
@@ -250,7 +251,7 @@ export function FactionModal({
   }, [myFactionId]);
 
   // 勢力詳細取得に世代番号を導入し、factions 更新ごとの不要な再フェッチとレース上書きを防止する
-  const loadFactionDetail = useCallback(async (fid: number, silent = false) => {
+  const loadFactionDetail = useCallback(async (fid: number, silent = false, hasDetail = false) => {
     if (!mountedRef.current || currentFactionRef.current !== fid) return;
     const gen = ++detailGenRef.current;
     pointsPending.current = false;
@@ -265,7 +266,8 @@ export function FactionModal({
       setDetailFailure(null);
       return;
     }
-    const showLoading = !silent || detailRef.current?.id !== fid;
+    const showLoading = !hasDetail && (!silent || detailRef.current?.id !== fid);
+    let received = false;
     if (showLoading) {
       setDetailLoading(true);
       setDetailFailure(null);
@@ -274,8 +276,12 @@ export function FactionModal({
       for (let attempt = 0; current() && !pointsPending.current; attempt++) {
         try {
           const d = await api.getFactionDetail(fid);
-          if (!current() || pointsPending.current) return;
-          setDetail(d);
+          if (!current() || d.id !== fid) return;
+          // 取得中にポイントだけが変わった場合も勢力名・役職・タブは利用可能にする。
+          received = true;
+          setBalancePending(pointsPending.current);
+          if (!pointsPending.current || showLoading) setDetail(d);
+          setDetailLoading(false);
           setDetailFailure(null);
           return;
         } catch (err) {
@@ -300,7 +306,7 @@ export function FactionModal({
       if (current()) {
         detailRunning.current = false;
         if (pointsPending.current) {
-          void loadFactionDetail(fid, true);
+          void loadFactionDetail(fid, true, received || hasDetail);
           return;
         }
         setDetailLoading(false);
@@ -382,6 +388,7 @@ export function FactionModal({
       }
     } else if (pointsChanged && myFactionId > 0) {
       // 再接続や権限変更は即時に世代を進め、ポイント通知だけは処理中の末尾に集約する。
+      setBalancePending(true);
       if (detailRunning.current) pointsPending.current = true;
       else void loadFactionDetail(myFactionId, true);
     }
@@ -655,6 +662,7 @@ export function FactionModal({
                   {Math.max(0, initialCoreQuota - detail.initial_core_used)} マス
                 </div>
                 {(() => {
+                  if (balancePending) return <small role="status">{detailError ? 'ポイント残高は未確認です' : 'ポイント残高を更新中…'}</small>;
                   const pts = detail.points ?? 0;
                   const net = detail.settlement_net ?? 0;
                   const interval =
@@ -974,6 +982,7 @@ export function FactionModal({
             )}
 
             {factionTab === 'points' && (
+              <div hidden={balancePending}>
               <FactionPointsPanel
                 isPointsOwnerCurrent={isPointsOwnerCurrent}
                 actor={user}
@@ -1002,6 +1011,7 @@ export function FactionModal({
                 onRefresh={onRefresh}
                 onToast={onToast}
               />
+              </div>
             )}
 
             {factionTab === 'alliance' && (

@@ -462,10 +462,28 @@ it('開発・送金は当事者だけ詳細を更新し、連続通知を末尾�
   };
   const get = vi.spyOn(api, 'getFactionDetail').mockResolvedValue(detail(2, '最新'));
   try {
+    let release!: (d: FactionDetail) => void;
+    for (let i = 0; i < 4; i++) get.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     await draw();
+    for (let i = 0; i < 3; i++) {
+      await notify([2], 2);
+      await notify([2], 2);
+      expect(get).toHaveBeenCalledTimes(i + 1);
+      await act(async () => { release({ ...detail(2, '管理対象'), points: 777 }); });
+      if (i < 2) {
+        expect(doc.body.textContent).toContain('管理対象');
+        expect(doc.body.textContent).toContain('ポイント残高を更新中');
+        expect(doc.body.textContent).not.toContain('777');
+      }
+    }
+    expect(get).toHaveBeenCalledTimes(4);
+    await act(async () => { release({ ...detail(2, '最新'), points: 123 }); });
+    expect(doc.body.textContent).toContain('最新');
+    expect(doc.body.textContent).toContain('123');
+    expect(doc.body.textContent).not.toContain('ポイント残高を更新中');
     get.mockClear();
     for (let i = 0; i < 15; i++) await notify([1], 1);
-    expect(list).toHaveBeenCalledTimes(15);
+    expect(list).toHaveBeenCalledTimes(21);
     expect(get).not.toHaveBeenCalled();
     let finish!: (d: FactionDetail) => void;
     get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
