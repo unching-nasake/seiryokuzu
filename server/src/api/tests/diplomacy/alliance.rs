@@ -2148,6 +2148,12 @@ async fn conference_requires_consent_and_applies_all_demands_together() {
         assert_eq!(points[0]-points[1],paid);
         assert_eq!(points[2]-points[1],paid);
         assert_eq!(points[1]-points[3],2*paid);
+        if paid > 0 {
+            sqlx::query("UPDATE factions SET name='改名後' WHERE id=3").execute(&state.pool).await.unwrap();
+            let log:String=sqlx::query_scalar("SELECT summary FROM player_logs WHERE summary LIKE '停戦条件：支払%' AND target_faction_id=3")
+                .fetch_one(&state.pool).await.unwrap();
+            assert!(log.contains("tok_z") && log.contains("D"), "{log}");
+        }
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM diplomacy_wars").fetch_one(&state.pool).await.unwrap(),if paid==0 {4} else {0});
     }
 }

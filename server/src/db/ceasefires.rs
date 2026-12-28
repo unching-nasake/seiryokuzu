@@ -529,13 +529,28 @@ pub async fn advance_at_tick_with_plans(
                             }
                         }
 
+                        // 署名した代表以外も、発効時点の名前を一度の問い合わせで固定する。
+                        let mut ids = std::collections::BTreeSet::new();
+                        for c in &cessions { ids.extend([c.from_faction_id, c.to_faction_id]); }
+                        for r in &releases { ids.extend([r.suzerain_faction_id, r.protectorate_faction_id]); }
+                        for p in &point_transfer { ids.extend([p.from_faction_id, p.to_faction_id]); }
+                        if let Some((s,p)) = formed_protectorate { ids.extend([s,p]); }
+                        ids.remove(&a);
+                        ids.remove(&b);
+                        let mut names = std::collections::HashMap::new();
+                        if !ids.is_empty() {
+                            let rows: Vec<(i64,String)> = sqlx::query_as(
+                                "SELECT id,name FROM factions WHERE season_id=? AND id IN (SELECT value FROM json_each(?))")
+                                .bind(season).bind(serde_json::json!(ids).to_string()).fetch_all(&mut **tx).await?;
+                            names.extend(rows);
+                        }
                         let fname_of = |fid: i64| -> String {
                             if fid == a {
                                 left.clone()
                             } else if fid == b {
                                 right.clone()
                             } else {
-                                format!("勢力#{fid}")
+                                names.get(&fid).cloned().unwrap_or_else(|| format!("勢力#{fid}"))
                             }
                         };
                         let mut applied_parts = Vec::new();
@@ -544,6 +559,8 @@ pub async fn advance_at_tick_with_plans(
                                 continue;
                             }
                             let ces_payload = serde_json::json!({
+                                "from_name": fname_of(ces.from_faction_id),
+                                "to_name": fname_of(ces.to_faction_id),
                                 "from_faction_id": ces.from_faction_id,
                                 "to_faction_id": ces.to_faction_id,
                                 "cell_count": ces.ceded_cell_count,
@@ -608,11 +625,12 @@ pub async fn advance_at_tick_with_plans(
                             prot_changed = true;
                             released_suzerains.push(rel.suzerain_faction_id);
                             let suz_name = fname_of(rel.suzerain_faction_id);
+                            let subject_name = names.get(&rel.protectorate_faction_id).unwrap_or(&rel.protectorate_name);
                             let end_payload = serde_json::json!({
                                 "suzerain_faction_id": rel.suzerain_faction_id,
                                 "protectorate_faction_id": rel.protectorate_faction_id,
                                 "suzerain_name": suz_name,
-                                "protectorate_name": rel.protectorate_name,
+                                "protectorate_name": subject_name,
                                 "reason": "ceasefire_release",
                             });
                             super::timelapse_diplomacy::record_timelapse_event_in_tx(
@@ -628,7 +646,7 @@ pub async fn advance_at_tick_with_plans(
                             .await?;
                             let rel_log = format!(
                                 "停戦条件：保護解除 宗主「{suz_name}」／「{}」",
-                                rel.protectorate_name
+                                subject_name
                             );
                             super::insert_player_log(
                                 &mut **tx,
@@ -660,7 +678,7 @@ pub async fn advance_at_tick_with_plans(
                                     protectorate_changed: true,
                                 });
                             }
-                            applied_parts.push(format!("{}の保護解除", rel.protectorate_name));
+                            applied_parts.push(format!("{}の保護解除", subject_name));
                         }
 
                         if let Some((suz, prot)) = formed_protectorate {
