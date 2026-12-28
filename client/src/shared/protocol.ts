@@ -1262,7 +1262,7 @@ export interface PeaceDemand {
 export type WarAction =
   | { action: 'conference' }
   | { action: 'demand'; recipient: number; terms: CeasefireTermInput[] }
-  | { action: 'decide'; demand_id: number; decision: 'adopt' | 'drop' | 'agree' | 'refuse' | 'withdraw' }
+  | { action: 'decide'; demand_id: number; decision: 'adopt' | 'drop' | 'agree' | 'revoke' | 'refuse' | 'withdraw' }
   | { action: 'convene'; recipient: number; demands: number[] }
   | { action: 'join'; expected_immediate?: number[]; expected_waiting?: number[] }
   | { action: 'propose' }

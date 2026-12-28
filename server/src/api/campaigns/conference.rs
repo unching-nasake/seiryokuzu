@@ -10,6 +10,7 @@ pub enum Decision {
     Drop,
     Agree,
     Refuse,
+    Revoke,
     Withdraw,
 }
 
@@ -138,7 +139,11 @@ pub(super) async fn decide(
             "UPDATE peace_demands SET agreed=1 WHERE id=?",
             "対象国が同意しました",
         ),
-        Decision::Refuse if fid == d.target && d.adopted => (
+        Decision::Revoke if fid == d.target && d.adopted && d.agreed => (
+            "UPDATE peace_demands SET agreed=0 WHERE id=?",
+            "対象国が同意を撤回しました",
+        ),
+        Decision::Refuse if fid == d.target && d.adopted && !d.agreed => (
             "DELETE FROM peace_demands WHERE id=?",
             "対象国が要求を拒否しました",
         ),
@@ -293,4 +298,17 @@ fn conference_rejects_conflicting_terms() {
     assert!(validate_bundle(&[form.clone(), release.clone()]).is_ok());
     assert!(validate_bundle(&[form.clone(), form]).is_err());
     assert!(validate_bundle(&[release.clone(), release]).is_err());
+}
+
+#[tokio::test]
+async fn conference_refusal_and_withdrawal_remove_demand() {
+    let pool = crate::db::init_memory_db().await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    for (fid, decision) in [(1,Decision::Withdraw),(2,Decision::Refuse)] {
+        let id = sqlx::query("INSERT INTO peace_demands(war_id,author,target,own_rep,enemy_rep,terms_json,adopted) VALUES(1,1,2,1,2,'[]',1)")
+            .execute(&mut *conn).await.unwrap().last_insert_rowid();
+        let row = Demand { id, author:1, target:2, own_rep:1, enemy_rep:2, adopted:true, agreed:false, offer_id:None, terms:vec![] };
+        decide(&mut conn,&[row],id,fid,decision).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM peace_demands").fetch_one(&mut *conn).await.unwrap(),0);
+    }
 }

@@ -96,7 +96,7 @@ export function PeaceConference({actor, pointUnit = DEFAULT_POINT_UNIT, war, nam
           {fid === d.author && button('withdraw','取り下げ')}
           {fid === d.own_rep && (d.adopted ? button('drop','採用取消') : button('adopt','採用'))}
           {fid === d.target && d.adopted && !d.agreed && button('agree','この内容に同意')}
-          {fid === d.target && d.adopted && button('refuse',d.agreed ? '同意撤回' : '拒否')}
+          {fid === d.target && d.adopted && (d.agreed ? button('revoke','同意撤回') : button('refuse','拒否'))}
         </div>}
       </div>;
     })}

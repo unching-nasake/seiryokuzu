@@ -2122,7 +2122,11 @@ async fn conference_requires_consent_and_applies_all_demands_together() {
             assert_eq!(run("tok_x",propose()).await.status(),StatusCode::CONFLICT);
             assert_eq!(run("tok_d",decide(id,"agree")).await.status(),StatusCode::OK);
         }
+        assert_eq!(run("tok_d",decide(1,"revoke")).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_x",propose()).await.status(),StatusCode::CONFLICT);
+        assert_eq!(run("tok_d",decide(1,"agree")).await.status(),StatusCode::OK);
         assert_eq!(run("tok_x",propose()).await.status(),StatusCode::OK);
+        assert_eq!(run("tok_d",decide(1,"revoke")).await.status(),StatusCode::CONFLICT);
         assert_eq!(run("tok_z",decide(1,"withdraw")).await.status(),StatusCode::CONFLICT);
         let raw:String=sqlx::query_scalar("SELECT terms_json FROM war_offers").fetch_one(&state.pool).await.unwrap();
         let version=crate::db::ceasefire_terms::terms_version_token(&raw);
