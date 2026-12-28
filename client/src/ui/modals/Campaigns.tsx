@@ -463,10 +463,6 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
           <button class="btn btn-primary" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:true},name(offer.from)+" との停戦です。"+cease)}>承認</button>}{' '}
           <button class="btn" disabled={disabled} onClick={() => act({action:'respond',offer_id:offer.id,accept:false})}>拒否</button>
         </div>)}
-        {[...(representatives.get(fid!) ?? [])].filter(id => !incoming.some(o => o.from === id)
-          && !outgoing.some(o => o.to === id)
-          && !c.schedules?.some(p => (p.from === fid && p.to === id) || (p.to === fid && p.from === id))).map(id =>
-            <button key={id} class="btn" disabled={disabled} onClick={() => onPropose ? onPropose(id, c.id) : act({action:'propose_to',recipient:id},name(id)+' との停戦です。'+cease+' 提案しますか？')}>{name(id)} に一括停戦を提案</button>)}
       </>}
     </section>;
   })}</>;
