@@ -1,15 +1,20 @@
 import { render } from 'preact';
+import { act } from 'preact/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FakeDocument } from '../testFakeDom';
 import { useMapPreferences } from './useMapPreferences';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it('複数選択の同盟・保護国支援は初回オンで、再マウント後も最後の選択を保つ', () => {
+it.each(['未保存', '破損', '保存失敗'])('複数選択の支援は同じ画面ですぐ反映し、再マウント時は保存値を使う（%s）', (scenario) => {
   const values = new Map<string, string>();
+  if (scenario === '破損') values.set('seiryokuzu_multi_support', 'invalid');
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, value),
+    setItem: (key: string, value: string) => {
+      if (scenario === '保存失敗') throw new Error('storage unavailable');
+      values.set(key, value);
+    },
   });
   vi.stubGlobal('document', new FakeDocument());
   const container = document.createElement('div');
@@ -22,10 +27,11 @@ it('複数選択の同盟・保護国支援は初回オンで、再マウント�
   render(<Probe />, container);
   expect(prefs.multiSupport).toBe(true);
   for (const enabled of [false, true]) {
-    prefs.handleToggleMultiSupport(enabled);
+    act(() => prefs.handleToggleMultiSupport(enabled));
+    expect(prefs.multiSupport).toBe(enabled);
     render(null, container);
     render(<Probe />, container);
-    expect(prefs.multiSupport).toBe(enabled);
+    expect(prefs.multiSupport).toBe(scenario === '保存失敗' ? true : enabled);
   }
   render(null, container);
 });

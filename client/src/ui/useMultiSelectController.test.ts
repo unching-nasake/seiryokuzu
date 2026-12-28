@@ -5,7 +5,8 @@ import { act } from 'preact/test-utils';
 import { FakeDocument } from './testFakeDom';
 import { describe, expect, it, vi } from 'vitest';
 import { buildWarAdjacencyMap } from '../shared/encirclement';
-import { DEFAULT_COST_CONFIG } from '../shared/multiPaint';
+import { DEFAULT_COST_CONFIG, planMultiSelectExecution } from '../shared/multiPaint';
+import { useMapPreferences } from './hooks/useMapPreferences';
 import {
   CELL_BYTES,
   FALLBACK_PATCH_STRIDE,
@@ -944,6 +945,85 @@ it('塗れないマスがある場合は150msで再見積を送り、最新の�
     expect(controller.multiSelectPlanPending).toBe(false);
     act(() => controller.removeSkippedFromMultiSelect());
     expect(controller.multiSelectCells.size).toBe(0);
+  } finally {
+    render(null, host);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('保存した複数選択の支援設定（%s）を初回見積と一括送信の両方に使う', async (enabled) => {
+  vi.useFakeTimers();
+  vi.stubGlobal('document', new FakeDocument());
+  vi.stubGlobal('window', { setTimeout, clearTimeout });
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => key === 'seiryokuzu_multi_support' ? (enabled ? '1' : '0') : null,
+  });
+  const host = document.createElement('div');
+  const buffers = createBoardBuffers(10, 10);
+  setBoardCell(buffers.rawCells, 10, 0, 1, { terrain: 1, factionId: 1, layers: 1, isCore: true });
+  setBoardCell(buffers.rawCells, 10, 1, 1, { terrain: 1, factionId: 0 });
+  // 単発・自動塗りは逆の設定にして、複数選択への混入を検出する。
+  const user = {
+    id: 10, faction_id: 1, ap: 50, permissions: { can_recolor: true },
+    auto_paint_targets: { rects: [], cells: [], alliance_support: !enabled },
+  };
+  const state = {
+    user, boardWidth: 10, boardHeight: 10, actionMode: 0, selectedColorId: 1, paintColorId: null,
+    singleSupport: !enabled, multiSupport: undefined as boolean | undefined,
+    factions: [{ id: 1, initial_core_used: 0 }, { id: 3, initial_core_used: 0 }],
+    diplomacy: { wars: [], truces: [], alliances: [{ id: 1, members: [1, 3] }] },
+    myWarSet: new Set<number>(),
+    season: { season_id: 1, phase: 'active', cost_config: DEFAULT_COST_CONFIG, game_rules: { max_layers: 10 } },
+  };
+  type PlannerArgs = Parameters<typeof planMultiSelectExecution>;
+  type Request = Omit<PlannerArgs[3], 'warFactionIds'> & {
+    type: string; requestId: number; cells: PlannerArgs[2]; warFactionIds: number[];
+  };
+  const requests: Request[] = [];
+  const actions: { type: string; actionId: number; disableAllianceSupport?: boolean }[] = [];
+  let controller!: ReturnType<typeof useMultiSelectController>;
+  const deps = {
+    user, factions: state.factions, actionMode: 0, selectedColorId: 1, seasonPhase: 'active',
+    seasonCostConfig: DEFAULT_COST_CONFIG, maxLayers: 10, stateRef: { current: state },
+    buffersRef: { current: buffers }, discountDebtVersionRef: { current: 0 },
+    logicWorkerRef: { current: { postMessage(msg: Request) {
+      if (msg.type === 'planMultiSelect') requests.push(msg);
+    } } },
+    netWorkerRef: { current: { postMessage(msg: (typeof actions)[number]) {
+      if (msg.type !== 'sendAction') return;
+      actions.push(msg);
+      const waiters = controller.batchActionWaitersRef.current;
+      waiters.get(msg.actionId)?.({ kind: 'ok', ap: 49, costAp: 1 });
+      waiters.delete(msg.actionId);
+    } } },
+    wsConnectedRef: { current: true }, boardSyncedRef: { current: true }, wsGenRef: { current: 1 },
+    sentActionQueueRef: { current: [] }, nextActionIdRef: { current: 1 },
+    timelapseModeRef: { current: false }, autoPaintEditActiveRef: { current: false },
+    unmountedRef: { current: false }, selectedInfoRef: { current: null },
+    notifyInspectListeners: vi.fn(), setSelectedCell: vi.fn(), setEyedropperActive: vi.fn(),
+    setPaintPaletteOpen: vi.fn(), requestOverlayRedraw: vi.fn(), refreshFactionsNow: vi.fn(), addToast: vi.fn(),
+  };
+  function Host() {
+    state.multiSupport = useMapPreferences().multiSupport;
+    controller = useMultiSelectController(deps as unknown as UseMultiSelectControllerDeps);
+    return null;
+  }
+  try {
+    act(() => render(h(Host, {}), host));
+    act(() => controller.enterMultiSelectMode());
+    act(() => { controller.addMultiSelectCells([{ x: 1, y: 1 }]); });
+    vi.advanceTimersByTime(200);
+    const first = requests[0];
+    expect(first.support?.allies[0]).toEqual(enabled ? [3] : []);
+    const plan = planMultiSelectExecution(buffers.rawCells, 10, first.cells, {
+      ...first, warFactionIds: new Set(first.warFactionIds),
+    }, () => 1);
+    act(() => { expect(controller.applyMultiSelectPlanResult(first.requestId, plan)).toBe(true); });
+    await controller.runMultiSelectBatch(plan, { mode: 0, colorId: 1, approvedWarFactionIds: new Set() });
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ x: 1, y: 1, mode: 0 });
+    expect(actions[0].disableAllianceSupport).toBe(enabled ? undefined : true);
   } finally {
     render(null, host);
     vi.unstubAllGlobals();
