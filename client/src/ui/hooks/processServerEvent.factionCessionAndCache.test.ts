@@ -905,6 +905,16 @@ describe('processServerEvent (faction, cession & cache)', () => {
     expect(clearCellMetaCacheSpy).toHaveBeenCalledTimes(3);
   });
 
+  it('加入禁止の発効による戦況再取得は第三国の開戦確認を維持し、解散で解除する', () => {
+    const deps = createMockDeps();
+    processServerEvent({ type: 'campaign_changed' }, deps);
+    expect(deps.setPendingWar).not.toHaveBeenCalled();
+    processServerEvent({ type: 'alliance_changed', scope_changed: false }, deps);
+    expect(deps.setPendingWar).not.toHaveBeenCalled();
+    processServerEvent({ type: 'alliance_changed' }, deps);
+    expect(deps.setPendingWar).toHaveBeenCalledWith(null);
+  });
+
   it('加盟申請の更新では開戦確認と盤面キャッシュを維持し、加盟成立で失効させる', () => {
     const deps = createMockDeps();
     clearCellMetaCacheSpy.mockClear();

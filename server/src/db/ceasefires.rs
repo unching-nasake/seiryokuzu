@@ -52,6 +52,7 @@ pub struct Notice {
     pub expired_offer: Option<(i64, i64)>,
     pub protectorate_changed: bool,
     pub alliance_changed: bool,
+    pub ban_changed: bool,
 }
 
 // DB・WS・Push が共通で使う通知を、配信前に署名勢力とその他の参戦国に分ける。
@@ -61,7 +62,7 @@ async fn notify_failure(
 ) -> Result<(), sqlx::Error> {
     let failure = |users, body| Notice {
         war_ended: false, users, title: "停戦条件不成立", body,
-        pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false,
+        pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false, ban_changed: false,
     };
     if let Some((a,b)) = signers {
         let private: Vec<i64> = sqlx::query_scalar(
@@ -614,7 +615,7 @@ pub async fn advance_at_tick_with_plans(
                                         notices.push(Notice {
                                             war_ended: false, users: members, title: "同盟解散",
                                             body: format!("所属していた同盟「{alliance_name}」が解散しました。"),
-                                            pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false,
+                                            pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false, ban_changed: false,
                                         });
                                     }
                                     sqlx::query("DELETE FROM alliance_members WHERE season_id=? AND alliance_id=?")
@@ -701,7 +702,7 @@ pub async fn advance_at_tick_with_plans(
                                     body: rel_log,
                                     pair: None,
                                     expired_offer: None,
-                                    protectorate_changed: true, alliance_changed: false,
+                                    protectorate_changed: true, alliance_changed: false, ban_changed: false,
                                 });
                             }
                             applied_parts.push(format!("{}の保護解除", rel.protectorate_name));
@@ -905,7 +906,7 @@ pub async fn advance_at_tick_with_plans(
                                 notices.push(Notice {
                                     war_ended: false, users: others, title: "条件付き一括停戦発効",
                                     body: format!("戦争#{war} 一括停戦発効"), pair: None, expired_offer: None,
-                                    protectorate_changed: false, alliance_changed: false,
+                                    protectorate_changed: false, alliance_changed: false, ban_changed: false,
                                 });
                             }
                             private
@@ -918,9 +919,9 @@ pub async fn advance_at_tick_with_plans(
                             pair: (war == 0).then_some((fa, fb)),
                             expired_offer: None,
                             protectorate_changed: prot_changed,
+                            ban_changed: parsed_terms.iter().any(|t| matches!(t, super::ceasefire_terms::CeasefireTerm::AllianceBan { .. })),
                             alliance_changed: parsed_terms.iter().any(|term| matches!(term,
-                                super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. }
-                                | super::ceasefire_terms::CeasefireTerm::AllianceBan { .. })),
+                                super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. })),
                         });
                         continue;
                     }
@@ -1036,7 +1037,7 @@ pub async fn advance_at_tick_with_plans(
             body,
             pair: (active && war == 0).then_some((a.min(b), a.max(b))),
             expired_offer: (!active && war == 0).then_some((a, b)),
-            protectorate_changed: false, alliance_changed: false,
+            protectorate_changed: false, alliance_changed: false, ban_changed: false,
         });
     }
     for ((war,from,to), users) in invalid_users {
