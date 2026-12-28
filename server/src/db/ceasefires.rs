@@ -600,10 +600,10 @@ pub async fn advance_at_tick_with_plans(
                         for term in &parsed_terms {
                             use super::ceasefire_terms::CeasefireTerm;
                             match term {
-                                CeasefireTerm::DisbandAlliance { faction_id, alliance_id, alliance_name } => {
-                                    if super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?.is_none() {
-                                        return Err(sqlx::Error::Protocol(super::ceasefire_terms::DISBAND_INVALID.into()));
-                                    }
+                                CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } => {
+                                    // 署名時の名称は提案書に残し、履歴は実際の解散時点の名称で統一する。
+                                    let alliance_name = super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?
+                                        .ok_or_else(|| sqlx::Error::Protocol(super::ceasefire_terms::DISBAND_INVALID.into()))?;
                                     sqlx::query("DELETE FROM alliance_members WHERE season_id=? AND alliance_id=?")
                                         .bind(season).bind(alliance_id).execute(&mut **tx).await?;
                                     super::timelapse_diplomacy::record_timelapse_event_in_tx(

@@ -1259,7 +1259,16 @@ async fn conditional_ceasefire_disbands_only_signed_alliance_and_counts_from_eff
         ]).unwrap();
         sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
                      VALUES(1,0,1,2,1,?)").bind(terms).execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE alliances SET name='Renamed' WHERE id=1").execute(&state.pool).await.unwrap();
         state.execute_hourly_tick(true).await.unwrap();
+        if !changed {
+            let name: String = sqlx::query_scalar("SELECT payload_json->>'name' FROM timelapse_events WHERE kind='alliance_dissolved'")
+                .fetch_one(&state.pool).await.unwrap();
+            assert_eq!(name, "Renamed");
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM player_logs WHERE summary LIKE '%Renamed%'")
+                .fetch_one(&state.pool).await.unwrap();
+            assert_eq!(count, 1);
+        }
         let result: (i64, i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM alliances), (SELECT count(*) FROM diplomacy_wars WHERE faction_a=1 AND faction_b=2),
              coalesce((SELECT ban_ticks FROM alliance_cooldowns WHERE faction_id=1),0)")
