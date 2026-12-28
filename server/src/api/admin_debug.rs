@@ -507,7 +507,11 @@ pub async fn admin_debug_seed_factions(
         .unwrap_or(eff_max_ap)
         .clamp(0, eff_max_ap);
     let place_initial_core = payload.place_initial_core.unwrap_or(true) && rules.initial_core_quota > 0;
-    let req_hash = seed_factions_request_hash(
+    // 生の依頼と実際の適用条件を分け、設定変更後も元の依頼で照合する。
+    let req_hash = format!("v2:{:?}:{:?}:{:?}:{:?}:{:?}",
+        payload.faction_count, payload.members_per_faction, payload.initial_ap,
+        payload.place_initial_core, payload.expected_max_ap);
+    let normalized = seed_factions_request_hash(
         faction_count,
         members_per_faction,
         initial_ap,
@@ -535,7 +539,7 @@ pub async fn admin_debug_seed_factions(
         };
         if let Some((saved_admin, saved_season, saved_gen, saved_hash, response_json)) = existing {
             if saved_admin != admin_id
-                || saved_hash != req_hash
+                || (saved_hash != req_hash && saved_hash != normalized)
                 || payload
                     .entity_generation
                     .as_deref()
@@ -983,6 +987,7 @@ pub async fn admin_debug_seed_factions(
         .collect();
     let non_secret_result = serde_json::json!({
         "ok": true,
+        "applied_conditions": normalized,
         "created_count": summary.len(),
         "placed_cores": placed_coords.len(),
         "factions": summary,

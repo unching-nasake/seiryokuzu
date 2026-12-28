@@ -14,7 +14,7 @@ import {
 import { usePlayerFilters, useAuditFilters } from './admin/useAdminFilters';
 import { confirmMapReset, phaseConfirmation, phaseResult } from './admin/confirmations';
 import { matchesPendingApGrant, runAdminApGrant } from './admin/adminApGrant';
-import { adminBoardScope, usePendingAdminOperations } from './admin/pendingAdminOperations';
+import { adminBoardScope, seedOperationKey, usePendingAdminOperations } from './admin/pendingAdminOperations';
 import {
   buildManualTickConfirmMessage,
   manualTickPayload,
@@ -944,7 +944,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
       place_initial_core: seedPlaceCore,
     };
     const adminId = status?.admin_id ?? '';
-    const key = JSON.stringify({ ...payloadBase, entity_generation: adminBoardScope(entityGeneration) });
+    const key = seedOperationKey(payloadBase);
     const scopeKey = `${adminId}:${key}`;
     const prevOp = pendingSeedOps.get(scopeKey) ?? null;
     const op =
@@ -953,6 +953,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
         : {
             adminId,
             entityGeneration,
+            expectedMaxAp: payloadBase.expected_max_ap,
             key,
             operationId:
               typeof globalThis.crypto?.randomUUID === 'function'
@@ -964,6 +965,7 @@ export function AdminPage({ onBackToMap }: AdminPageProps) {
     try {
       const res = await api.adminDebugSeedFactions({
         ...payloadBase,
+        expected_max_ap: op.expectedMaxAp,
         entity_generation: op.entityGeneration,
         ...(prevOp ? { lookup_only: true } : {}),
         operation_id: op.operationId,

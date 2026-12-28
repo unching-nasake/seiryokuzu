@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../../shared/api';
+import { seedOperationKey } from './pendingAdminOperations';
 import { runAdminApGrant, type PendingApGrant } from './adminApGrant';
 import { runManualTickOperation, type PendingManualTickOp } from './manualTick';
 
@@ -107,4 +108,13 @@ it('再起動後も初回の確認条件で照合し、盤面再生成時には�
     expect(send.mock.calls[start + 1]).toEqual(send.mock.calls[start]);
     expect(send.mock.calls[start + 2][0].operation_id).not.toBe(send.mock.calls[start][0].operation_id);
   }
+});
+
+it('初期AP固定の勢力生成は上限だけ変わっても照合できる', () => {
+  const seed = { entity_generation: 's1-b1111111111111111-m0-e1', faction_count: 4, members_per_faction: 1,
+    initial_ap: 100, place_initial_core: true, expected_max_ap: 1000 };
+  const changed = { ...seed, expected_max_ap: 1100 };
+  expect(seedOperationKey(changed)).toBe(seedOperationKey(seed));
+  expect(seedOperationKey({ ...changed, initial_ap: 101 })).not.toBe(seedOperationKey(seed));
+  expect(seedOperationKey({ ...changed, entity_generation: 's1-b1111111111111111-m1-e2' })).not.toBe(seedOperationKey(seed));
 });

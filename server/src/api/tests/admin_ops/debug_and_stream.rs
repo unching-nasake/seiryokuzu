@@ -1470,6 +1470,7 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
     headers.insert("x-admin-token", HeaderValue::from_static("adm_seed_op_tok"));
 
     let gen = state.current_entity_generation().await.unwrap();
+    state.ap_config.write().max_ap = 1000;
     let eff_max_ap = state.effective_max_ap();
 
     // 許可枠を占有し、元要求が排他を取れない間に照会を完了する。
@@ -1481,7 +1482,7 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
             expected_max_ap: Some(eff_max_ap),
             faction_count: Some(4),
             members_per_faction: Some(1),
-            initial_ap: Some(eff_max_ap),
+            initial_ap: Some(100),
             place_initial_core: Some(true),
             operation_id: Some("seed-cancel".into()),
             lookup_only: Some(lookup),
@@ -1507,7 +1508,7 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
             expected_max_ap: Some(eff_max_ap),
             faction_count: Some(4),
             members_per_faction: Some(1),
-            initial_ap: Some(eff_max_ap),
+            initial_ap: Some(100),
             place_initial_core: Some(true),
             operation_id: Some("seed-op-1".into()),
             lookup_only: Some(false),
@@ -1544,6 +1545,8 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
     assert!(!stored_json.contains("generated_password"));
 
     // 同じ操作IDで再照会 -> 二重作成されず replayed=true でパスワードを含まない
+    state.game_rules.write().initial_core_quota = 0;
+    state.ap_config.write().max_ap = 1100;
     let replay = admin_debug_seed_factions(
         ConnectInfo(addr),
         State(state.clone()),
@@ -1553,7 +1556,7 @@ async fn admin_debug_seed_factions_idempotent_replay_and_no_password_persistence
             expected_max_ap: Some(eff_max_ap),
             faction_count: Some(4),
             members_per_faction: Some(1),
-            initial_ap: Some(eff_max_ap),
+            initial_ap: Some(100),
             place_initial_core: Some(true),
             operation_id: Some("seed-op-1".into()),
             lookup_only: Some(true),

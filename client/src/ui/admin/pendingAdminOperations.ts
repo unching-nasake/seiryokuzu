@@ -16,7 +16,17 @@ export function adminBoardScope(generation: string) {
   return match ? ['board', match[1], match[2]] : ['exact', generation];
 }
 
+// 上限は初回の楽観ロック条件。利用者が指定した生成内容だけで照合先を探す。
+export function seedOperationKey(input: {
+  entity_generation: string; faction_count: number; members_per_faction: number;
+  initial_ap: number; place_initial_core: boolean;
+}) {
+  return JSON.stringify([adminBoardScope(input.entity_generation), input.faction_count,
+    input.members_per_faction, input.initial_ap, input.place_initial_core]);
+}
+
 export interface PendingSeedOp {
+  expectedMaxAp: number;
   entityGeneration: string;
   adminId: string;
   key: string;
