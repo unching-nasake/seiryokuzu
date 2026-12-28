@@ -137,7 +137,6 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const [actionMode, setActionMode] = useState<ActionMode>(0);
   const [selectedColorId, setSelectedColorId] = useState<number>(0);
   const [singleSupport, setSingleSupport] = useState(true);
-  const [multiSupport, setMultiSupport] = useState(true);
   const [paintColorId, setPaintColorId] = useState<number | null>(null);
   const [paintPaletteOpen, setPaintPaletteOpen] = useState<boolean>(false);
   const [eyedropperActive, setEyedropperActive] = useState<boolean>(false);
@@ -163,6 +162,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
       : false
   );
   const {
+    multiSupport, handleToggleMultiSupport,
     confirmTapMode, setConfirmTapMode, showMinimap, handleToggleShowMinimap,
     showTimelapseLeaderboard, handleToggleTimelapseLeaderboard, toggleTimelapseLeaderboard,
   } = useMapPreferences();
@@ -2440,7 +2440,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         singleSupport={{ checked: singleSupport, onChange: setSingleSupport }}
         multiSupport={{ checked: multiSupport, onChange: enabled => {
           if (enabled && pendingSupportQuotas.has(stateRef)) scheduleListFactions(true);
-          setMultiSupport(enabled);
+          handleToggleMultiSupport(enabled);
         } }}
         onOpenAuthModal={() => setModal('auth')}
         onOpenHelpModal={(topic) => {
