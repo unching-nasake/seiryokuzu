@@ -35,6 +35,7 @@ export interface SendSingleActionInput {
   warMaxCostAp?: number;
   warScopeVersion?: bigint;
   warDiplomacy?: DiplomacyState;
+  expectedOwner?: number;
   expectedFactionId?: number;
   disableAllianceSupport?: boolean;
   reinforceOnly?: boolean;
@@ -77,6 +78,7 @@ export function sendSingleAction(
       ? { warTargetFactionId: input.warTargetFactionId, warActorFactionId: input.warActorFactionId,
           warScopeVersion: input.warScopeVersion, warDiplomacy: input.warDiplomacy }
       : {}),
+    ...(input.expectedOwner ? { expectedOwner: input.expectedOwner } : {}),
     glLossSeq,
     ...(liveViewGen !== undefined ? { liveViewGen } : {}),
     ...(wsConnSeq !== undefined ? { wsConnSeq } : {}),
@@ -89,6 +91,7 @@ export function sendSingleAction(
       type: 'sendAction',
       ...(input.reinforceOnly ? { reinforceOnly: true } : {}),
       ...(input.disableAllianceSupport ? { disableAllianceSupport: true } : {}),
+      ...(input.expectedOwner ? { expectedOwner: input.expectedOwner } : {}),
       actionId,
       x: input.x,
       y: input.y,
@@ -184,6 +187,7 @@ export function confirmPendingWarAction(
     costAp: pendingWar.costAp,
     costKnown: true,
     confirmWar: true,
+    expectedOwner: pendingWar.expectedOwner,
     warTargetFactionId: pendingWar.targetFactionId,
     warActorFactionId: pendingWar.actorFactionId ?? latestUser?.faction_id ?? 0,
     warMaxCostAp: pendingWar.costAp,

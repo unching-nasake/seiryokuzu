@@ -86,6 +86,7 @@ export interface SentBatchActionQueueItem {
   colorId: number;
   costAp: number;
   costKnown: boolean;
+  expectedOwner?: number;
   warTargetFactionId?: number;
   warActorFactionId?: number;
   warScopeVersion?: bigint;

@@ -56,6 +56,27 @@ async fn reinforce_allied_land_preserves_owner_and_color() {
     msg.condition = Some(PaintCondition {
         reinforce_only: true, expected_owner: Some(3), target_layers: 2, ..Default::default()
     });
+    // 送信内容を固定してから別の同盟国または自国へ割譲。処理時に受益国を変更しない。
+    sqlx::query("INSERT INTO alliance_members(alliance_id, season_id, faction_id, designated) VALUES(1,1,2,0)")
+        .execute(&state.pool).await.unwrap();
+    for owner in [2, 1] {
+        {
+            let mut board = state.board.write();
+            let idx = board.idx(15, 10);
+            board.cells[idx].faction_id = owner;
+        }
+        assert_eq!(send(msg).await[1], STATUS_ERROR);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT ap FROM users WHERE id=1")
+            .fetch_one(&state.pool).await.unwrap(), 100);
+        let board = state.board.read();
+        let cell = board.cells[board.idx(15, 10)];
+        assert_eq!((cell.faction_id, cell.layers), (owner, 1));
+    }
+    {
+        let mut board = state.board.write();
+        let idx = board.idx(15, 10);
+        board.cells[idx].faction_id = 3;
+    }
     let reply = send(msg).await;
     assert_eq!(reply[1], STATUS_OK, "{}", String::from_utf8_lossy(&reply));
     assert_eq!(send(msg).await[1], STATUS_ERROR);

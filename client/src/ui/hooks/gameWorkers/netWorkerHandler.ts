@@ -1320,6 +1320,7 @@ if (msg.status === STATUS_WAR_CONFIRM) {
     y: sent?.y ?? hi?.y ?? 0,
     mode: sent?.mode ?? cur.actionMode,
     colorId: sent?.colorId ?? cur.selectedColorId,
+    ...(sent?.expectedOwner ? { expectedOwner: sent.expectedOwner } : {}),
     targetFactionId: msg.targetFaction,
     actorFactionId: cur.user?.faction_id ?? undefined,
     costAp: serverCost ?? (sent?.costKnown ? sent.costAp : hi?.costAp) ?? 1,

@@ -251,6 +251,12 @@ describe('confirmPendingWarAction', () => {
     expect(postMessage).not.toHaveBeenCalled();
   });
 
+  it('確認を経由した支援でも確認時の受益国を送る', () => {
+    const { deps, postMessage, user } = makeConfirmDeps();
+    confirmPendingWarAction(deps, { ...pendingWar, expectedOwner: 7 }, user);
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedOwner: 7, warActorFactionId: 3 }));
+  });
+
   it('開戦確認後に confirmWar=true と本人・世代情報付きで送信し確認モーダルを閉じる', () => {
     const { deps, postMessage, setPendingWar, user } = makeConfirmDeps();
 
@@ -469,6 +475,19 @@ describe('executeSingleCellAction 経由の未送信表示と再試行', () => {
         confirmWar: false,
       })
     );
+    executeSingleCellAction(deps, 2, 3, { ...info, factionId: 9, supportOwner: 9 });
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedFactionId: deps.stateRef.current.user!.faction_id, expectedOwner: 9, reinforceOnly: true,
+    }));
+    Object.assign(deps.stateRef.current, {
+      singleSupport: true,
+      diplomacy: { wars: [], truces: [], alliances: [{ id: 1, members: [3, 8] }] },
+    });
+    deps.readLiveCellForBatch = () => ({ terrain: 1, factionId: 8, colorId: 8, layers: 1, adjacent: true });
+    executeSingleCellAction(deps, 2, 3, null);
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedFactionId: 3, expectedOwner: 8, reinforceOnly: true,
+    }));
   });
 });
 

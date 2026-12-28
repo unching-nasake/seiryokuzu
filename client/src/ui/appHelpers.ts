@@ -27,6 +27,7 @@ export interface ToastItem {
 }
 
 export interface PendingWarAction {
+  expectedOwner?: number;
   x: number;
   y: number;
   mode: WireActionMode;

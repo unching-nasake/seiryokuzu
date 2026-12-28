@@ -266,6 +266,7 @@ export function executeSingleCellAction(
     return;
   }
   const matchedInfo = sameCoordInfo;
+  let expectedOwner = matchedInfo?.supportOwner ?? undefined;
   let alliedReinforce = !!matchedInfo?.supportOwner && matchedInfo.supportOwner === matchedInfo.factionId;
   if (matchedInfo) {
     if (!matchedInfo.canExecute) {
@@ -318,6 +319,7 @@ export function executeSingleCellAction(
         alliedReinforce = !!cur.diplomacy && !!resolveSupport(
           cur.diplomacy, cur.user.faction_id, cur.singleSupport
         )?.reinforceAllies?.includes(live.factionId);
+        if (alliedReinforce) expectedOwner = live.factionId;
         if ((live.factionId === cur.user.faction_id || alliedReinforce) && live.layers >= maxLayersCfg) {
           deps.addToast(`重ね塗りは最大${maxLayersCfg}層までです`, 'error');
           return;
@@ -355,6 +357,7 @@ export function executeSingleCellAction(
       y,
       mode: wireMode,
       colorId: wireColorId,
+      ...(expectedOwner ? { expectedOwner } : {}),
       targetFactionId: matchedInfo.factionId,
       actorFactionId: cur.user.faction_id ?? undefined,
       costAp: matchedInfo.costAp,
@@ -374,6 +377,7 @@ export function executeSingleCellAction(
     ...(hasMatchedInfo && (wireMode === 0 || wireMode === 2 || wireMode === 3)
       ? { warMaxCostAp: matchedInfo!.costAp }
       : {}),
+    expectedOwner,
     reinforceOnly: alliedReinforce,
     disableAllianceSupport: cur.singleSupport === false,
     expectedFactionId: cur.user.faction_id,
