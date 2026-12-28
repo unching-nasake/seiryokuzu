@@ -293,8 +293,8 @@ impl AppState {
                     }
 
                     // 1. ポイント移譲条件を産出加算後の予測残高で検査（発効順）
-                    let mut remaining = std::collections::HashMap::new();
-                    for &(pt_from, pt_to, pt_amt) in &point_transfer_spec {
+                    let totals = crate::db::ceasefire_terms::payment_totals(&point_transfer_spec);
+                    for &(pt_from, pt_to, _) in &point_transfer_spec {
                         if !sim_state.alive_factions.contains(&pt_from)
                             || !sim_state.alive_factions.contains(&pt_to)
                         {
@@ -308,21 +308,21 @@ impl AppState {
                             );
                             continue 'schedule;
                         }
-                        let avail = *remaining.entry(pt_from).or_insert_with(|| projected_points.get(&pt_from).copied().unwrap_or(0));
-                        if avail < pt_amt {
+                        let required = totals[&pt_from];
+                        let avail = projected_points.get(&pt_from).copied().unwrap_or(0);
+                        if i128::from(avail) < required {
                             plans_out.push(
                                 crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
                                     war_id,
                                     sender,
                                     recipient,
                                     reason: format!(
-                                        "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
+                                        "勢力ポイントが不足しています（必要: {required} / 残高: {avail}）"
                                     ),
                                 },
                             );
                             continue 'schedule;
                         }
-                        remaining.insert(pt_from, avail - pt_amt);
                     }
 
                     // 2. 割譲条件を仮評価し、全方向通過時のみまとめて適用する

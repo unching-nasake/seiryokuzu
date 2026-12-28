@@ -1293,3 +1293,17 @@ mod tests {
         assert_eq!(live.get(&2), Some(&(2, 0)));
     }
 }
+
+/// 同一条約内で受け取る金額は支払い原資に含めない。
+pub(crate) fn payment_totals(payments: &[(i64,i64,i64)]) -> HashMap<i64,i128> {
+    let mut totals = HashMap::new();
+    for &(payer, _, amount) in payments {
+        *totals.entry(payer).or_default() += i128::from(amount);
+    }
+    totals
+}
+
+#[test]
+fn conference_payment_totals_do_not_net_incoming() {
+    assert_eq!(payment_totals(&[(4,1,40),(4,3,40),(3,4,60)])[&4],80);
+}

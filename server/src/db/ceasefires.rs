@@ -352,7 +352,7 @@ pub async fn advance_at_tick_with_plans(
                                 }
                             }
                             let mut payments = Vec::new();
-                            let mut remaining = std::collections::HashMap::new();
+                            let totals = crate::db::ceasefire_terms::payment_totals(&point_transfer_spec);
                             let mut pt_check = Ok(());
                             for (pt_from, pt_to, pt_amt) in point_transfer_spec {
                                 let from_pts: Option<i64> = sqlx::query_scalar(
@@ -370,15 +370,15 @@ pub async fn advance_at_tick_with_plans(
                                 .fetch_one(&mut **tx)
                                 .await?;
                                 let check = if let Some(balance) = from_pts {
-                                    let avail = *remaining.entry(pt_from).or_insert(balance);
+                                    let avail = balance;
+                                    let required = totals[&pt_from];
                                     if !to_alive {
                                         Err(Ok("ポイント移譲の受取勢力が存在しないため条件不成立です".into()))
-                                    } else if avail < pt_amt {
+                                    } else if i128::from(avail) < required {
                                         Err(Ok(format!(
-                                            "勢力ポイントが不足しています（必要: {pt_amt} / 残高: {avail}）"
+                                            "勢力ポイントが不足しています（必要: {required} / 残高: {avail}）"
                                         )))
                                     } else {
-                                        remaining.insert(pt_from, avail - pt_amt);
                                         Ok(super::ceasefire_terms::AppliedCeasefirePointTransfer {
                                             from_faction_id: pt_from,
                                             to_faction_id: pt_to,

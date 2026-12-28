@@ -2134,6 +2134,16 @@ async fn conference_requires_consent_and_applies_all_demands_together() {
         sqlx::query("UPDATE membership_clock SET ticks=29").execute(&state.pool).await.unwrap();
         state.execute_hourly_tick(true).await.unwrap();
         let points:Vec<i64>=sqlx::query_scalar("SELECT points FROM factions ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        if amount == 40 {
+            let messages: Vec<(i64,String)> = sqlx::query_as("SELECT user_id,message FROM user_notifications WHERE title='停戦条件不成立'")
+                .fetch_all(&state.pool).await.unwrap();
+            assert_eq!(messages.len(),4);
+            for (uid, message) in messages {
+                if uid <= 2 {
+                    assert!(message.contains(&format!("必要: 80 / 残高: {}",points[3])), "{message}");
+                } else { assert!(!message.contains("残高")); }
+            }
+        }
         let paid=if amount==7 && !leave {7} else {0};
         assert_eq!(points[0]-points[1],paid);
         assert_eq!(points[2]-points[1],paid);
