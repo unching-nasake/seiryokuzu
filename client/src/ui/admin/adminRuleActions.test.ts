@@ -3,7 +3,7 @@ import { act } from 'preact/test-utils';
 import { FakeDocument } from '../testFakeDom';
 import { AdminRulesTab } from './AdminRulesTab';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, ApiError } from '../../shared/api';
 import type { AdminStatus, GameRulesConfig } from '../../shared/protocol';
 import { DEFAULT_AP_CONFIG, DEFAULT_COST_CONFIG, DEFAULT_GAME_RULES } from './adminConfig';
 import { createAdminRuleActions } from './adminRuleActions';
@@ -798,4 +798,79 @@ describe('createAdminRuleActions (timelapse_retention polling & conflict)', () =
       })
     );
   });
+});
+
+it.each(['cost', 'all'])('%s 競合は確認した項目だけを更新し第三者の再変更も検出する', async target => {
+  const base = { current: { ...DEFAULT_COST_CONFIG, claim_cost: 1 } };
+  const draft = { ...base.current, claim_cost: 3, reinforce_cost: 4 };
+  const confirm = vi.fn().mockReturnValue(true);
+  vi.stubGlobal('window', { confirm });
+  const conflict = new ApiError(409, '競合', 'config_conflict');
+  let latest = 2;
+  const save = (patch: {base: Partial<typeof draft>}) => {
+    if (patch.base.claim_cost !== latest) throw conflict;
+    latest = 3;
+    return { ok: true as const, cost_config: draft, ap_config: DEFAULT_AP_CONFIG, game_rules: DEFAULT_GAME_RULES };
+  };
+  vi.spyOn(api, 'adminMe').mockImplementation(async () => ({
+    ...makeStatus(DEFAULT_GAME_RULES), cost_config: { ...base.current, claim_cost: latest },
+  }));
+  vi.spyOn(api, 'adminUpdateCostConfig').mockImplementation(async req => save(req.patch!));
+  vi.spyOn(api, 'adminUpdateAllConfig').mockImplementation(async req => save(req.cost_config_patch!));
+  const actions = createAdminRuleActions({
+    apConfig: DEFAULT_AP_CONFIG, apBaseRef: { current: DEFAULT_AP_CONFIG },
+    costConfig: draft, costBaseRef: base, gameRules: DEFAULT_GAME_RULES,
+    rulesBaseRef: { current: DEFAULT_GAME_RULES }, busyRef: { current: false },
+    statusGenRef: { current: 1 }, isCurrent: () => true, matchesSession: () => true,
+    beginBusy: () => true, endBusy: vi.fn(), clearAdminSession: vi.fn(), setStatus: vi.fn(),
+    setApConfig: vi.fn(), setCostConfig: vi.fn(), setGameRules: vi.fn(), setNotice: vi.fn(),
+    setSeedInitialAp: vi.fn(), loadDebugAccounts: vi.fn(),
+  });
+  const submit = () => target === 'all' ? actions.handleSaveAllRules() :
+    actions.handleSaveCostConfig({ preventDefault: vi.fn() } as unknown as Event);
+  try {
+    await submit();
+    expect(base.current.claim_cost).toBe(2);
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/claim_cost.*2.*3/));
+    expect(base.current.reinforce_cost).toBe(DEFAULT_COST_CONFIG.reinforce_cost);
+    latest = 5;
+    await submit();
+    expect(base.current.claim_cost).toBe(5);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await submit();
+    expect(latest).toBe(3);
+  } finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+});
+
+it('APとルールの競合は項目ごとに最新値の採用と下書き保持を選べる', async () => {
+  const apBaseRef = { current: { ...DEFAULT_AP_CONFIG, initial_ap: 1 } };
+  const rulesBaseRef = { current: makeRules({ initial_core_quota: 1 }) };
+  let ap = { ...apBaseRef.current, initial_ap: 3 };
+  const rules = makeRules({ initial_core_quota: 3 });
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  vi.stubGlobal('window', { confirm });
+  const conflict = new ApiError(409, '競合', 'config_conflict');
+  vi.spyOn(api, 'adminMe').mockResolvedValue({
+    ...makeStatus(makeRules({ initial_core_quota: 2 })), ap_config: { ...ap, initial_ap: 2 },
+  });
+  vi.spyOn(api, 'adminUpdateApConfig').mockRejectedValue(conflict);
+  vi.spyOn(api, 'adminUpdateRulesConfig').mockRejectedValue(conflict);
+  const actions = createAdminRuleActions({
+    apConfig: ap, apBaseRef, costConfig: DEFAULT_COST_CONFIG, gameRules: rules, rulesBaseRef,
+    busyRef: { current: false }, statusGenRef: { current: 1 }, isCurrent: () => true, matchesSession: () => true,
+    beginBusy: () => true, endBusy: vi.fn(), clearAdminSession: vi.fn(), setStatus: vi.fn(),
+    setApConfig: next => { ap = typeof next === 'function' ? next(ap) : next; },
+    setCostConfig: vi.fn(), setGameRules: vi.fn(), setNotice: vi.fn(),
+    setSeedInitialAp: vi.fn(), loadDebugAccounts: vi.fn(),
+  });
+  try {
+    const event = { preventDefault: vi.fn() } as unknown as Event;
+    await actions.handleSaveApConfig(event);
+    expect(ap.initial_ap).toBe(2);
+    expect(apBaseRef.current.initial_ap).toBe(2);
+    expect(rulesBaseRef.current.initial_core_quota).toBe(1);
+    await actions.handleSaveRulesConfig(event, 'territory');
+    expect(rulesBaseRef.current.initial_core_quota).toBe(2);
+    expect(rules.initial_core_quota).toBe(3);
+  } finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); }
 });

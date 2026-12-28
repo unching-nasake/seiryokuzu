@@ -1,7 +1,7 @@
 import { clearIfUnauthorized } from './adminSession';
 import { confirmExpiredSeasons } from './confirmations';
 import type { Dispatch, StateUpdater } from 'preact/hooks';
-import { api } from '../../shared/api';
+import { api, ApiError } from '../../shared/api';
 import { AdminStatus, ApConfig, CostConfig, GameRulesConfig, MAX_POINT_UNIT_LEN } from '../../shared/protocol';
 import {
   buildObjectConfigPatch, buildRulesConfigPatch, GameRulesSection, mergeGameRulesSection,
@@ -85,10 +85,43 @@ export function createAdminRuleActions({
       if (me.ap_config) {
         setSeedInitialAp((prev) => Math.min(prev, me.effective_max_ap ?? me.ap_config!.max_ap));
       }
+      return me;
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
       // 再同期失敗時は既存の通知のみ維持
     }
+  };
+
+  // 競合した送信項目のみ、確認した値を次回の比較元にする。送信中の再編集は保持する。
+  const resolveConflict = async (err: unknown, target: SaveTarget, rules?: Partial<GameRulesConfig>) => {
+    if (!(err instanceof ApiError) || err.status !== 409 || err.code !== 'config_conflict') return false;
+    const me = await syncConfirmedStatusFromAdminMe();
+    if (!me) return false;
+    const messages: string[] = [];
+    function review<T extends object>(
+      ref: { current: T } | undefined, latest: T | undefined, submitted: T,
+      setter: Setter<T>, fields: Partial<T> = submitted
+    ) {
+      if (!ref || !latest) return;
+      for (const key of Object.keys(fields) as Array<keyof T>) {
+        const desired = submitted[key];
+        const value = latest[key];
+        if (!(key in latest) || Object.is(ref.current[key], desired) ||
+            Object.is(ref.current[key], value) || Object.is(desired, value)) continue;
+        const detail = `${String(key)}　最新値 ${value} ／ 下書き ${desired}`;
+        const keep = window.confirm(`${detail}\n下書きを残して、次の保存時に最新値を上書きしますか？\nキャンセルで最新値の採用を選べます。`);
+        if (!keep && !window.confirm(`${detail}\nこの項目だけ最新値を採用しますか？`)) continue;
+        ref.current = { ...ref.current, [key]: value };
+        if (!keep) setter(current => Object.is(current[key], desired) ? { ...current, [key]: value } : current);
+        messages.push(`${detail}（${keep ? '下書きを保持' : '最新値を採用'}）`);
+      }
+    }
+    if (target === 'ap' || target === 'all') review(apBaseRef, me.ap_config, apConfig, setApConfig);
+    if (target === 'cost' || target === 'all') review(costBaseRef, me.cost_config, costConfig, setCostConfig);
+    if (rules) review(rulesBaseRef, me.game_rules, gameRules, setGameRules, rules);
+    if (!messages.length) return false;
+    setNotice({ target, kind: 'warn', text: messages.join('、') + '。未保存の変更を確認して再度保存してください。' });
+    return true;
   };
 
   const handleSaveApConfig = async (e: Event) => {
@@ -189,6 +222,7 @@ export function createAdminRuleActions({
       await loadDebugAccounts();
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      if (await resolveConflict(err, 'ap', apChargePatch.base) || !isCurrent(generation)) return;
       await syncConfirmedStatusFromAdminMe();
       if (!isCurrent(generation)) return;
       setNotice({ target: 'ap', text: err instanceof Error ? err.message : String(err), kind: 'err' });
@@ -223,6 +257,7 @@ export function createAdminRuleActions({
       });
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      if (await resolveConflict(err, 'cost') || !isCurrent(generation)) return;
       setNotice({ target: 'cost', text: (err as Error).message, kind: 'err' });
     } finally {
       endBusy();
@@ -306,6 +341,7 @@ export function createAdminRuleActions({
       setNotice({ target: section, text: savedText, kind: 'ok' });
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      if (await resolveConflict(err, section, patch.base) || !isCurrent(generation)) return;
       setNotice({ target: section, text: (err as Error).message, kind: 'err' });
     } finally {
       endBusy();
@@ -462,6 +498,7 @@ export function createAdminRuleActions({
       await loadDebugAccounts();
     } catch (err) {
       if (!isCurrent(generation) || clearIfUnauthorized(err, clearAdminSession)) return;
+      if (await resolveConflict(err, 'all', rulesPatch.base) || !isCurrent(generation)) return;
       await syncConfirmedStatusFromAdminMe();
       if (!isCurrent(generation)) return;
       const msg = err instanceof Error ? err.message : String(err);
