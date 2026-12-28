@@ -435,6 +435,7 @@ impl AppState {
                     let check_prot_res = sim_state.check_protectorate_terms(
                         &releases_spec,
                         formed_spec,
+                        &disbands,
                         &pairs,
                         max_subjects,
                         suzerain_rank_limit,

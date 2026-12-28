@@ -96,11 +96,16 @@ export function CeasefireTermsModal({
 
   // 割譲後の中核数・順位はサーバーが割譲対象を検証した後に確定する。
   const ranking = draft.offerCession?.spans.length || draft.requestCession?.spans.length ? undefined : factionMap;
+  const projectedDiplomacy = useMemo(() => ({
+    ...diplomacy,
+    alliances: diplomacy.alliances?.filter(a => !draft.allianceTerms?.some(t =>
+      t.kind === 'disband_alliance' && t.alliance_id === a.id && a.members[0] === t.faction_id)),
+  }), [diplomacy, draft.allianceTerms]);
   const demandProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
         jointWarId: draft.jointWarId,
-        diplomacy,
+        diplomacy: projectedDiplomacy,
         factionMap: ranking,
         viewerFactionId: myFactionId,
         suzerainId: myFactionId,
@@ -108,13 +113,13 @@ export function CeasefireTermsModal({
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.jointWarId, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
+    [projectedDiplomacy, draft.jointWarId, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
   );
   const offerProtCheck = useMemo(
     () =>
       evaluateProtectorateTermEligibility({
         jointWarId: draft.jointWarId,
-        diplomacy,
+        diplomacy: projectedDiplomacy,
         factionMap: ranking,
         viewerFactionId: myFactionId,
         suzerainId: draft.targetFactionId,
@@ -122,7 +127,7 @@ export function CeasefireTermsModal({
         releasedPairs: releasedPairSet,
         effectiveInTicks: draft.effectiveInTicks,
       }),
-    [diplomacy, draft.jointWarId, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
+    [projectedDiplomacy, draft.jointWarId, draft.effectiveInTicks, draft.targetFactionId, ranking, myFactionId, releasedPairSet]
   );
   const showDemandProtOption = demandProtCheck.eligible || draft.protectorateChoice === 'demand_target';
   const showOfferProtOption = offerProtCheck.eligible || draft.protectorateChoice === 'offer_self';

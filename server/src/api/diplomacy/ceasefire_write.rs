@@ -1310,6 +1310,7 @@ pub(in crate::api) async fn finish_terms(
                 suzerain_rank_limit,
                 ticks_until_effective,
                 (!stat_deltas.is_empty()).then_some(&stat_deltas),
+                &final_terms,
                 crate::db::ceasefire_terms::JointScope { war, signed: None },
             )
             .await

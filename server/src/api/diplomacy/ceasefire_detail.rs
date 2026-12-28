@@ -215,7 +215,7 @@ async fn build_ceasefire_detail_response(
                     max_subjects,
                     suzerain_rank_limit,
                     effective_in.max(0),
-                    (!stat_deltas.is_empty()).then_some(stat_deltas), scope,
+                    (!stat_deltas.is_empty()).then_some(stat_deltas), &parsed_terms, scope,
                 )
                 .await
                 {

@@ -839,6 +839,7 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
     suzerain_rank_limit: u16,
     ticks_until_effective: i64,
     stat_deltas: Option<&HashMap<i64, (i64, i64)>>,
+    terms: &[CeasefireTerm],
     scope: JointScope<'_>,
 ) -> Result<(), Result<String, sqlx::Error>> {
     if suzerain <= 0 || protectorate <= 0 || suzerain == protectorate {
@@ -938,11 +939,22 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
         ));
     }
 
+    // この条約で解散できる同盟だけを加盟・同盟交戦の判定から除外する。
+    let mut dissolved = Vec::new();
+    for term in terms {
+        if let CeasefireTerm::DisbandAlliance { faction_id, alliance_id, .. } = term {
+            if led_alliance(conn, season_id, *faction_id, *alliance_id).await.map_err(Err)?.is_some() {
+                dissolved.push(*alliance_id);
+            }
+        }
+    }
+    let dissolved = serde_json::json!(dissolved).to_string();
     let prot_in_alliance: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM alliance_members WHERE season_id = ?1 AND faction_id = ?2)",
+        "SELECT EXISTS(SELECT 1 FROM alliance_members WHERE season_id = ?1 AND faction_id = ?2
+         AND alliance_id NOT IN (SELECT value FROM json_each(?3)))",
     )
     .bind(season_id)
-    .bind(protectorate)
+    .bind(protectorate).bind(&dissolved)
     .fetch_one(&mut *conn)
     .await
     .map_err(Err)?;
@@ -1020,6 +1032,7 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
             JOIN alliance_members m1 ON m1.season_id = w.season_id AND m1.faction_id = ?2
             JOIN alliance_members m2 ON m2.alliance_id = m1.alliance_id AND m2.faction_id != ?2
             WHERE w.season_id = ?1
+              AND m1.alliance_id NOT IN (SELECT value FROM json_each(?6))
               AND w.faction_a = min(m2.faction_id, ?3)
               AND w.faction_b = max(m2.faction_id, ?3)
               AND NOT EXISTS (SELECT 1 FROM war_joint j
@@ -1032,7 +1045,7 @@ pub async fn validate_protectorate_term_in_db_with_deltas(
     )
     .bind(season_id)
     .bind(suzerain)
-    .bind(protectorate).bind(scope.war).bind(scope.signed)
+    .bind(protectorate).bind(scope.war).bind(scope.signed).bind(&dissolved)
     .fetch_one(&mut *conn)
     .await
     .map_err(Err)?;
@@ -1104,7 +1117,7 @@ pub async fn validate_protectorate_terms_for_schedule_with_deltas(
             max_subjects,
             suzerain_rank_limit,
             ticks_until_effective,
-            deltas_ref, scope,
+            deltas_ref, terms, scope,
         )
         .await?;
     }
@@ -1128,6 +1141,7 @@ impl ProtectorateSimState {
         &self,
         releases: &[(i64, i64, Option<String>)],
         formed: Option<(i64, i64)>,
+        disbands: &[(i64, i64)],
         ending: &[(i64, i64)],
         max_subjects: u16,
         suzerain_rank_limit: u16,
@@ -1184,7 +1198,9 @@ impl ProtectorateSimState {
             if suz_key <= prot_key {
                 return Err("宗主国は保護国よりランキング上位である必要があります".into());
             }
-            if self.alliance_of.contains_key(&prot) {
+            let membership = |fid| self.alliance_of.get(&fid)
+                .filter(|aid| !disbands.iter().any(|(_, id)| id == *aid));
+            if membership(prot).is_some() {
                 return Err("保護国化の対象勢力が同盟に加盟しているため条件不成立です".into());
             }
             let mut subject_count = 0usize;
@@ -1218,7 +1234,7 @@ impl ProtectorateSimState {
             if self.cooldowns.get(&prot).copied().unwrap_or(0) > 0 {
                 return Err("保護国予定勢力が保護国再締結待機中のため条件不成立です".into());
             }
-            if let Some(&suz_alliance) = self.alliance_of.get(&suz) {
+            if let Some(&suz_alliance) = membership(suz) {
                 for &(wa, wb) in &self.active_wars {
                     let other = if wa == prot {
                         wb

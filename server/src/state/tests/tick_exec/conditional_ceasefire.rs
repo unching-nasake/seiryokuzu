@@ -1359,3 +1359,35 @@ async fn earlier_disband_invalidates_whole_later_signed_treaty_after_reopen() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[tokio::test]
+async fn same_treaty_disband_allows_protectorate_unless_leader_changed() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm::*};
+    for changed in [false,true] {
+        let state = setup_conditional_ceasefire_state().await;
+        for sql in [
+            "DELETE FROM protectorates",
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',9)",
+            "INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,2),(1,1,3)",
+        ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+        let terms = [
+            Protectorate { suzerain_faction_id:1,protectorate_faction_id:2 },
+            DisbandAlliance { faction_id:2,alliance_id:1,alliance_name:"X".into() },
+        ];
+        let mut db = state.pool.acquire().await.unwrap();
+        crate::db::ceasefire_terms::validate_protectorate_terms_for_schedule_with_deltas(
+            &mut db,1,&terms,5,5,1,None,crate::db::ceasefire_terms::JointScope { war:0, signed:None })
+            .await.unwrap();
+        drop(db);
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
+            VALUES(1,0,1,2,1,?)").bind(serialize_terms(&terms).unwrap()).execute(&state.pool).await.unwrap();
+        if changed {
+            sqlx::query("UPDATE alliance_members SET designated=1 WHERE faction_id=3").execute(&state.pool).await.unwrap();
+        }
+        state.execute_hourly_tick(true).await.unwrap();
+        let result: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM diplomacy_wars),
+            (SELECT count(*) FROM alliances),(SELECT count(*) FROM protectorates WHERE suzerain_faction_id=1 AND protectorate_faction_id=2)")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(result,if changed {(1,1,0)} else {(0,0,1)});
+    }
+}

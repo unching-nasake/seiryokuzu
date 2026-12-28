@@ -172,6 +172,9 @@ describe('CeasefireTermsModal', () => {
       allianceTerms: [{ kind: 'disband_alliance', faction_id: 2, alliance_id: 4 },
         { kind: 'alliance_ban', faction_id: 2, ticks: 25 }],
     };
+    const combined = { ...allianceDraft, releaseKeys: ['2:3'] };
+    expect(renderDraft({ ...combined, allianceTerms: [] })).not.toContain('を自勢力の保護国にする');
+    expect(renderDraft(combined)).toContain('を自勢力の保護国にする');
     const allianceText = renderDraft(allianceDraft);
     expect(allianceText).toContain('青国 が盟主の同盟「連盟」を解散');
     expect(allianceText).not.toContain('赤国 が盟主');
