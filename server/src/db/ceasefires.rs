@@ -197,6 +197,19 @@ pub async fn advance_at_tick_with_plans(
             .bind(war).bind(rep1).bind(rep2).bind(&signed_pairs)
             .fetch_all(&mut **tx)
             .await?;
+            // 先行解散で戦線が消えた場合にも署名者へ不成立を知らせる。
+            let expected = signed_pairs.as_deref().and_then(|s| serde_json::from_str::<Vec<(i64,i64)>>(s).ok());
+            if terms_raw != "[]" && expected.as_ref().is_some_and(|pairs| pairs.len() != joint_rows.len()) {
+                if plans.iter().any(|p| matches!(p,
+                    super::ceasefire_terms::PlannedConditionalCeasefire::Execute { war_id, sender, recipient, .. }
+                        if (*war_id,*sender,*recipient)==(war,a,b))) {
+                    return Err(sqlx::Error::Protocol("署名戦線と発効計画が一致しません".into()));
+                }
+                let recipients = sqlx::query_scalar::<_,i64>("SELECT user_id FROM faction_members WHERE faction_id IN (?,?)")
+                    .bind(a).bind(b).fetch_all(&mut **tx).await?;
+                invalid_users.entry((war,a,b)).or_default().extend(recipients);
+                continue;
+            }
             let Some(&(_, _, rep_a, rep_b)) = joint_rows.first() else {
                 continue;
             };

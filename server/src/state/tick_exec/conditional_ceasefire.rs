@@ -141,6 +141,14 @@ impl AppState {
             .fetch_all(&mut *projection)
             .await
             .map_err(|e| format!("条件付き停戦用のクールダウン取得失敗: {e}"))?;
+            // 発効順に消える署名席を追跡する。無所属で署名した勢力の後日加盟とは区別する。
+            let seats: Vec<(i64, i64, i64)> = sqlx::query_as(
+                "SELECT DISTINCT r.war_id,r.fid,r.alliance_id FROM war_roster r
+                 JOIN ceasefire_schedules s ON s.war_id=r.war_id
+                 WHERE s.season_id=? AND s.effective_tick<=? AND r.alliance_id IS NOT NULL")
+                .bind(season_id).bind(next_clock_tick).fetch_all(&mut *projection)
+                .await.map_err(|e| e.to_string())?;
+            let signed_seats: HashMap<_, _> = seats.into_iter().map(|(w,f,a)| ((w,f),a)).collect();
             projection.rollback().await.map_err(|e| e.to_string())?;
             let mut cooldowns = HashMap::with_capacity(cd_rows.len());
             for (fid, rem) in cd_rows {
@@ -221,6 +229,7 @@ impl AppState {
                             (i64::from(fid), (i64::from(terr), i64::from(core)))
                         })
                         .collect();
+                let mut ended = HashSet::new();
                 let mut plans_out = Vec::with_capacity(due_conditional_rows.len());
                 for (war_id, sender, recipient, raw_terms, signed_pairs, unchanged, ..) in due_conditional_rows {
                     if !unchanged && raw_terms != "[]" { continue; }
@@ -244,7 +253,18 @@ impl AppState {
                             continue;
                         }
                     };
+                    let seat_lost = |fid| signed_seats.get(&(war_id, fid))
+                        .is_some_and(|aid| sim_state.alliance_of.get(&fid) != Some(aid));
+                    if war_id > 0 && pairs.iter().any(|&(a,b)| ended.contains(&(a,b)) || seat_lost(a) || seat_lost(b)) {
+                        if !parsed.is_empty() {
+                            plans_out.push(crate::db::ceasefire_terms::PlannedConditionalCeasefire::Failed {
+                                war_id, sender, recipient, reason: "先行停戦で署名戦線が変わりました".into(),
+                            });
+                            continue;
+                        }
+                    }
                     if parsed.is_empty() {
+                        ended.extend(pairs.iter().copied());
                         for pair in &pairs { sim_state.active_wars.remove(pair); }
                         continue;
                     }
@@ -529,6 +549,7 @@ impl AppState {
                         leaders.remove(&aid);
                         sim_state.alliance_of.retain(|_, id| *id != aid);
                     }
+                    ended.extend(pairs.iter().copied());
                     sim_state.apply_committed_terms(
                         &pairs,
                         &applied_releases,

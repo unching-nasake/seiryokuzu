@@ -1275,3 +1275,55 @@ async fn conditional_ceasefire_disbands_only_signed_alliance_and_counts_from_eff
         }
     }
 }
+
+#[tokio::test]
+async fn earlier_disband_invalidates_whole_later_signed_treaty_after_reopen() {
+    use crate::db::ceasefire_terms::{serialize_terms, CeasefireTerm::*};
+    for disband in [true, false] {
+        let state = setup_conditional_ceasefire_state().await;
+        for sql in [
+            "DELETE FROM protectorates",
+            "UPDATE factions SET points=100",
+            "INSERT INTO alliances(id,season_id,name,color_id) VALUES(1,1,'X',9)",
+            "INSERT INTO alliance_members(id,season_id,alliance_id,faction_id) VALUES(1,1,1,1)",
+            "INSERT INTO campaigns(id,season_id,origin,target,started_at) VALUES(1,1,1,3,'2026'),(2,1,1,2,'2026')",
+            "INSERT INTO war_members(war_id,fid,name,seat,attacking,joined) VALUES(1,1,'A',1,1,1),(1,3,'C',NULL,0,1),(2,1,'A',1,1,1),(2,2,'B',NULL,0,1)",
+            "UPDATE diplomacy_wars SET war_id=2",
+            "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES(1,1,3,'2026',1)",
+        ] { sqlx::query(sql).execute(&state.pool).await.unwrap(); }
+        let first = if disband { DisbandAlliance { faction_id:1, alliance_id:1, alliance_name:"X".into() } }
+            else { AllianceBan { faction_id:3, ticks:5 } };
+        let second = [
+            Cession { from_faction_id:1,to_faction_id:2,spans:vec![[5,8,8]],cell_count:1,core_count:0,bbox:Some([8,5,8,5]) },
+            PointTransfer { from_faction_id:1,to_faction_id:2,amount:20 },
+            AllianceBan { faction_id:2,ticks:10 },
+        ];
+        sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
+            VALUES(1,1,1,3,1,?),(1,2,1,2,1,?)")
+            .bind(serialize_terms(&[first]).unwrap()).bind(serialize_terms(&second).unwrap())
+            .execute(&state.pool).await.unwrap();
+        let due = crate::db::ceasefires::due_schedules(&state.pool,1,1).await.unwrap();
+        assert_eq!(due.len(),2);
+        assert!(due.iter().all(|r| r.5 && r.4.as_deref().is_some_and(|s| s!="[]")));
+        let initial = state.board.read().extract_chunk_bytes(0);
+        crate::db::save_chunks_batch(&state.pool,1,&[(0,initial)]).await.unwrap();
+        state.execute_hourly_tick(true).await.unwrap();
+        let path = std::env::temp_dir().join(format!("signed-{}.db",rand::random::<u64>()));
+        sqlx::query("VACUUM INTO ?").bind(path.to_str().unwrap()).execute(&state.pool).await.unwrap();
+        let db = crate::db::init_db(&path).await.unwrap();
+        let chunk: Vec<u8> = sqlx::query_scalar("SELECT data FROM chunks WHERE chunk_id=0").fetch_one(&db).await.unwrap();
+        {
+            let board = state.board.read();
+            assert_eq!(board.cells[board.idx(8,5)].faction_id, if disband {1} else {2});
+            assert_eq!(chunk,board.extract_chunk_bytes(0));
+        }
+        let result: (i64,i64,i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM diplomacy_wars),
+            (SELECT count(*) FROM diplomacy_wars WHERE war_id=1),(SELECT points FROM factions WHERE id=1),
+            (SELECT count(*) FROM alliance_cooldowns WHERE faction_id=2),
+            (SELECT count(*) FROM player_logs WHERE summary LIKE '%停戦不成立%')")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(result, if disband {(1,0,100,0,1)} else {(0,0,80,1,0)});
+        db.close().await;
+        std::fs::remove_file(path).unwrap();
+    }
+}
