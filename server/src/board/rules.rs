@@ -378,7 +378,7 @@ fn default_ceasefire_proposal_ticks() -> u16 { 20 }
 fn default_ceasefire_grace_ticks() -> u16 { 10 }
 fn default_ceasefire_expiry_cooldown_ticks() -> u16 { 0 }
 fn default_protectorate_suzerain_rank_limit() -> u16 { 5 }
-fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 50 }
+fn default_protectorate_rejoin_cooldown_ticks() -> u16 { 100 }
 
 impl Default for GameRulesConfig {
     fn default() -> Self {

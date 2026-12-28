@@ -13,7 +13,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
   const ceasefire = rulesCfg?.ceasefire_duration_ticks ?? 50;
   const proposal = rulesCfg?.ceasefire_proposal_ticks ?? 20;
   const tribute = rulesCfg?.protectorate_point_tribute_pct ?? 50;
-  const rejoin = rulesCfg?.protectorate_rejoin_cooldown_ticks ?? 50;
+  const rejoin = rulesCfg?.protectorate_rejoin_cooldown_ticks ?? 100;
   const grace = rulesCfg?.ceasefire_grace_ticks ?? 10;
   const retry = rulesCfg?.ceasefire_expiry_cooldown_ticks ?? 0;
   const cooldown = rulesCfg?.faction_create_cooldown_ticks ?? 20;
