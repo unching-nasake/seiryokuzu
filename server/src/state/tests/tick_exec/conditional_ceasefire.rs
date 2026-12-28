@@ -1327,12 +1327,15 @@ async fn earlier_disband_invalidates_whole_later_signed_treaty_after_reopen() {
             else { AllianceBan { faction_id:3, ticks:5 } };
         let second = [
             Cession { from_faction_id:1,to_faction_id:2,spans:vec![[5,8,8]],cell_count:1,core_count:0,bbox:Some([8,5,8,5]) },
-            PointTransfer { from_faction_id:1,to_faction_id:2,amount:20 },
+            PointTransfer { from_faction_id:1,to_faction_id:2,amount:13 },
+            PointTransfer { from_faction_id:1,to_faction_id:2,amount:7 },
             AllianceBan { faction_id:2,ticks:10 },
         ];
         sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
             VALUES(1,1,1,3,1,?),(1,2,1,2,1,?)")
             .bind(serialize_terms(&[first]).unwrap()).bind(serialize_terms(&second).unwrap())
+            .execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO peace_signatures SELECT rowid,1,2 FROM ceasefire_schedules WHERE war_id=2")
             .execute(&state.pool).await.unwrap();
         let due = crate::db::ceasefires::due_schedules(&state.pool,1,1).await.unwrap();
         assert_eq!(due.len(),2);

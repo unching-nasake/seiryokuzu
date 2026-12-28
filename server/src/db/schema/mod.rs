@@ -61,7 +61,30 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v41: 参戦要請の最終送信時刻を戦役名簿に保存する。
 // v42: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
 // v43: 一括停戦提案に条件を保存する。従来の提案は無条件。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 44;
+// v44 は加入禁止と講和会議の二系列が存在する。v45 で両方を必須化する。
+pub(in crate::db) const SCHEMA_VERSION: i64 = 45;
+
+const PEACE_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS peace_demands(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER NOT NULL,
+        author INTEGER NOT NULL, target INTEGER NOT NULL,
+        own_rep INTEGER NOT NULL, enemy_rep INTEGER NOT NULL,
+        terms_json TEXT NOT NULL, adopted INTEGER NOT NULL DEFAULT 0,
+        agreed INTEGER NOT NULL DEFAULT 0, offer_id INTEGER,
+        UNIQUE(war_id,author,target))",
+    "CREATE TABLE IF NOT EXISTS peace_signatures(schedule_id INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL,
+        PRIMARY KEY(schedule_id,a,b))",
+    "CREATE TRIGGER IF NOT EXISTS clear_peace_signatures AFTER DELETE ON ceasefire_schedules BEGIN
+        DELETE FROM peace_signatures WHERE schedule_id=OLD.rowid; END",
+    "CREATE INDEX IF NOT EXISTS peace_offer ON peace_demands(offer_id)",
+    "CREATE TRIGGER IF NOT EXISTS clear_peace_campaign AFTER DELETE ON campaigns BEGIN
+        DELETE FROM peace_demands WHERE war_id=OLD.id; END",
+    "CREATE TRIGGER IF NOT EXISTS clear_peace_offer AFTER DELETE ON war_offers BEGIN
+        DELETE FROM peace_demands WHERE offer_id=OLD.id; END",
+    "CREATE TRIGGER IF NOT EXISTS clear_peace_front AFTER DELETE ON diplomacy_wars BEGIN
+        DELETE FROM peace_demands WHERE war_id=OLD.war_id AND offer_id IS NULL AND author IN (OLD.faction_a,OLD.faction_b)
+            AND target IN (OLD.faction_a,OLD.faction_b); END",
+];
 
 // v6 以前の延長済みセッションだけ期限を短縮し、以降の定期削除は保存期限の索引で絞る。
 pub(self) async fn normalize_user_session_expiries(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
@@ -159,7 +182,10 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         }
     }
     // v44: 通常の脱退待機と停戦による加入禁止は独立して満了する。
-    if version < 44 {
+    if version < 45 {
+        for &sql in PEACE_SCHEMA {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('alliance_cooldowns') WHERE name='ban_ticks')",
         ).fetch_one(&mut *conn).await?;

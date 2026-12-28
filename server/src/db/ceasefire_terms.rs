@@ -300,7 +300,7 @@ pub enum PlannedConditionalCeasefire {
         cessions: Vec<AppliedCeasefireCession>,
         releases: Vec<AppliedCeasefireRelease>,
         formed_protectorate: Option<(i64, i64)>,
-        point_transfer: Option<AppliedCeasefirePointTransfer>,
+        point_transfer: Vec<AppliedCeasefirePointTransfer>,
     },
     Failed {
         war_id: i64,
@@ -1344,4 +1344,13 @@ pub async fn led_alliance(
             SELECT faction_id FROM live_alliance_members WHERE season_id=?1 AND alliance_id=?2
             ORDER BY designated DESC,id LIMIT 1)",
     ).bind(season).bind(aid).bind(fid).fetch_optional(conn).await
+}
+
+// 講和会議で署名済みの複数の支払いは受取額と相殺せず判定する。
+pub(crate) fn payment_totals(payments: &[(i64,i64,i64)]) -> HashMap<i64,i128> {
+    let mut totals = HashMap::new();
+    for &(payer, _, amount) in payments {
+        *totals.entry(payer).or_default() += i128::from(amount);
+    }
+    totals
 }

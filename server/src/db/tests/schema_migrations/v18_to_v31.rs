@@ -2401,3 +2401,57 @@ async fn migrate_schema_v44_preserves_alliance_cooldown() {
         .fetch_one(&pool).await.unwrap();
     assert_eq!(row, (30, 0));
 }
+
+#[tokio::test]
+async fn split_v44_reopens_with_both_features_and_rejects_damage() {
+    for (ban, peace) in [(false,false),(true,false),(false,true),(true,true)] {
+        let path = std::env::temp_dir().join(format!("split-{}.db", rand::random::<u64>()));
+        let pool = crate::db::init_db(&path).await.unwrap();
+        sqlx::query("INSERT INTO alliance_cooldowns VALUES(1,2,7,33)").execute(&pool).await.unwrap();
+        if !ban {
+            sqlx::query("ALTER TABLE alliance_cooldowns DROP COLUMN ban_ticks").execute(&pool).await.unwrap();
+        }
+        if !peace {
+            for sql in [
+                "DROP TRIGGER clear_peace_campaign", "DROP TRIGGER clear_peace_front",
+                "DROP TRIGGER clear_peace_offer", "DROP TRIGGER clear_peace_signatures",
+                "DROP TABLE peace_demands", "DROP TABLE peace_signatures",
+            ] { sqlx::query(sql).execute(&pool).await.unwrap(); }
+        } else {
+            sqlx::query("INSERT INTO peace_demands VALUES(5,7,1,2,1,2,'[]',1,1,8)").execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO peace_signatures VALUES(3,1,2)").execute(&pool).await.unwrap();
+        }
+        sqlx::query(if ban || peace {"PRAGMA user_version=44"} else {"PRAGMA user_version=43"})
+            .execute(&pool).await.unwrap();
+        pool.close().await;
+        for _ in 0..2 {
+            let pool = crate::db::init_db(&path).await.unwrap();
+            let saved: (i64,i64,i64,i64,i64) = sqlx::query_as("SELECT remaining_ticks,ban_ticks,
+                (SELECT count(*) FROM peace_demands WHERE agreed=1 AND offer_id=8),
+                (SELECT count(*) FROM peace_signatures WHERE schedule_id=3),
+                (SELECT user_version FROM pragma_user_version) FROM alliance_cooldowns")
+                .fetch_one(&pool).await.unwrap();
+            assert_eq!(saved,(7,if ban {33} else {0},peace as i64,peace as i64,45));
+            pool.close().await;
+        }
+        let pool = crate::db::init_db(&path).await.unwrap();
+        let state = crate::state::AppState::migration_tick_fixture(pool.clone());
+        state.execute_hourly_tick(true).await.unwrap();
+        let timer: (i64,i64) = sqlx::query_as("SELECT remaining_ticks,ban_ticks FROM alliance_cooldowns")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(timer,(6,if ban {32} else {0}));
+        drop(state);
+        sqlx::query("INSERT INTO war_offers VALUES(8,7,1,2,20,30,'[]')").execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM war_offers WHERE id=8").execute(&pool).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM peace_demands").fetch_one(&pool).await.unwrap(),0);
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("PRAGMA user_version=44").execute(&mut *tx).await.unwrap();
+        sqlx::query("DROP TRIGGER clear_peace_offer").execute(&mut *tx).await.unwrap();
+        if ban { sqlx::query("CREATE TRIGGER clear_peace_offer AFTER DELETE ON war_offers BEGIN SELECT 1; END")
+            .execute(&mut *tx).await.unwrap(); }
+        tx.commit().await.unwrap();
+        pool.close().await;
+        assert!(crate::db::init_db(&path).await.is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+}

@@ -38,6 +38,44 @@ const REQUIRED_BASE_TABLES: &[&str] = &[
 
 const REQUIRED_BASE_VIEWS: &[&str] = &["war_roster", "war_joint"];
 
+// 同名の壊れた表・トリガーを IF NOT EXISTS で見逃さない。
+async fn validate_split_schema(conn: &mut SqliteConnection, version: i64) -> Result<(), sqlx::Error> {
+    let invalid = |name: &str| sqlx::Error::Protocol(format!("DB構造が不正です (user_version={version}, {name})"));
+    let keys: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pragma_table_xinfo('alliance_cooldowns')
+         WHERE upper(type)='INTEGER' AND [notnull]=1 AND hidden=0 AND
+         ((name='season_id' AND pk=1) OR (name='faction_id' AND pk=2) OR (name='remaining_ticks' AND pk=0))")
+        .fetch_one(&mut *conn).await?;
+    if keys != 3 { return Err(invalid("alliance_cooldowns")); }
+    let ban: Option<(String,i64,Option<String>,i64)> = sqlx::query_as(
+        "SELECT type,[notnull],dflt_value,hidden FROM pragma_table_xinfo('alliance_cooldowns') WHERE name='ban_ticks'")
+        .fetch_optional(&mut *conn).await?;
+    if let Some((ty,nn,default,hidden)) = &ban {
+        if !ty.eq_ignore_ascii_case("INTEGER") || *nn != 1 || default.as_deref()!=Some("0") || *hidden!=0 {
+            return Err(invalid("alliance_cooldowns.ban_ticks"));
+        }
+    }
+    let normalize = |s: &str| s.replace("IF NOT EXISTS ", "").split_whitespace()
+        .collect::<String>().to_ascii_lowercase();
+    let mut found = 0;
+    for &ddl in super::PEACE_SCHEMA {
+        let name = ddl.split_once("IF NOT EXISTS ").unwrap().1
+            .split(['(', ' ']).next().unwrap();
+        let saved: Option<String> = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name=? COLLATE NOCASE")
+            .bind(name).fetch_optional(&mut *conn).await?;
+        if let Some(sql) = saved {
+            if normalize(&sql) != normalize(ddl) { return Err(invalid(name)); }
+            found += 1;
+        }
+    }
+    let peace = found == super::PEACE_SCHEMA.len();
+    if found != 0 && !peace { return Err(invalid("peace_demands / peace_signatures")); }
+    if (version == 44 && !peace && ban.is_none()) || (version >= 45 && (!peace || ban.is_none())) {
+        return Err(invalid("peace_demands / alliance_cooldowns.ban_ticks"));
+    }
+    Ok(())
+}
+
 async fn validate_existing_db_structure(
     conn: &mut SqliteConnection,
     version: i64,
@@ -328,8 +366,8 @@ async fn validate_existing_db_structure(
     if version >= 41 {
         required_columns.push(("war_members", "defense_suzerain_seat"));
     }
-    if version >= 44 {
-        required_columns.push(("alliance_cooldowns", "ban_ticks"));
+    if version >= 43 {
+        validate_split_schema(conn, version).await?;
     }
     if version >= 43 {
         required_columns.push(("war_offers", "terms_json"));
@@ -416,6 +454,8 @@ pub(in crate::db) async fn is_empty_db(conn: &mut SqliteConnection) -> Result<bo
 
 /// 初回シーズン確定前の起動メタデータ以外の実データを保持するテーブル一覧（旧スキーマ互換のため存在確認後に走査する）
 pub(crate) const PERSISTENT_DATA_TABLES: &[&str] = &[
+    "peace_demands",
+    "peace_signatures",
     "season_map_meta",
     "chunks",
     "cell_painter_chunks",
