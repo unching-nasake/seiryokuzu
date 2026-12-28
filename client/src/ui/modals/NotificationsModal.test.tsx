@@ -262,6 +262,31 @@ describe('NotificationsModal', () => {
     expect(allTab?.getAttribute('aria-selected')).toBe('true');
   });
 
+  it.each(['timer', 'close'])('停戦は表示中の提案IDだけを既読にする %s', async mode => {
+    const mark = vi.fn();
+    const show = async (id: number) => {
+      renderModal({
+        user: { faction_id: 1, permissions: { can_ceasefire: true } } as NotificationsModalProps['user'],
+        diplomacy: { ...EMPTY_DIPLOMACY, ceasefire_proposals: [
+          { id, from_faction_id: 2, to_faction_id: 1, created_at: '' },
+        ] } as NotificationsModalProps['diplomacy'],
+        notifications: [2, undefined].map(proposal => ({
+          ...makeNotif(String(proposal), 'ceasefire', '新提案'), actionKind: 'ceasefire_offer' as const,
+          actionTargetId: 2, ceasefireProposalId: proposal,
+        })),
+        onMarkReadByIds: mark,
+      });
+      await flushEffects();
+      if (mode === 'timer') vi.advanceTimersByTime(2600);
+      else render(null, container as unknown as Element);
+      await flushEffects();
+    };
+    await show(1);
+    expect(mark).not.toHaveBeenCalled();
+    await show(2);
+    expect(mark).toHaveBeenCalledWith(new Set(['2']));
+  });
+
   it('支払要求は同じ盤面の本人が該当提案を開けるまで表示・閉じる操作で既読にしない', async () => {
     const mark = vi.fn();
     const props = {

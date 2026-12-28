@@ -210,14 +210,14 @@ export function NotificationsModal({
   const pointTargets = new Map((onOpenPoints && !busy ? incomingPointRequests : [])
     .map(p => [p.id, p.to_faction_id]));
   const activeJoinApplicantIds = new Set(incomingJoinRequests.map((r) => r.user_id));
-  const activeCeasefireFromIds = new Set(incomingCeasefires.map((p) => p.from_faction_id));
+  const ceasefireTargets = new Map(incomingCeasefires.map(p => [p.id, p.from_faction_id]));
   const activeCessionIds = new Set(incomingCessions.map((p) => p.id));
   const syncStateRef = useRef({
     canManageJoin,
     canManageCeasefire,
     canManageCession,
     activeJoinApplicantIds,
-    activeCeasefireFromIds,
+    ceasefireTargets,
     activeCessionIds, pointTargets,
   });
   syncStateRef.current = {
@@ -225,7 +225,7 @@ export function NotificationsModal({
     canManageCeasefire,
     canManageCession,
     activeJoinApplicantIds,
-    activeCeasefireFromIds,
+    ceasefireTargets,
     activeCessionIds, pointTargets,
   };
 
@@ -239,12 +239,9 @@ export function NotificationsModal({
     if (n.actionKind === 'join_request' && st.canManageJoin && n.actionTargetId !== undefined) {
       return st.activeJoinApplicantIds.has(n.actionTargetId);
     }
-    if (
-      n.actionKind === 'ceasefire_offer' &&
-      st.canManageCeasefire &&
-      n.actionTargetId !== undefined
-    ) {
-      return st.activeCeasefireFromIds.has(n.actionTargetId);
+    if (n.actionKind === 'ceasefire_offer') {
+      return st.canManageCeasefire && n.actionTargetId !== undefined &&
+        n.ceasefireProposalId !== undefined && st.ceasefireTargets.get(n.ceasefireProposalId) === n.actionTargetId;
     }
     if (
       n.actionKind === 'cession_offer' &&

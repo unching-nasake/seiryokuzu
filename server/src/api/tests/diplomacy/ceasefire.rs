@@ -1814,6 +1814,20 @@ async fn counter_proposal_marks_both_old_notifications_read_and_keeps_new_unread
     assert_eq!(a_rows.len(), 2);
     assert_eq!(a_rows[0], ("停戦提案".to_string(), 1), "A 側の旧案通知は既読");
     assert_eq!(a_rows[1], ("停戦の逆提案".to_string(), 0), "A 側の新案通知のみ未読");
+
+    // 表示済みの旧案の通知 ID で既読を送っても、同じ相手の新案に波及しない。
+    let ids: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, proposal_id FROM user_notifications WHERE season_id=1 AND user_id=1
+         AND action_kind='ceasefire_offer' ORDER BY id"
+    ).fetch_all(&state.pool).await.unwrap();
+    assert_ne!(ids[0].1, ids[1].1);
+    let mut conn = state.pool.acquire().await.unwrap();
+    for (idx, read) in [(0, 0_i64), (1, 1_i64)] {
+        crate::db::mark_user_notifications_read(&mut conn, 1, 1, false, &[ids[idx].0]).await.unwrap();
+        let flag: i64 = sqlx::query_scalar("SELECT is_read FROM user_notifications WHERE id=?")
+            .bind(ids[1].0).fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(flag, read);
+    }
 }
 
 #[tokio::test]
