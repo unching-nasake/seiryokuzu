@@ -604,6 +604,19 @@ pub async fn advance_at_tick_with_plans(
                                     // 署名時の名称は提案書に残し、履歴は実際の解散時点の名称で統一する。
                                     let alliance_name = super::ceasefire_terms::led_alliance(tx, season, *faction_id, *alliance_id).await?
                                         .ok_or_else(|| sqlx::Error::Protocol(super::ceasefire_terms::DISBAND_INVALID.into()))?;
+                                    // 未参戦国も含め、解散直前の生存加盟国に解散の事実だけを届ける。
+                                    let members: Vec<i64> = sqlx::query_scalar(
+                                        "SELECT DISTINCT f.user_id FROM live_alliance_members m
+                                         JOIN faction_members f ON f.faction_id=m.faction_id
+                                         WHERE m.season_id=? AND m.alliance_id=? AND m.faction_id NOT IN (?,?)")
+                                        .bind(season).bind(alliance_id).bind(a).bind(b).fetch_all(&mut **tx).await?;
+                                    if !members.is_empty() {
+                                        notices.push(Notice {
+                                            war_ended: false, users: members, title: "同盟解散",
+                                            body: format!("所属していた同盟「{alliance_name}」が解散しました。"),
+                                            pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false,
+                                        });
+                                    }
                                     sqlx::query("DELETE FROM alliance_members WHERE season_id=? AND alliance_id=?")
                                         .bind(season).bind(alliance_id).execute(&mut **tx).await?;
                                     super::timelapse_diplomacy::record_timelapse_event_in_tx(
@@ -881,6 +894,22 @@ pub async fn advance_at_tick_with_plans(
                                 .with_target(b),
                         )
                         .await?;
+                        let users = if war > 0 && parsed_terms.iter().any(|t| matches!(t,
+                            super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. })) {
+                            let private: Vec<i64> = sqlx::query_scalar(
+                                "SELECT DISTINCT user_id FROM faction_members WHERE faction_id IN (?,?)")
+                                .bind(a).bind(b).fetch_all(&mut **tx).await?;
+                            let signed: std::collections::HashSet<_> = private.iter().copied().collect();
+                            let others: Vec<_> = users.into_iter().filter(|u| !signed.contains(u)).collect();
+                            if !others.is_empty() {
+                                notices.push(Notice {
+                                    war_ended: false, users: others, title: "条件付き一括停戦発効",
+                                    body: format!("戦争#{war} 一括停戦発効"), pair: None, expired_offer: None,
+                                    protectorate_changed: false, alliance_changed: false,
+                                });
+                            }
+                            private
+                        } else { users };
                         notices.push(Notice {
                             war_ended: true,
                             users,

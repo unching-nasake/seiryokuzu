@@ -1259,9 +1259,32 @@ async fn conditional_ceasefire_disbands_only_signed_alliance_and_counts_from_eff
         ]).unwrap();
         sqlx::query("INSERT INTO ceasefire_schedules(season_id,war_id,sender,recipient,effective_tick,terms_json)
                      VALUES(1,0,1,2,1,?)").bind(terms).execute(&state.pool).await.unwrap();
+        let (sender, mut rx) = tokio::sync::mpsc::channel(64);
+        state.register_ws_user_sender(3, "disband".into(), sender);
+        state.init_vapid_keys().await.unwrap();
+        let mut pushes = state.take_push_receiver().unwrap();
         sqlx::query("UPDATE alliances SET name='Renamed' WHERE id=1").execute(&state.pool).await.unwrap();
         state.execute_hourly_tick(true).await.unwrap();
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT user_id,message FROM user_notifications WHERE title='同盟解散'")
+            .fetch_all(&state.pool).await.unwrap();
+        let expected = if changed { vec![] } else { vec![3_i64] };
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), expected);
+        let mut pushed = Vec::new();
+        while let Ok(job) = pushes.try_recv() {
+            if job.payload.title == "同盟解散" { pushed.extend(job.user_ids); }
+        }
+        assert_eq!(pushed, expected);
+        let mut received = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if frame.first() == Some(&crate::protocol::OP_SERVER_EVENT_JSON) {
+                let event: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+                if event["title"] == "同盟解散" { received.push(event["message"].clone()); }
+            }
+        }
+        assert_eq!(received.len(), expected.len());
         if !changed {
+            assert_eq!(received[0], "所属していた同盟「Renamed」が解散しました。");
+            assert_eq!(received[0], rows[0].1);
             let name: String = sqlx::query_scalar("SELECT payload_json->>'name' FROM timelapse_events WHERE kind='alliance_dissolved'")
                 .fetch_one(&state.pool).await.unwrap();
             assert_eq!(name, "Renamed");
