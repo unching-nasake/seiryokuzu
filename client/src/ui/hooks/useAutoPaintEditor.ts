@@ -45,6 +45,7 @@ import { isAutoPaintCaptureBusy } from './canvasInteraction/autoPaintPointer';
 import { AddToastFn, RefBox } from './useNotificationController';
 
 export interface AutoPaintRectDragState {
+  cameraVersion?: number;
   active: boolean;
   kind: 'rect' | 'capture';
   pointerId: number;
@@ -56,6 +57,7 @@ export interface AutoPaintRectDragState {
 }
 
 export interface AutoPaintRectTransformState {
+  cameraVersion?: number;
   active: boolean;
   pointerId: number;
   rectIndex: number;

@@ -200,7 +200,8 @@ export function attachOverlayBridge(deps: OverlayBridgeDeps): void {
     const labelDirty = deps.labelDirtyRef.current;
     deps.labelDirtyRef.current = false;
 
-    for (const ref of [deps.multiSelectRectDragRef, deps.cessionRectDragRef, deps.abandonRectDragRef]) {
+    for (const ref of [deps.multiSelectRectDragRef, deps.cessionRectDragRef, deps.abandonRectDragRef,
+      deps.autoPaintRectDragRef, deps.autoPaintRectTransformRef]) {
       if (ref?.current?.cameraVersion !== undefined && ref.current.cameraVersion !== renderer.cameraVersion) {
         ref.current = null;
       }

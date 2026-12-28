@@ -444,6 +444,7 @@ export function handleAutoPaintPointerDown(
     }
     if (deps.autoPaintCaptureSelectModeRef.current === 'rect') {
       deps.autoPaintRectDragRef.current = {
+        cameraVersion: renderer.cameraVersion,
         active: true,
         kind: 'capture',
         pointerId: e.pointerId,
@@ -479,6 +480,7 @@ export function handleAutoPaintPointerDown(
   ) {
     const origRect = curDraft.targets.rects[selIdx];
     deps.autoPaintRectTransformRef.current = {
+      cameraVersion: renderer.cameraVersion,
       active: true,
       pointerId: e.pointerId,
       rectIndex: selIdx,
@@ -518,6 +520,7 @@ export function handleAutoPaintPointerDown(
       const ry2 = Math.max(selRect.y1, selRect.y2);
       if (bx >= rx1 && bx <= rx2 && by >= ry1 && by <= ry2) {
         deps.autoPaintRectTransformRef.current = {
+          cameraVersion: renderer.cameraVersion,
           active: true,
           pointerId: e.pointerId,
           rectIndex: selIdx,
@@ -536,6 +539,7 @@ export function handleAutoPaintPointerDown(
     }
 
     deps.autoPaintRectDragRef.current = {
+      cameraVersion: renderer.cameraVersion,
       active: true,
       kind: 'rect',
       pointerId: e.pointerId,
@@ -606,12 +610,26 @@ export function cancelAutoPaintPointer(deps: AutoPaintPointerDeps, pointerId: nu
   }
 }
 
+function discardStaleRectangle(deps: AutoPaintPointerDeps, pointerId: number) {
+  for (const ref of [deps.autoPaintRectTransformRef, deps.autoPaintRectDragRef]) {
+    const drag = ref.current;
+    if (drag?.active && drag.pointerId === pointerId && drag.cameraVersion !== undefined &&
+        drag.cameraVersion !== deps.rendererRef.current?.cameraVersion) {
+      ref.current = null;
+      deps.requestOverlayRedraw();
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 自動塗りエディタの pointermove を処理する。消費した場合 true を返す */
 export function handleAutoPaintPointerMove(
   deps: AutoPaintPointerDeps,
   e: PointerEvent,
   renderer: BoardGLRenderer
 ): boolean {
+  if (discardStaleRectangle(deps, e.pointerId)) return true;
   const rectTransform = deps.autoPaintRectTransformRef.current;
   if (rectTransform && rectTransform.active && rectTransform.pointerId === e.pointerId) {
     if (rectTransform.origDraft && deps.autoPaintDraftRef.current !== rectTransform.origDraft) {
@@ -738,6 +756,7 @@ export function syncAutoPaintHoverHandle(
 
 /** 自動塗りエディタの pointerup を処理する。消費した場合 true を返す */
 export function handleAutoPaintPointerUp(deps: AutoPaintPointerDeps, e: PointerEvent): boolean {
+  if (discardStaleRectangle(deps, e.pointerId)) return true;
   const rectTransform = deps.autoPaintRectTransformRef.current;
   if (rectTransform && rectTransform.active && rectTransform.pointerId === e.pointerId) {
     const curDraft = deps.autoPaintDraftRef.current;

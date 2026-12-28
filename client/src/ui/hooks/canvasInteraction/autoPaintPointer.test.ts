@@ -162,6 +162,13 @@ it('四隅の角ハンドルで一軸だけ移動して確定しても他軸が�
     const moveEv = { pointerId: 1, pointerType: 'mouse', ...movePt } as PointerEvent;
     const upEv = { pointerId: 1, pointerType: 'mouse', ...movePt } as PointerEvent;
 
+    Object.assign(renderer, { cameraVersion: 1 });
+    expect(handleAutoPaintPointerDown(deps, downEv, false)).toBe(true);
+    handleAutoPaintPointerMove(deps, moveEv, renderer);
+    Object.assign(renderer, { cameraVersion: 2 });
+    expect(handleAutoPaintPointerUp(deps, upEv)).toBe(true);
+    expect(commit).not.toHaveBeenCalled();
+    expect(deps.autoPaintRectTransformRef.current).toBeNull();
     expect(handleAutoPaintPointerDown(deps, downEv, false), tc.name).toBe(true);
     expect(handleAutoPaintPointerMove(deps, moveEv, renderer), tc.name).toBe(true);
     expect(handleAutoPaintPointerUp(deps, upEv), tc.name).toBe(true);
@@ -447,4 +454,46 @@ it('キャプチャ範囲ドラッグ中は保存抑止対象となり、保存�
   deps.autoPaintCaptureSelectModeRef.current = 'cluster';
   expect(handleAutoPaintClick(deps, { x: 2, y: 2 })).toBe(true);
   expect(postMessage).not.toHaveBeenCalled();
+});
+
+it.each(['rect', 'move', 'capture', 'replace'])('%s は視点が変わった場合だけ確定を取り消す', async mode => {
+  const rawCells = new Uint8Array(20 * 20 * 8);
+  rawCells.set([1, 7, 0, 0, 1, 0], (3 * 20 + 3) * 8);
+  const renderer = { cameraVersion: 1, screenToBoard: (x: number, y: number) => ({ x, y }) } as unknown as BoardGLRenderer;
+  const draft = { targets: { cells: [], rects: [{ x1: 1, x2: 4, y1: 1, y2: 4 }] } };
+  const commit = vi.fn();
+  const postMessage = vi.fn(({ params, reply }: { params: CaptureRequest; reply: MessagePort }) => {
+    reply.postMessage(captureAutoPaint(params));
+    reply.close();
+  });
+  const board = { boardWidth: 20, boardHeight: 20 };
+  const deps = {
+    logicWorkerRef: { current: { postMessage } }, rendererRef: { current: renderer }, buffersRef: { current: { ...board, rawCells } },
+    stateRef: { current: { ...board, boardLoaded: true, user: { faction_id: 1 } } },
+    autoPaintEditActiveRef: { current: true }, autoPaintSavingRef: { current: false },
+    autoPaintSpacePanRef: { current: false }, autoPaintBrushColorRef: { current: null },
+    autoPaintEditToolRef: { current: mode === 'rect' || mode === 'move' ? 'rect' : 'capture' },
+    autoPaintCaptureSelectModeRef: { current: 'rect' }, autoPaintCaptureColorModeRef: { current: 'colors' },
+    autoPaintCaptureMergeModeRef: { current: mode === 'replace' ? 'replace' : 'merge' },
+    autoPaintDraftRef: { current: draft }, autoPaintSelectedRectIndexRef: { current: mode === 'move' ? 0 : null },
+    autoPaintRectTransformRef: { current: null }, autoPaintRectDragRef: { current: null },
+    autoPaintCellStrokeRef: { current: null }, timelapseModeRef: { current: false },
+    setAutoPaintSelectedRectIndex: vi.fn(), requestOverlayRedraw: vi.fn(), addToast: vi.fn(),
+    commitAutoPaintTargetsChange: commit, hitTestSelectedAutoPaintRectHandle: () => null,
+    computeTransformedAutoPaintRect: computeTransformedRect,
+  } as unknown as AutoPaintPointerDeps;
+  const event = (n: number) => ({ clientX: n, clientY: n, pointerId: 1, pointerType: 'mouse' } as PointerEvent);
+  for (const changed of [true, false]) {
+    handleAutoPaintPointerDown(deps, event(2), false);
+    handleAutoPaintPointerMove(deps, event(6), renderer);
+    if (changed) Object.assign(renderer, { cameraVersion: 2 });
+    handleAutoPaintPointerUp(deps, event(6));
+    if (mode === 'capture' || mode === 'replace') {
+      expect(postMessage).toHaveBeenCalledTimes(changed ? 0 : 1);
+      if (!changed) await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    }
+    expect(commit).toHaveBeenCalledTimes(changed ? 0 : 1);
+    expect(deps.autoPaintRectDragRef.current).toBeNull();
+    expect(deps.autoPaintRectTransformRef.current).toBeNull();
+  }
 });
