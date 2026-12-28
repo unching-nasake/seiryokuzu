@@ -639,6 +639,8 @@ export function mergeServerNotifications(
           matchedPairs.push({ localId: loc.id, serverId: srv.id });
           removedIds.push(loc.id);
         }
+      } else if (options?.preserveUnmatchedIds?.has(loc.id)) {
+        unmatchedLocal.push(loc);
       } else {
         removedIds.push(loc.id);
       }

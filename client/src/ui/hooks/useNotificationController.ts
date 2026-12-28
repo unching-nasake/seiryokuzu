@@ -963,6 +963,10 @@ export function useNotificationController({
           : {}),
       };
       const { user: recipient, season: { season_id: season } } = stateRef.current;
+      // ID付きの履歴は既読・作成時刻を含む確定値。遅着・重複配信で置き換えない。
+      if (validServerId !== undefined && notificationsRef.current.some(n => n.serverId === validServerId)) {
+        return item.id;
+      }
       // 履歴から先に追加された行は一度だけ使う。照合済みの同文通知は別の新着として扱う。
       const prior = !item.localOnly && validServerId === undefined && historyOnlyIds.current.size &&
         recipient?.logout_id && historyOwner.current === notificationHistoryKey(recipient, season)
@@ -1012,7 +1016,7 @@ export function useNotificationController({
       const wantsSound =
         opts?.sound === false ? false : opts?.sound === true ? true : !opts?.read;
       const fingerprint = JSON.stringify([
-        session, season, kind, title, message, item.actionKind, item.actionTargetId, item.ceasefireProposalId, item.highlightCells,
+        session, season, validServerId, kind, title, message, item.actionKind, item.actionTargetId, item.ceasefireProposalId, item.highlightCells,
       ]);
 
       // 同時に見えているゲーム画面が複数ある時だけ、前面の音もタブ間で調整する。
@@ -1416,8 +1420,10 @@ export function useNotificationController({
 
         const preserveUnmatchedIds = new Set<string>();
         for (const item of notificationsRef.current) {
-          if (item.serverId === undefined && item.localOnly !== true) {
-            const seq = notifSeqMapRef.current.get(item.id) ?? 0;
+          const seq = notifSeqMapRef.current.get(item.id) ?? 0;
+          if (item.serverId !== undefined && seq > fetchStartSeq) {
+            preserveUnmatchedIds.add(item.id);
+          } else if (item.serverId === undefined && item.localOnly !== true) {
             // 参加承認などは WS 配信後に履歴を保存する。直後の取得で削除済みとみなさない。
             const age = fetchStartedAt - Date.parse(item.createdAt);
             if (seq > fetchStartSeq || (seq > lastResyncSeqRef.current && age >= 0 && age <= NOTIF_MERGE_WINDOW_MS)) {

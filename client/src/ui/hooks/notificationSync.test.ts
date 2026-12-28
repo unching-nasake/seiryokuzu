@@ -2106,3 +2106,32 @@ it('支払要求の履歴が先着したら既読化せず外交の更新をま�
   expect(c.notificationsRef.current.every(n => !n.read && n.pointProposalId === n.serverId)).toBe(true);
   expect(api.markNotificationsRead).not.toHaveBeenCalled();
 });
+
+it('旧履歴より後の加盟WSは保持し、同IDの遅着で既読・日時・トーストを変更しない', async () => {
+  const addToast = vi.fn();
+  const c = setup({ addToast });
+  const push = (serverId: number) => c.pushNotification('faction', '加盟', '加入', 'info', { serverId });
+  let release!: () => void;
+  const empty = { season_id: 1, unread_count: 0, items: [] };
+  const list = vi.mocked(api.listNotifications);
+  list.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(empty); }));
+  const old = c.fetchServerNotifications();
+  push(8);
+  push(8);
+  release();
+  await old;
+  expect(c.notificationsRef.current).toMatchObject([{ serverId: 8, read: false }]);
+  expect(addToast).toHaveBeenCalledOnce();
+  const created_at = '2026-01-01T00:00:00Z';
+  list.mockResolvedValueOnce({ ...empty, items: [{ id: 9, kind: 'faction', title: '加盟', message: '加入',
+    created_at, read: true, action_kind: null, action_target_id: null }] });
+  await c.fetchServerNotifications({ force: true });
+  push(9);
+  expect(c.notificationsRef.current).toMatchObject([{ serverId: 9, read: true, createdAt: created_at }]);
+  expect(addToast).toHaveBeenCalledOnce();
+  push(10);
+  expect(addToast).toHaveBeenCalledTimes(2);
+  list.mockResolvedValueOnce(empty);
+  await c.fetchServerNotifications({ force: true });
+  expect(c.notificationsRef.current).toEqual([]);
+});
