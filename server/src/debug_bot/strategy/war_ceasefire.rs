@@ -756,7 +756,6 @@ pub(super) async fn step_ceasefires(
             if pending_individual.contains(&war_pair(from_fid, to_fid)) { continue; }
             let pair = war_pair(from_fid, to_fid);
             if !ctx.active_wars.contains(&pair)
-                || joint_pairs.contains(&pair)
                 || scheduled_ceasefires.contains(&pair)
                 || ctx.human_fids.contains(&to_fid)
             {
@@ -766,6 +765,9 @@ pub(super) async fn step_ceasefires(
             let from_name = ctx.faction_names.get(&from_fid).cloned().unwrap_or_default();
             let to_name = ctx.faction_names.get(&to_fid).cloned().unwrap_or_default();
             if recv_desire >= 0.5 {
+                if crate::db::ceasefires::overlaps_other_schedule(&mut **tx, season_id, 0, from_fid, to_fid).await? {
+                    continue;
+                }
                 let del = sqlx::query("DELETE FROM ceasefire_proposals WHERE id = ?")
                     .bind(prop_id)
                     .execute(&mut **tx)
@@ -1022,6 +1024,9 @@ pub(super) async fn step_ceasefires(
             let sender_name = ctx.faction_names.get(&sender_rep).cloned().unwrap_or_default();
             let recv_name = ctx.faction_names.get(&recv_rep).cloned().unwrap_or_default();
             if recv_avg >= 0.5 {
+                if crate::db::ceasefires::overlaps_other_schedule(&mut **tx, season_id, wid, sender_rep, recv_rep).await? {
+                    continue;
+                }
                 sqlx::query("DELETE FROM war_offers WHERE war_id=?1 AND sender IN (?2,?3) AND recipient IN (?2,?3)")
                     .bind(wid).bind(s_rep).bind(recv_rep)
                     .execute(&mut **tx)

@@ -148,12 +148,6 @@ pub async fn propose_ceasefire(
         Ok(opt) => opt,
         Err(e) => return api_internal_err("戦争状態確認失敗", e),
     };
-    match sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM war_joint j JOIN campaigns c ON c.id=j.war_id WHERE faction_a=? AND faction_b=? AND c.season_id=?)")
-        .bind(fa).bind(fb).bind(season_id).fetch_one(&mut *tx).await {
-        Ok(true)=>return api_err(StatusCode::CONFLICT,"同盟の一括停戦を利用してください"),
-        Err(e)=>return api_internal_err("停戦範囲確認失敗",e),
-        Ok(false)=>{}
-    }
     if current_war.is_none() || (!is_counter || payload.expected_war.is_some()) && current_war != payload.expected_war {
         return api_err(StatusCode::CONFLICT, "交戦情報が変わりました。画面を更新して停戦条件を再確認してください");
     }
@@ -694,6 +688,11 @@ pub async fn respond_ceasefire(
         return api_err(StatusCode::FORBIDDEN, "自勢力宛ての停戦提案ではありません");
     }
     if payload.accept {
+        match crate::db::ceasefires::overlaps_other_schedule(&mut tx, season_id, 0, from_fid, to_fid).await {
+            Ok(true) => return api_err(StatusCode::CONFLICT, "この戦線は一括停戦の発効待ちです"),
+            Err(e) => return api_internal_err("一括停戦予約の確認失敗", e),
+            Ok(false) => {}
+        }
         if let Err(r) = check_living_parties(&mut tx, season_id, from_fid, to_fid).await {
             return r;
         }

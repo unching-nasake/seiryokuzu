@@ -1759,6 +1759,47 @@ async fn peaceful_exit_ignores_unrelated_campaign_and_history() {
 }
 
 #[tokio::test]
+async fn alliance_individual_ceasefire_only_ends_its_pair_and_first_approval_wins() {
+    for (sender, token, joint_first) in [(1_i64, "tok_x", false), (3, "tok_z", false), (3, "tok_z", true)] {
+        let (state, addr, _) = alliance_fixture().await;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(&state.pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *state.pool.acquire().await.unwrap(), 1, 1, 2, "2026").await.unwrap();
+        let run = |user: &str, action| change_campaign(
+            ConnectInfo(addr), State(state.clone()), auth_headers(user), Path(war), Json(action),
+        );
+        assert_eq!(run("tok_z", WarAction::Join {
+            expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]),
+        }).await.status(), StatusCode::OK);
+        let started = sqlx::query_scalar("SELECT started_at FROM diplomacy_wars WHERE war_id=? AND ? IN (faction_a,faction_b)")
+            .bind(war).bind(sender).fetch_one(&state.pool).await.unwrap();
+        let propose = || propose_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers(token),
+            Json(CeasefireProposePayload {
+                expected_war: Some((Some(war), String::clone(&started))), target_faction_id: 2,
+                terms: vec![], terms_display_version: None, counter_proposal_id: None,
+            }));
+        let accept = || respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
+            Path(1), Json(CeasefireRespondPayload {
+                accept: true, expected_proposal_id: None, expected_terms_version: None, terms_display_version: None,
+            }));
+        let joint = || run("tok_y", WarAction::Respond { offer_id: 1, accept: true, expected_terms_version: None });
+        assert_eq!(propose().await.status(), StatusCode::OK);
+        assert_eq!(run("tok_x", WarAction::Propose).await.status(), StatusCode::OK);
+        if joint_first {
+            assert_eq!(joint().await.status(), StatusCode::OK);
+            assert_eq!(accept().await.status(), StatusCode::CONFLICT);
+        } else {
+            assert_eq!(accept().await.status(), StatusCode::OK);
+            assert_eq!(joint().await.status(), StatusCode::CONFLICT);
+        }
+        advance_ceasefires(&state, 30).await;
+        let remaining: Vec<(i64,i64)> = sqlx::query_as("SELECT faction_a,faction_b FROM war_joint WHERE war_id=?")
+            .bind(war).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(remaining, if joint_first { vec![] } else if sender == 1 { vec![(2,3)] } else { vec![(1,2)] });
+    }
+}
+
+#[tokio::test]
 async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
     use crate::db::ceasefire_terms::CeasefireTermInput;
     for (amount, transfer) in [(7, false), (100_000, false), (7, true)] {

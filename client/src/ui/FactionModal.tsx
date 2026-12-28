@@ -1,7 +1,7 @@
 import type { SubscribeGeography } from './hooks/useProtectorateConnectivity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useModalFocusTrap } from './useModalFocusTrap';
-import { campaignStats, groupWarsByCampaignId, incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
+import { incomingAllianceRequests, incomingProtectorateProposals, pendingDiplomacy, warCount } from '../shared/diplomacy';
 import { Campaigns } from './modals/Campaigns';
 import { AlliancePanel } from './modals/AlliancePanel';
 import { ProtectoratePanel } from './modals/ProtectoratePanel';
@@ -507,18 +507,6 @@ export function FactionModal({
   const myWars = diplomacy.wars.filter(
     (w) => w.faction_a === myFactionId || w.faction_b === myFactionId
   );
-  const joint = useMemo(() => {
-    const campaigns = diplomacy.campaigns;
-    if (!campaigns?.length) return new Set<DiplomacyState['wars'][number]>();
-    const warsByCampaign = groupWarsByCampaignId(diplomacy.wars);
-    const out = new Set<DiplomacyState['wars'][number]>();
-    for (const c of campaigns) {
-      const matching = warsByCampaign.get(c.id);
-      if (!matching?.length) continue;
-      for (const w of campaignStats(c, matching).joint) out.add(w);
-    }
-    return out;
-  }, [diplomacy.campaigns, diplomacy.wars]);
   const myTruces = (diplomacy.truces ?? []).filter(
     (t) => t.faction_a === myFactionId || t.faction_b === myFactionId
   );
@@ -1046,7 +1034,7 @@ export function FactionModal({
                 myFactionId={myFactionId}
                 myFactionSummary={myFactionSummary}
                 factionMap={fMap}
-                myWars={myWars.filter(w => !joint.has(w))}
+                myWars={myWars}
                 myTruces={myTruces}
                 incomingProposals={incomingProposals}
                 outgoingProposals={outgoingProposals}

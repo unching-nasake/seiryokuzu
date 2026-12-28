@@ -8,6 +8,29 @@ pub enum ProposalWindow {
     Open { expiry: i64, effective: i64 },
 }
 
+// 個別と一括は予約のキーが異なる。同じ戦線を二重に予約しないよう、
+// 提案時と承認時の両方で、もう一方の形式の予約を確認する。
+pub(crate) async fn overlaps_other_schedule(
+    db: &mut SqliteConnection, season: i64, war: i64, sender: i64, recipient: i64,
+) -> Result<bool, sqlx::Error> {
+    let sql = if war == 0 {
+        // 署名後に加わった戦線には一括停戦の予約は及ばない。
+        "SELECT EXISTS(SELECT 1 FROM war_joint j JOIN resolved_schedules s ON s.war_id=j.war_id
+         WHERE s.season_id=?1 AND j.faction_a=min(?2,?3) AND j.faction_b=max(?2,?3)
+           AND j.rep_a IN (s.rep1,s.rep2) AND j.rep_b IN (s.rep1,s.rep2)
+           AND (s.signed_pairs IS NULL OR EXISTS(SELECT 1 FROM json_each(s.signed_pairs)
+                WHERE value->>0=j.faction_a AND value->>1=j.faction_b)))"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM ceasefire_schedules s JOIN war_joint j
+           ON j.faction_a=min(s.sender,s.recipient) AND j.faction_b=max(s.sender,s.recipient)
+         WHERE s.season_id=?1 AND s.war_id=0 AND j.rep_a IN (?2,?3) AND j.rep_b IN (?2,?3)
+           AND j.war_id=?4)"
+    };
+    let query = sqlx::query_scalar(sql).bind(season).bind(sender).bind(recipient);
+    let query = if war == 0 { query } else { query.bind(war) };
+    query.fetch_one(db).await
+}
+
 pub async fn deadlines(
     db: &mut SqliteConnection,
     season: i64,
@@ -28,9 +51,9 @@ pub async fn deadlines(
     .bind(war)
     .bind(sender)
     .bind(recipient)
-    .fetch_one(db)
+    .fetch_one(&mut *db)
     .await?;
-    if scheduled {
+    if scheduled || overlaps_other_schedule(db, season, war, sender, recipient).await? {
         return Ok(ProposalWindow::Scheduled);
     }
     if let Some(ticks) = remaining {

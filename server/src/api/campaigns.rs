@@ -374,6 +374,9 @@ pub(super) async fn change(
                 "一括停戦取消"
             }
             WarAction::Respond { offer_id, accept, .. } => {
+                if accept && crate::db::ceasefires::overlaps_other_schedule(&mut tx, season, war, fid, other).await.map_err(db)? {
+                    return Err(api_err(StatusCode::CONFLICT, "対象戦線に個別停戦の発効待ちがあります"));
+                }
                 let required = if accept {
                     conference::verify_offer(&mut tx, season, war, fid, other, offer_id).await?
                 } else { Vec::new() };

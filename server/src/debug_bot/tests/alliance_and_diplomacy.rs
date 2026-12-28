@@ -395,12 +395,8 @@ async fn debug_bot_ally_join_reloads_actual_wars_excluding_truce_wait() {
         (w1, w2)
     };
 
-    // A(1)-B(3), A(1)-C(4), B(3)-D(5), D(5)-C(4) および war_id_2 をあらかじめ停戦予約済みにしておけば、
-    // 停戦候補は X(2) の新規交戦先（war_id_1 の同盟戦）だけになる
-    for (fa, fb) in [(1i64, 3i64), (1, 4), (3, 5), (4, 5)] {
-        sqlx::query("INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick) VALUES (?, 0, ?, ?, 999)")
-            .bind(season_id).bind(fa).bind(fb).execute(&state.pool).await.unwrap();
-    }
+    // 別戦役だけを予約済みにする。war_id_1 の A-B / A-C に個別予約があると
+    // 同じ戦線を含む一括停戦は提案できない。
     sqlx::query("INSERT INTO ceasefire_schedules(season_id, war_id, sender, recipient, effective_tick) VALUES (?, ?, 5, 3, 999)")
         .bind(season_id).bind(war_id_2).execute(&state.pool).await.unwrap();
 
@@ -456,7 +452,7 @@ async fn debug_bot_ally_join_reloads_actual_wars_excluding_truce_wait() {
     .fetch_one(&state.pool)
     .await
     .unwrap();
-    assert_eq!(x_indiv_sched, 0, "同盟戦の交戦ペアに個別停戦を予約してはならない");
+    assert_eq!(x_indiv_sched, 0, "Botは同盟戦で自発的に個別停戦を提案しない");
     let w1_sched: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM ceasefire_schedules WHERE season_id = ? AND war_id = ?",
     )
