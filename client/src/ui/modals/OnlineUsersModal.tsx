@@ -15,6 +15,7 @@ import {
 } from '../../shared/protocol';
 
 export interface OnlineUsersModalProps {
+  boardKey?: string;
   currentUserId?: number | null;
   liveCount?: number | null;
   onlineCountWsGenRef?: { current: number };
@@ -26,7 +27,12 @@ export interface OnlineUsersModalProps {
   onClose: () => void;
 }
 
-export function OnlineUsersModal({
+export function OnlineUsersModal(props: OnlineUsersModalProps) {
+  // 世代をまたぐと一覧・人数・取得中の要求を一緒に破棄する。同世代の再取得では前回値を残す。
+  return <BoardOnlineUsers key={props.boardKey} {...props} />;
+}
+
+function BoardOnlineUsers({
   currentUserId,
   liveCount,
   onlineCountWsGenRef,

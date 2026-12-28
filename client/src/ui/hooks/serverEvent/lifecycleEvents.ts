@@ -60,6 +60,9 @@ export function handleLifecycleNotificationServerEvent(e: any, deps: ServerEvent
     deps.clearHoverAndSelectedCell();
     deps.setPendingWar(null);
     deps.setPendingJoinFactionId(null);
+    deps.onlineCountFromWsRef.current = false;
+    if (deps.onlineCountWsGenRef) deps.onlineCountWsGenRef.current++;
+    deps.setOnlineUserCount(null);
     deps.setFactions([]);
     const emptyDiplomacy: DiplomacyState = {
       wars: [],

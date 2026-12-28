@@ -1189,10 +1189,15 @@ export function useMetadataSync({
       detailsAppliedRef.current = false;
       factionRetryCountRef.current = 0;
     }
+    if (generation != null && boardGenerationRef.current != null && generation !== boardGenerationRef.current) {
+      onlineCountFromWsRef.current = false;
+      if (onlineCountWsGenRef) onlineCountWsGenRef.current++;
+      setOnlineUserCount(null);
+    }
     display.acceptBoard(generation);
     boardGenerationRef.current = generation;
     applyPendingFactions();
-  }, [applyPendingFactions, display]);
+  }, [applyPendingFactions, display, onlineCountFromWsRef, onlineCountWsGenRef, setOnlineUserCount]);
 
   // シーズン取得が成功しても詳細一覧だけが失敗することがある。WS 由来の予約と集約する。
   const retryFactionDetails = useCallback(() => {
@@ -1278,7 +1283,7 @@ export function useMetadataSync({
         registrationPolicyReadyRef.current = true;
         setRegistrationPolicyStatus('ready');
         if (
-          !onlineCountFromWsRef.current && onlineGen === onlineCountWsGenRef?.current &&
+          sGen === seasonStatusGenRef.current && !onlineCountFromWsRef.current && onlineGen === onlineCountWsGenRef?.current &&
           typeof s.online_user_count === 'number' &&
           Number.isFinite(s.online_user_count)
         ) {

@@ -14,6 +14,36 @@ describe('OnlineUsersModal', () => {
     vi.useRealTimers();
   });
 
+  it('盤面再生成後に旧一覧が到着しても新勢力や人数に混ぜない', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', globalThis);
+    const root = doc.body as unknown as Element;
+    let release!: (rows: Awaited<ReturnType<typeof api.getOnlineUsers>>) => void;
+    const get = vi.spyOn(api, 'getOnlineUsers')
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockRejectedValueOnce(new Error('503'));
+    const sync = vi.fn();
+    const draw = (map: number) => act(async () => {
+      render(h(OnlineUsersModal, {
+        boardKey: JSON.stringify([1, map]), liveCount: null, onSyncedCount: sync, onClose: vi.fn(),
+        factionMap: new Map([[7, { id: 7, name: map === 1 ? '以前' : '新勢力', color_id: 1,
+          leader_user_id: 2, leader_name: '代表', initial_core_used: 0, territory_count: 1, core_count: 1, member_count: 1 }]]),
+      }), root);
+    });
+    try {
+      await draw(1);
+      await draw(2);
+      const old = { user_id: 1, username: '旧プレイヤー', faction_id: 7, faction_name: '以前', faction_color_id: 1 };
+      await act(async () => { release({ online_user_count: 1, users: [old],
+        offline_users: [{ ...old, last_disconnected_at: 1 }] }); });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(doc.body.textContent).toContain('503');
+      expect(doc.body.textContent).not.toContain('旧プレイヤー');
+      expect(sync).not.toHaveBeenCalled();
+    } finally { act(() => render(null, root)); }
+  });
+
   it('HTTP開始後にWS人数世代が進んだ場合、旧応答で親の人数を上書きせず閉じた後も新しい人数を保つ', async () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);

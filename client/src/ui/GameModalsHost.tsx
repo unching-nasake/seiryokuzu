@@ -839,6 +839,7 @@ export function GameModalsHost({
       )}
       {modal === 'online' && (
         <LazyOnlineUsersModal
+          boardKey={JSON.stringify([season.season_id, season.map_generation])}
           currentUserId={user?.id ?? null}
           liveCount={onlineUserCount}
           onlineCountWsGenRef={onlineCountWsGenRef}
