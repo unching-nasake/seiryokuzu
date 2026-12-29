@@ -203,10 +203,10 @@ pub(super) async fn change(
         let notices = AppState::build_bulk_user_notifications(
             &recipients, "war", title, &body, None, None, None,
         );
-        crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices).await.map_err(db)?;
+        let ids = crate::db::insert_user_notifications_returning_ids_in_tx(&mut tx, season, &notices).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         // 要請では戦況を更新しない。宛先以外への再取得通知も不要。
-        send_campaign_notice(state, format!("campaign-join-{season}-{war}-{recipient}"),
+        send_campaign_notice(state, season, war, &ids, format!("campaign-join-{season}-{war}-{recipient}"),
             &recipients, title, body, "war", true);
         return Ok(Json(serde_json::json!({"ok":true, "retry_after_ms":interval})).into_response());
     }
@@ -460,7 +460,7 @@ pub(super) async fn change(
         None,
         None,
     );
-    crate::db::insert_user_notifications_in_tx(&mut tx, season, &notices)
+    let ids = crate::db::insert_user_notifications_returning_ids_in_tx(&mut tx, season, &notices)
         .await
         .map_err(db)?;
     // action_mutex 下で確定盤面と参戦後の外交を突き合わせ、コミット後だけ公開する。
@@ -516,20 +516,21 @@ pub(super) async fn change(
         }).to_string())
     };
     state.broadcast_event_frame(event);
-    send_campaign_notice(state, format!("campaign-{war}"), &recipients, title, body, kind, should_send_push);
+    send_campaign_notice(state, season, war, &ids, format!("campaign-{war}"), &recipients, title, body, kind, should_send_push);
     Ok(Json(serde_json::json!({"ok":true})).into_response())
 }
 
 fn send_campaign_notice(
-    state: &AppState, tag: String, recipients: &[i64], title: &str, body: String,
+    state: &AppState, season: i64, war: i64, ids: &[(i64, i64)],
+    tag: String, recipients: &[i64], title: &str, body: String,
     kind: &str, should_send_push: bool,
 ) {
-    state.send_event_to_users(
-        recipients,
-        encode_event_json(
-            &serde_json::json!({"type":"campaign_notice","title":title,"message":body,"kind":kind,"push_target":should_send_push}).to_string(),
-        ),
-    );
+    for &(user_id, id) in ids {
+        let event = serde_json::json!({"type":"campaign_notice","title":title,"message":body,
+            "kind":kind,"push_target":should_send_push,"server_id":id,"war_id":war,
+            "season_id":season,"user_id":user_id});
+        state.send_event_to_users(&[user_id], encode_event_json(&event.to_string()));
+    }
     if should_send_push {
         state.enqueue_push_to_users(
             recipients,

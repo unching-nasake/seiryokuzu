@@ -1421,3 +1421,15 @@ it('同時刻の講和要求は履歴IDで照合し切断中の新着を未読�
   expect(result.syncReadIds).toEqual([]);
   expect(result.merged.find(n => n.serverId===12)?.read).toBe(false);
 });
+
+it.each(['参戦要請', '防衛参戦要請'])('同名戦争の%sは新着順の履歴でも別の要請を既読にしない', title => {
+  const first: NotificationItem = { id:'srv:11', serverId:11, kind:'war', title,
+    message:'「A・B戦争」への要請', createdAt:'2026-12-28T10:00:00Z', read:true };
+  const rows = [12,11].map(id => ({ id, kind:'war' as const, title, message:first.message,
+    created_at:first.createdAt, read:id===11, action_kind:null, action_target_id:null, proposal_id:null }));
+  const result = mergeServerNotifications([first], rows);
+  expect(result.syncReadIds).toEqual([]);
+  expect(result.merged.map(n => [n.serverId, n.read])).toEqual([[12,false],[11,true]]);
+  expect(sameNotificationEvent(first, result.merged[0])).toBe(false);
+  expect(mergeServerNotifications([{...first,serverId:undefined}], rows).syncReadIds).toEqual([]);
+});

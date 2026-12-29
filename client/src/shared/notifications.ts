@@ -555,7 +555,10 @@ export function sameNotificationEvent(loc: NotificationItem, srv: NotificationIt
     return loc.kind === srv.kind && loc.ceasefireProposalId !== undefined &&
       loc.ceasefireProposalId === srv.ceasefireProposalId && actionIdentityMatchesForMerge(loc, srv);
   }
-  if (loc.title === '講和会議' || srv.title === '講和会議') {
+  if (loc.serverId !== undefined && srv.serverId !== undefined && loc.serverId !== srv.serverId) return false;
+  if (loc.title === '参戦要請' || srv.title === '参戦要請' ||
+      loc.title === '防衛参戦要請' || srv.title === '防衛参戦要請' ||
+      loc.title === '講和会議' || srv.title === '講和会議') {
     return loc.serverId !== undefined && loc.serverId === srv.serverId;
   }
   // 同盟加盟通知はサーバー発行IDが揃っている場合のみ同一イベントとみなし、本文・近い時刻で別イベントに既読を引き継がない

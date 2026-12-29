@@ -283,6 +283,9 @@ async fn join_request_cooldown_survives_restart_and_rolls_back_with_notice() {
         .execute(&state.pool).await.unwrap();
     let pool = state.pool.clone();
     let war = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
+    let old: String = sqlx::query_scalar("SELECT name FROM factions WHERE id=2").fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE factions SET name='旧B' WHERE id=2").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE factions SET name=? WHERE id=5").bind(old).execute(&pool).await.unwrap();
     let other = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(),1,1,5,"2026").await.unwrap();
     async fn send(s: &AppState, war: i64, uid: i64, recipient: i64, ms: i64) -> Response {
         let headers = auth_headers(if uid == 1 { "tok_x" } else { "tok_4" });
@@ -292,8 +295,19 @@ async fn join_request_cooldown_survives_restart_and_rolls_back_with_notice() {
     let counts = || sqlx::query_as::<_, (i64,i64)>(
         "SELECT (SELECT count(*) FROM user_notifications),(SELECT count(*) FROM player_logs)",
     ).fetch_one(&pool);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    state.register_ws_user_sender(3, "tok_z".into(), tx);
     assert_eq!(send(&state, war, 1, 3, 0).await.status(), StatusCode::OK);
+    let event: serde_json::Value = serde_json::from_slice(&rx.try_recv().unwrap()[1..]).unwrap();
+    assert_eq!(event["war_id"], war);
+    let first = event["server_id"].as_i64().unwrap();
+    drop(rx);
     assert_eq!(send(&state, other, 1, 3, 0).await.status(), StatusCode::OK);
+    crate::db::mark_user_notifications_read(&mut *pool.acquire().await.unwrap(),1,3,false,&[first]).await.unwrap();
+    let (rows, _) = crate::db::list_user_notifications(&pool,1,3,10).await.unwrap();
+    assert_eq!(rows[0].message, rows[1].message);
+    assert_eq!(rows[1].id, first);
+    assert!(rows[1].read && !rows[0].read);
     assert_eq!(send(&state, war, 1, 4, 0).await.status(), StatusCode::OK);
     assert!(crate::db::wars::join_invited(&mut *pool.acquire().await.unwrap(),1,war,4,"2026").await.unwrap());
     drop(state);

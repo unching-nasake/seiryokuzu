@@ -76,7 +76,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     return true;
   }
   if (e.type === 'campaign_notice') {
-    if (e.title === '講和会議' && e.user_id != null &&
+    if (e.user_id != null &&
         (e.user_id !== deps.stateRef.current.user?.id || e.season_id !== deps.stateRef.current.season.season_id)) return true;
     if (e.expired_offer_from > 0 && e.expired_offer_to === deps.stateRef.current.user?.faction_id) {
       deps.markActionNotificationsRead('ceasefire_offer', e.expired_offer_from);
