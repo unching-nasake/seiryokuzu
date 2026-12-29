@@ -131,7 +131,7 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     if (deps.stateRef.current.user?.logout_id) {
       deps.scheduleNotifReconnectFetch('refresh');
     }
-    deps.scheduleJitteredDiplomacyRefresh();
+    if (e.history_only !== true) deps.scheduleJitteredDiplomacyRefresh();
     return true;
   }
   if (e.type === 'protectorate_proposed' || e.type === 'protectorate_notice') {

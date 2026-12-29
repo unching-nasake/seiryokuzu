@@ -1135,3 +1135,22 @@ describe('processServerEvent (notifications & ticks)', () => {
     );
   });
 });
+
+it.each([1, 2, 3])('自動APチャージの設定と発動で勢力%dの取得範囲を限定する', fid => {
+  const deps = createMockDeps();
+  deps.stateRef.current.user = createMockUser({ faction_id: fid, logout_id: 'token' });
+  processServerEvent({ type: 'auto_ap_settings_updated', faction_id: 1 }, deps);
+  expect(deps.setFactionRefreshSeq).toHaveBeenCalledTimes(fid === 1 ? 1 : 0);
+  expect(deps.scheduleListFactions).not.toHaveBeenCalled();
+  vi.mocked(deps.setFactionRefreshSeq).mockClear();
+  processServerEvent({ type: 'hourly_tick', settled: false, auto_ap_charge_only: true, tick_number: 6 }, deps);
+  processServerEvent({ type: 'faction_points_updated', faction_id: 1, affected_faction_ids: [1] }, deps);
+  if (fid === 1) processServerEvent({ type: 'point_request_notice', history_only: true }, deps);
+  expect(deps.setFactionRefreshSeq).toHaveBeenCalledTimes(fid === 1 ? 1 : 0);
+  expect(deps.scheduleNotifReconnectFetch).toHaveBeenCalledTimes(fid === 1 ? 1 : 0);
+  expect(deps.scheduleListFactions).toHaveBeenCalledTimes(1);
+  expect(deps.scheduleJitteredMetadataRefresh).toHaveBeenCalledWith(true);
+  expect(deps.scheduleJitteredDiplomacyRefresh).not.toHaveBeenCalled();
+  processServerEvent({ type: 'hourly_tick', settled: true, tick_number: 7 }, deps);
+  expect(deps.scheduleJitteredMetadataRefresh).toHaveBeenLastCalledWith();
+});

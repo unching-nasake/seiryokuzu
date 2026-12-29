@@ -166,6 +166,7 @@ impl Drop for AlertGuard<'_> {
 
 pub(super) struct TickEvents {
     pub(super) charged_users: Vec<i64>,
+    pub(super) charged_factions: Vec<i64>,
     pub(super) extinct_member_uids: HashMap<i64, Vec<i64>>,
     pub(super) encircled_victim_infos: Vec<super::tx::EncircledVictimInfo>,
     pub(super) ceasefires: Vec<crate::db::ceasefires::Notice>,
@@ -769,7 +770,7 @@ impl AppState {
         // 確定時の宛先・本文を盤面と同時に保存する。WS と Push はコミット後だけ配信する。
         let mut history = Vec::new();
         // 決算・停戦支払い・自動塗り・待機減算がすべて確定した残高とAPで判定する。
-        let charged_users = auto_ap_charge(&mut tx, season_id, plan, &point_unit, &mut history)
+        let (charged_users, charged_factions) = auto_ap_charge(&mut tx, season_id, plan, &point_unit, &mut history)
             .await.map_err(|e| format!("自動APチャージ失敗: {e}"))?;
         for (fid, name, _, reason) in newly_extinct_logs {
             if let Some(users) = extinct_member_uids.get(fid) {
@@ -833,6 +834,7 @@ impl AppState {
         }
         Ok(TickEvents {
             charged_users,
+            charged_factions,
             extinct_member_uids,
             encircled_victim_infos,
             ceasefires,
@@ -851,11 +853,12 @@ async fn auto_ap_charge(
     plan: &TickPlan,
     unit: &str,
     history: &mut Vec<crate::db::NewUserNotification>,
-) -> Result<Vec<i64>, sqlx::Error> {
+) -> Result<(Vec<i64>, Vec<i64>), sqlx::Error> {
     let mut recipients = Vec::new();
+    let mut factions = Vec::new();
     let cost = plan.rules.point_ap_distribution_cost;
     if !plan.should_refill_ap || cost <= 0 {
-        return Ok(recipients);
+        return Ok((recipients, factions));
     }
     // 勢力ごとに1回だけ抽選。待機設定が0でも同一Tickで連続購入しない。
     let eligible: Vec<(i64, String)> = sqlx::query_as(
@@ -890,11 +893,12 @@ async fn auto_ap_charge(
             dist.member_count, dist.per_member_ap, dist.actual_total_ap
         );
         insert_player_log(&mut **tx, PlayerLogInput::new(season_id, 0, "システム", fid, "faction", &message)).await?;
+        factions.push(fid);
         let start = recipients.len();
         recipients.extend(members.iter().map(|&(uid, _)| uid));
         history.extend(AppState::build_bulk_user_notifications(
             &recipients[start..], "faction", "APチャージ", &message, None, None, None,
         ));
     }
-    Ok(recipients)
+    Ok((recipients, factions))
 }

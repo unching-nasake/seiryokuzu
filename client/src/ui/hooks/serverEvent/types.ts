@@ -124,7 +124,7 @@ export interface ServerEventDeps {
     ttlMs: number,
     meta?: BatchDiscountDebtMeta
   ) => void;
-  scheduleJitteredMetadataRefresh: () => void;
+  scheduleJitteredMetadataRefresh: (userOnly?: boolean) => void;
   scheduleNotifReconnectFetch: (reason?: 'refresh') => void;
   scheduleListFactions: () => void;
   scheduleUserRefresh: () => void;

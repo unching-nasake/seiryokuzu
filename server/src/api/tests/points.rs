@@ -2079,7 +2079,11 @@ async fn auto_ap_charge_respects_role_reserve_cooldown_and_full_ap() {
     );
     assert_eq!(save("tok_ma", member, 100).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(save("tok_la", leader, -1).await.status(), StatusCode::BAD_REQUEST);
+    let mut events = state.broadcast_tx.subscribe();
     assert_eq!(save("tok_la", leader, 100).await.status(), StatusCode::OK);
+    let frame = events.try_recv().unwrap();
+    let setting: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+    assert_eq!(setting, serde_json::json!({"type":"auto_ap_settings_updated","faction_id":1}));
     assert_eq!(save("tok_la", leader, 0).await.status(), StatusCode::CONFLICT);
     {
         let mut rules = state.game_rules.write();
@@ -2104,8 +2108,37 @@ async fn auto_ap_charge_respects_role_reserve_cooldown_and_full_ap() {
     sqlx::query("UPDATE factions SET points=500, ap_grant_cooldown_ticks=2 WHERE id=1").execute(&state.pool).await.unwrap();
     state.execute_manual_tick().await.unwrap();
     assert_eq!(read().await.unwrap(), (500, 1, 20));
+    let mut events = state.broadcast_tx.subscribe();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let conn = state.register_ws_user_sender(leader, "tok_la".to_string(), tx);
     state.execute_manual_tick().await.unwrap();
     assert_eq!(read().await.unwrap(), (100, 3, 80));
+    let mut scoped = false;
+    let mut tick = false;
+    while let Ok(frame) = events.try_recv() {
+        if frame.first() != Some(&OP_SERVER_EVENT_JSON) { continue; }
+        let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+        if ev["type"] == "hourly_tick" {
+            assert_eq!(ev["auto_ap_charge_only"], true);
+            tick = true;
+        }
+        if ev["type"] == "faction_points_updated" {
+            assert_eq!(ev["affected_faction_ids"], serde_json::json!([1]));
+            scoped = true;
+        }
+    }
+    assert!(tick && scoped);
+    let mut history = false;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.first() != Some(&OP_SERVER_EVENT_JSON) { continue; }
+        let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+        if ev["type"] == "point_request_notice" {
+            assert_eq!(ev["history_only"], true);
+            history = true;
+        }
+    }
+    assert!(history);
+    state.unregister_ws_user_sender(leader, conn);
     sqlx::query("UPDATE factions SET points=500, ap_grant_cooldown_ticks=0 WHERE id=1").execute(&state.pool).await.unwrap();
     sqlx::query("UPDATE users SET ap=1000").execute(&state.pool).await.unwrap();
     state.execute_manual_tick().await.unwrap();

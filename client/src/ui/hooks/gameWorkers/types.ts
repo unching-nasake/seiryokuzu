@@ -346,7 +346,7 @@ export interface UseGameWorkersParams {
   clearAutoPaintDraft: () => void;
   resetPrivateStateOnAuthLoss: () => void;
   refreshMetadata: (force?: boolean) => Promise<void>;
-  scheduleJitteredMetadataRefresh: () => void;
+  scheduleJitteredMetadataRefresh: (userOnly?: boolean) => void;
   scheduleListFactions: (fast?: boolean, subscription?: RefBox<boolean>) => void;
   scheduleUserRefresh: () => void;
   scheduleDiplomacyRefreshNow: () => void;

@@ -112,6 +112,14 @@ describe('netWorkerHandler (metadata & events)', () => {
     } as MessageEvent);
     expect(wsSubscribedKeyRef.current).toBe('1:2');
     expect(scheduleJitteredMetadataRefresh).toHaveBeenCalledTimes(1);
+    Object.assign(deps.params.stateRef.current, {
+      season: { phase: 'active', season_id: 1, tick_number: 10 },
+    });
+    handler({ data: {
+      type: 'tickSync', wsGen: 1, wsConnSeq: 2, phase: 'active', tickNumber: 11,
+      ap: 0xffffffff, nextTickUnix: 1_700_000_100, seasonId: 1,
+    } } as MessageEvent);
+    expect(scheduleJitteredMetadataRefresh).toHaveBeenLastCalledWith(true);
   });
 
   it('割譲確認中は第三国の奪取で再照会し、無関係な塗りでは再照会しない', () => {

@@ -1814,8 +1814,7 @@ pub async fn set_auto_ap_charge(
             return api_internal_err("自動APチャージ設定保存失敗", e);
         }
         let event = serde_json::json!({
-            "type": "faction_points_updated", "faction_id": faction_id,
-            "affected_faction_ids": [faction_id],
+            "type": "auto_ap_settings_updated", "faction_id": faction_id,
         });
         state.broadcast_event_frame(encode_event_json(&event.to_string()));
         Json(serde_json::json!({"ok": true})).into_response()

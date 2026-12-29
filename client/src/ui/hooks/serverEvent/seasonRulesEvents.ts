@@ -221,8 +221,18 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         deps.setUser((prev) => (prev ? applyUserCooldownTick(prev) : prev));
       }
     }
-    deps.setFactionRefreshSeq((n) => n + 1);
-    deps.scheduleJitteredMetadataRefresh();
+    // 自動購入だけのTickは後続の残高イベントが対象勢力の詳細と公開一覧を更新する。
+    if (e.auto_ap_charge_only === true && e.settled === false) {
+      // 他勢力の購入と同時に自勢力の待機が進む場合は、その減算も詳細に反映する。
+      const ownId = deps.stateRef.current.user?.faction_id;
+      if (ownId && (curFactions.find(f => f.id === ownId)?.ap_grant_cooldown_ticks ?? 0) > 0) {
+        (deps.setPointRefreshSeq ?? deps.setFactionRefreshSeq)((n) => n + 1);
+      }
+      deps.scheduleJitteredMetadataRefresh(true);
+    } else {
+      deps.setFactionRefreshSeq((n) => n + 1);
+      deps.scheduleJitteredMetadataRefresh();
+    }
     return true;
   }
 
@@ -318,6 +328,13 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         ...prev,
         point_unit: e.point_unit,
       }));
+    }
+    return true;
+  }
+
+  if (e.type === 'auto_ap_settings_updated') {
+    if (e.faction_id > 0 && deps.stateRef.current.user?.faction_id === e.faction_id) {
+      (deps.setPointRefreshSeq ?? deps.setFactionRefreshSeq)((n) => n + 1);
     }
     return true;
   }

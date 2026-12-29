@@ -1592,14 +1592,21 @@ export function useMetadataSync({
   forceRefreshMetadataRef.current = forceRefreshMetadata;
 
   // ティック同期・定期補充時の Thundering Herd を防ぐため 0〜2,000ms のジッター付きで 1 回に統合して再取得する
-  const scheduleJitteredMetadataRefresh = useCallback(() => {
-    if (jitteredTickRefreshTimerRef.current !== null) return;
+  const tickUserOnly = useRef(false);
+  const scheduleJitteredMetadataRefresh = useCallback((userOnly = false) => {
+    if (jitteredTickRefreshTimerRef.current !== null) {
+      // 先行する再接続・外交変更等の全体同期を狭めない。
+      if (!userOnly) tickUserOnly.current = false;
+      return;
+    }
+    tickUserOnly.current = userOnly;
     const delay = Math.floor(Math.random() * 2000);
     jitteredTickRefreshTimerRef.current = window.setTimeout(() => {
       jitteredTickRefreshTimerRef.current = null;
-      void refreshMetadata();
+      if (!tickUserOnly.current) void refreshMetadata();
+      else if (stateRef.current.user) void refreshUserOnly();
     }, delay);
-  }, [refreshMetadata]);
+  }, [refreshMetadata, refreshUserOnly, stateRef]);
 
   const refreshFactionsNow = useCallback(() => {
     clearFactionRetry();

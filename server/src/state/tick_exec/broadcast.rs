@@ -134,6 +134,7 @@ impl AppState {
         next_settlement_elapsed: u16,
         next_boost: bool,
         has_point_updates: bool,
+        charged_factions: &[i64],
         point_settlement_interval_ticks: u16,
         tick_interval_minutes: u32,
         start_ver: Option<u64>,
@@ -196,6 +197,11 @@ impl AppState {
         }
 
         // 4. ティック完了イベント・停戦期間満了・設立後保護期間満了通知
+        // 決算や外交の変化を伴うTickは従来どおり全体を同期する。
+        let charge_only = !charged_factions.is_empty() && !will_settle && !has_point_updates
+            && newly_extinct_factions.is_empty() && expired_truce_infos.is_empty()
+            && expired_protection_infos.is_empty() && ceasefires.is_empty()
+            && auto_cancelled_cessions.is_empty();
         self.broadcast_tick_and_diplomacy_events(
                 season_id,
                 expected_gen,
@@ -218,9 +224,16 @@ impl AppState {
                 tick_interval_minutes,
                 next_boost,
                 tick_ap_version,
+                charge_only,
             );
         if will_settle || has_point_updates {
             self.broadcast_event_frame(encode_event_json(r#"{"type":"faction_points_updated"}"#));
+        } else if let Some(fid) = charged_factions.first() {
+            let event = serde_json::json!({
+                "type": "faction_points_updated", "faction_id": fid,
+                "affected_faction_ids": charged_factions,
+            });
+            self.broadcast_event_frame(encode_event_json(&event.to_string()));
         }
 
         if ceasefires.iter().any(|n| n.alliance_changed) {

@@ -318,7 +318,7 @@ export function FactionPointsPanel({
       if (mountedRef.current) {
         await onReloadDetail(myFactionId, true).catch(() => {});
       }
-      if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
+      if (!opts?.autoSettings && isPointsOwnerCurrent()) await onRefresh().catch(() => {});
     } catch (err) {
       if (opts?.autoSettings && isUnknownMutationError(err)) {
         onToast('自動APチャージ設定の保存結果を確認できませんでした。最新の設定を確認してください。', 'error');
@@ -353,7 +353,7 @@ export function FactionPointsPanel({
         if (mountedRef.current) {
           await onReloadDetail(myFactionId, true).catch(() => {});
         }
-        if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
+        if (!opts?.autoSettings && isPointsOwnerCurrent()) await onRefresh().catch(() => {});
       }
     } finally {
       busyRef.current = false;

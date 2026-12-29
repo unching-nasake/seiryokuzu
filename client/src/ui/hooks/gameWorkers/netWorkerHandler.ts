@@ -1450,6 +1450,7 @@ function handleTickSyncMessage(
 if (msg.wsGen !== undefined && msg.wsGen !== params.wsGenRef.current) return;
 const curWsGen = msg.wsGen ?? params.wsGenRef.current;
 const subKey = `${curWsGen}:${typeof msg.wsConnSeq === 'number' ? msg.wsConnSeq : 0}`;
+const beforeTick = params.stateRef.current.season;
 const isInitialTickSync = params.wsSubscribedKeyRef
   ? params.wsSubscribedKeyRef.current !== subKey
   : params.receivedInitialTickSyncWsGenRef.current !== curWsGen;
@@ -1508,7 +1509,11 @@ const refreshedAfterSubscribe =
   (params.inFlightRefreshRef.current !== null ||
     Date.now() - params.lastRefreshAtRef.current < 5000);
 if (!(isInitialTickSync && !seasonChanged && refreshedAfterSubscribe)) {
-  params.scheduleJitteredMetadataRefresh();
+  // 通常の1Tick進行は直後のhourly_tickで全体同期の要否が確定する。
+  const regularTick = !isInitialTickSync && !seasonChanged && beforeTick?.phase === 'active' &&
+    msg.phase === 'active' && beforeTick.season_id === msg.seasonId &&
+    beforeTick.tick_number + 1 === msg.tickNumber;
+  params.scheduleJitteredMetadataRefresh(regularTick);
 }
 if (params.modalRef.current === 'logs') {
   params.setLogsLiveSignal((n) => n + 1);

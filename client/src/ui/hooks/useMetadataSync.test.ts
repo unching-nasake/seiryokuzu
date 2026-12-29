@@ -592,6 +592,18 @@ it('WSの役職・方針変更後に古い /me 応答が返っても権限や方
     await vi.advanceTimersByTimeAsync(0);
     expect(stateRef.current.user.ap).toBe(60);
     expect(stateRef.current.user.permissions.is_vice_leader).toBe(false);
+
+    // 通常のtickSyncと自動購入だけのhourly_tickが合流しても、外交GETを発行しない。
+    const diplomacy = vi.spyOn(api, 'getDiplomacy');
+    const gen = sync.diplomacyGenRef.current;
+    getMe.mockResolvedValueOnce({ ...wsDemotedUser, ap: 80 });
+    sync.scheduleJitteredMetadataRefresh(true);
+    sync.scheduleJitteredMetadataRefresh(true);
+    await vi.runOnlyPendingTimersAsync();
+    expect(getMe).toHaveBeenCalledTimes(3);
+    expect(stateRef.current.user.ap).toBe(80);
+    expect(diplomacy).not.toHaveBeenCalled();
+    expect(sync.diplomacyGenRef.current).toBe(gen);
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

@@ -1719,6 +1719,7 @@ it('自動発動の温存額を検証し、発動に必要な残高を表示し�
   act(() => emit(button('自動発動を設定'), 'click'));
   receive('15', 2);
   expect(button('自動発動設定を保存')).toBeUndefined();
+  expect(props.onRefresh).not.toHaveBeenCalled();
   expect(save).toHaveBeenLastCalledWith(1, actor, {
     enabled: true, reserve: 100000, generation: '7', expected_version: '15', expected_enabled: false, expected_reserve: 70000,
   });

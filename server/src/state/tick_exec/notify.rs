@@ -102,6 +102,7 @@ impl AppState {
         tick_interval_minutes: u32,
         endgame_boost: bool,
         ap_version: u64,
+        charge_only: bool,
     ) {
         let expired_truce_count = expired_truce_infos.len();
         let expired_protection_count = expired_protection_infos.len();
@@ -109,6 +110,7 @@ impl AppState {
             point_settlement_interval_ticks.saturating_sub(point_settlement_elapsed_ticks);
         let event = serde_json::json!({
             "type": "hourly_tick",
+            "auto_ap_charge_only": charge_only,
             "tick_number": tick_num,
             "season_id": season_id,
             "map_generation": map_generation,

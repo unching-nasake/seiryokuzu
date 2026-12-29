@@ -819,6 +819,7 @@ impl AppState {
         let db_commit_started = Instant::now();
         let TickEvents {
             charged_users,
+            charged_factions,
             extinct_member_uids,
             encircled_victim_infos,
             ceasefires,
@@ -1004,7 +1005,7 @@ impl AppState {
         // 決算カウント等のインメモリ状態反映後に勢力キャッシュ世代を進め、新旧混在を確実に検知させる
         self.invalidate_factions_cache();
         if !charged_users.is_empty() {
-            self.send_event_to_users(&charged_users, encode_event_json(r#"{"type":"point_request_notice"}"#));
+            self.send_event_to_users(&charged_users, encode_event_json(r#"{"type":"point_request_notice","history_only":true}"#));
         }
         drop(rankings_guard);
 
@@ -1029,7 +1030,8 @@ impl AppState {
             should_refill_ap,
             next_settlement_elapsed,
             next_boost,
-            has_point_updates || !charged_users.is_empty(),
+            has_point_updates,
+            &charged_factions,
             rules.point_settlement_interval_ticks,
             rules.tick_interval_minutes,
             start_ver,
