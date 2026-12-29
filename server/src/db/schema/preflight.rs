@@ -391,6 +391,9 @@ async fn validate_existing_db_structure(
             required_columns.push(("peace_signatures", column));
         }
     }
+    if version >= 46 {
+        required_columns.extend([("factions", "auto_ap_charge"), ("factions", "auto_ap_reserve")]);
+    }
     let mut columns_by_table = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (table, column) in required_columns {
         columns_by_table.entry(table).or_default().push(column);

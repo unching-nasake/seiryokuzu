@@ -2431,7 +2431,7 @@ async fn split_v44_reopens_with_both_features_and_rejects_damage() {
                 (SELECT count(*) FROM peace_signatures WHERE schedule_id=3),
                 (SELECT user_version FROM pragma_user_version) FROM alliance_cooldowns")
                 .fetch_one(&pool).await.unwrap();
-            assert_eq!(saved,(7,if ban {33} else {0},peace as i64,peace as i64,45));
+            assert_eq!(saved,(7,if ban {33} else {0},peace as i64,peace as i64,SCHEMA_VERSION));
             pool.close().await;
         }
         let pool = crate::db::init_db(&path).await.unwrap();
@@ -2499,4 +2499,22 @@ async fn v44_preflight_requires_conference_objects() {
         sqlx::query("ROLLBACK TO damaged").execute(&mut *conn).await.unwrap();
         sqlx::query("RELEASE damaged").execute(&mut *conn).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn v46_auto_ap_charge_defaults_off_and_preserves_balance() {
+    let pool = init_memory_db().await.unwrap();
+    for sql in [
+        "ALTER TABLE factions DROP COLUMN auto_ap_charge",
+        "ALTER TABLE factions DROP COLUMN auto_ap_reserve",
+        "INSERT INTO factions(id,season_id,name,color_id,leader_user_id,points,created_at) VALUES(1,1,'A',1,1,123,'2026')",
+        "PRAGMA user_version=45",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    create_schema(&pool).await.unwrap();
+    let row: (bool, i64, i64, i64) = sqlx::query_as(
+        "SELECT auto_ap_charge, auto_ap_reserve, points, (SELECT user_version FROM pragma_user_version) FROM factions WHERE id=1",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (false, 0, 123, SCHEMA_VERSION));
 }

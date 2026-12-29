@@ -547,7 +547,7 @@ where
             r#"
             SELECT id, name, color_id, leader_user_id, initial_core_used, territory_count, core_count,
                    allow_auto_paint, allow_member_declare_war, allow_member_recolor, join_policy,
-                   protection_remaining_ticks, points, ap_grant_cooldown_ticks
+                   protection_remaining_ticks, points, ap_grant_cooldown_ticks, auto_ap_charge, auto_ap_reserve
             FROM factions WHERE id = ? AND season_id = ?
             "#,
         )
@@ -707,6 +707,8 @@ where
             "point_ap_distribution_cost": rules_cfg.point_ap_distribution_cost,
             "point_ap_distribution_ticks": rules_cfg.point_ap_distribution_ticks,
             "point_ap_grant_cooldown_ticks": rules_cfg.point_ap_grant_cooldown_ticks,
+            "auto_ap_charge": frow.get::<bool, _>("auto_ap_charge"),
+            "auto_ap_reserve": frow.get::<i64, _>("auto_ap_reserve"),
             "ap_grant_cooldown_ticks": frow.get::<i64, _>("ap_grant_cooldown_ticks"),
             "members": members,
         }))

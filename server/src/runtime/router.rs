@@ -76,6 +76,7 @@ pub fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/factions/{id}/rename", post(api::rename_faction))
         .route("/api/factions/{id}/grant-ap", post(api::grant_faction_ap))
         .route("/api/factions/{id}/refill-all-ap", post(api::refill_faction_all_ap))
+        .route("/api/factions/{id}/auto-ap-charge", post(api::set_auto_ap_charge))
         .route("/api/factions/{id}/distribute-ap", post(api::distribute_faction_ap))
         .route("/api/factions/{id}/abandon/preview", post(api::preview_abandon_territory))
         .route("/api/factions/{id}/abandon", post(api::confirm_abandon_territory))

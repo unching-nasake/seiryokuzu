@@ -2065,3 +2065,49 @@ async fn distribute_reconfirms_changed_cooldown_before_spending_and_replays_orig
     assert_eq!(replay, (StatusCode::OK, result));
     assert_eq!(read().fetch_one(&state.pool).await.unwrap(), (400,1000,10,2));
 }
+
+#[tokio::test]
+async fn auto_ap_charge_respects_role_reserve_cooldown_and_full_ap() {
+    let (state, leader, member, _, _) = setup_points_api_state().await;
+    let save = |token, uid, reserve| set_auto_ap_charge(
+        ConnectInfo("127.0.0.1:12345".parse().unwrap()), State(state.clone()),
+        confirmed_actor_headers(token, uid, 1), Path(1),
+        Json(AutoApChargePayload {
+            enabled: true, reserve, expected_enabled: false, expected_reserve: 0,
+            generation: state.persistent_board_generation.load(Ordering::Acquire).to_string(),
+        }),
+    );
+    assert_eq!(save("tok_ma", member, 100).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(save("tok_la", leader, -1).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(save("tok_la", leader, 100).await.status(), StatusCode::OK);
+    assert_eq!(save("tok_la", leader, 0).await.status(), StatusCode::CONFLICT);
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_ap_distribution_cost = 400;
+        rules.point_ap_distribution_ticks = 10;
+        rules.point_ap_grant_cooldown_ticks = 3;
+        rules.point_settlement_interval_ticks = 100;
+        let mut cfg = state.ap_config.write();
+        cfg.refill_min = 10;
+        cfg.refill_max = 10;
+        cfg.max_ap = 1000;
+        cfg.endgame_ap_multiplier = 1.0;
+    }
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    sqlx::query("UPDATE factions SET ever_had_territory=0, territory_count=0, core_count=0, points=499").execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap=0").execute(&state.pool).await.unwrap();
+    let read = || sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT points, ap_grant_cooldown_ticks, (SELECT ap FROM users WHERE id=?) FROM factions WHERE id=1",
+    ).bind(leader).fetch_one(&state.pool);
+    state.execute_manual_tick().await.unwrap();
+    assert_eq!(read().await.unwrap(), (499, 0, 10));
+    sqlx::query("UPDATE factions SET points=500, ap_grant_cooldown_ticks=2 WHERE id=1").execute(&state.pool).await.unwrap();
+    state.execute_manual_tick().await.unwrap();
+    assert_eq!(read().await.unwrap(), (500, 1, 20));
+    state.execute_manual_tick().await.unwrap();
+    assert_eq!(read().await.unwrap(), (100, 3, 80));
+    sqlx::query("UPDATE factions SET points=500, ap_grant_cooldown_ticks=0 WHERE id=1").execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap=1000").execute(&state.pool).await.unwrap();
+    state.execute_manual_tick().await.unwrap();
+    assert_eq!(read().await.unwrap(), (500, 0, 1000));
+}

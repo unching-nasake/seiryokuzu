@@ -1739,3 +1739,80 @@ pub async fn cancel_point_proposal(
     })
     .await
 }
+
+#[derive(Deserialize)]
+pub struct AutoApChargePayload {
+    pub enabled: bool,
+    pub reserve: i64,
+    pub generation: String,
+    pub expected_enabled: bool,
+    pub expected_reserve: i64,
+}
+
+pub async fn set_auto_ap_charge(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(faction_id): Path<i64>,
+    Json(payload): Json<AutoApChargePayload>,
+) -> Response {
+    let uid = match authenticate_user_with_rate_limit(&state, addr, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    if let Err(r) = validate_faction_id_u16(faction_id) {
+        return r;
+    }
+    if !(0..=9_007_199_254_740_991).contains(&payload.reserve) {
+        return api_err(StatusCode::BAD_REQUEST, "温存ポイントが範囲外です");
+    }
+    run_uncancellable_mutation(async move {
+        let _guard = state.action_mutex.lock().await;
+        let mut tx = match crate::db::begin_immediate(&state.pool).await {
+            Ok(t) => t,
+            Err(e) => return api_internal_err("自動APチャージ設定TX開始失敗", e),
+        };
+        if let Err(r) = verify_write_session(&mut tx, &headers, uid).await {
+            return r;
+        }
+        if let Err(r) = ensure_active_phase(state.current_phase(), "自動APチャージ設定") {
+            return r;
+        }
+        let season_id = state.current_season_id();
+        let role = match fetch_user_faction_role_ex(&mut *tx, season_id, uid).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        if let Err(r) = verify_faction_update_actor(&headers, uid, role.faction_id) {
+            return r;
+        }
+        if role.faction_id != faction_id || role.leader_user_id.is_none()
+            || (!role.is_leader && !role.is_vice_leader)
+        {
+            return api_err(StatusCode::FORBIDDEN, "APチャージ操作の権限がありません");
+        }
+        if payload.generation != state.persistent_board_generation.load(Ordering::Acquire).to_string() {
+            return api_err(StatusCode::CONFLICT, "盤面が変更されました。再読み込みしてください");
+        }
+        match sqlx::query(
+            "UPDATE factions SET auto_ap_charge=?, auto_ap_reserve=?
+             WHERE id=? AND season_id=? AND is_extinct=0 AND auto_ap_charge=? AND auto_ap_reserve=?",
+        )
+        .bind(payload.enabled).bind(payload.reserve).bind(faction_id).bind(season_id)
+        .bind(payload.expected_enabled).bind(payload.expected_reserve)
+        .execute(&mut *tx).await {
+            Ok(r) if r.rows_affected() == 1 => {}
+            Ok(_) => return api_err(StatusCode::CONFLICT, "勢力の状態や自動APチャージ設定が変わりました。再確認してください"),
+            Err(e) => return api_internal_err("自動APチャージ設定失敗", e),
+        }
+        if let Err(e) = tx.commit().await {
+            return api_internal_err("自動APチャージ設定保存失敗", e);
+        }
+        let event = serde_json::json!({
+            "type": "faction_points_updated", "faction_id": faction_id,
+            "affected_faction_ids": [faction_id],
+        });
+        state.broadcast_event_frame(encode_event_json(&event.to_string()));
+        Json(serde_json::json!({"ok": true})).into_response()
+    }).await
+}

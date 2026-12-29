@@ -140,6 +140,16 @@ export function FactionPointsPanel({
     ? `${actor.id}:${myFactionId}:${seasonId ?? 0}:board:${diplomacy.points_generation}`
     : '';
   const sendScopeKey = distScopeKey;
+  const autoEnabled = detail.auto_ap_charge ?? false;
+  const autoReserve = detail.auto_ap_reserve ?? 0;
+  const [autoDraft, setAutoDraft] = useState<{ enabled: boolean; reserve: string } | null>(null);
+  useLayoutEffect(() => {
+    setAutoDraft(null);
+  }, [distScopeKey, autoEnabled, autoReserve, canManage]);
+  const reserve = autoDraft && /^\d+$/.test(autoDraft.reserve) ? Number(autoDraft.reserve) : NaN;
+  const validReserve = Number.isSafeInteger(reserve);
+  const canSaveAuto = canManage && !busy && !isPhaseLocked && validReserve &&
+    (autoDraft?.enabled !== autoEnabled || reserve !== autoReserve);
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
     const update = () => bumpPendingTick(n => n + 1);
@@ -288,6 +298,7 @@ export function FactionPointsPanel({
     fn: () => Promise<T>,
     successMsg: string | ((result: T) => string),
     opts?: {
+      autoSettings?: boolean;
       proposalResponse?: boolean;
       allowWhenPhaseLocked?: boolean;
       onSuccess?: () => void;
@@ -308,6 +319,11 @@ export function FactionPointsPanel({
       }
       if (isPointsOwnerCurrent()) await onRefresh().catch(() => {});
     } catch (err) {
+      if (opts?.autoSettings && isUnknownMutationError(err)) {
+        onToast('自動APチャージ設定の保存結果を確認できませんでした。最新の設定を確認してください。', 'error');
+        if (isPointsOwnerCurrent() && mountedRef.current) await onReloadDetail(myFactionId, true).catch(() => {});
+        return;
+      }
       if (err instanceof PendingStorageError) {
         notifyTransfers();
         onToast(err.message, 'error');
@@ -811,6 +827,51 @@ export function FactionPointsPanel({
             </>
           )}
         </div>
+        <div style={{ marginTop: '10px', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <strong>自動発動 {autoEnabled ? 'オン' : 'オフ'}</strong>
+          <span>温存額 {autoReserve.toLocaleString()}{pointUnit}</span>
+          {canManage && !autoDraft && (
+            <button type="button" class="btn btn-sm" disabled={busy || isPhaseLocked}
+              onClick={() => setAutoDraft({ enabled: autoEnabled, reserve: String(autoReserve) })}>
+              自動発動を設定
+            </button>
+          )}
+        </div>
+        {canManage && autoDraft && (
+          <div style={{ display: 'grid', gap: '8px', marginTop: '8px' }}>
+            <label>
+              <input type="checkbox" checked={autoDraft.enabled} disabled={busy || isPhaseLocked}
+                onChange={e => setAutoDraft({ ...autoDraft, enabled: e.currentTarget.checked })} />
+              APチャージを自動発動する
+            </label>
+            <label>温存額{' '}
+              <input type="text" inputMode="numeric" value={autoDraft.reserve} disabled={busy || isPhaseLocked}
+                style={{ width: '11em', maxWidth: '60%' }} aria-invalid={!validReserve}
+                onInput={e => setAutoDraft({ ...autoDraft, reserve: e.currentTarget.value })} /> {pointUnit}
+            </label>
+            <div class="muted-note">
+              ログアウト中も毎Tick、待機が終わり、費用を引いても温存額が残るときに最大1回発動します。手動発動には適用されません。
+            </div>
+            {validReserve
+              ? <div>発動に必要な残高 {(BigInt(reserve) + BigInt(distCost)).toLocaleString()}{pointUnit}</div>
+              : <div role="alert">温存額は0〜9,007,199,254,740,991の整数で入力してください。</div>}
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button type="button" class="btn btn-sm btn-primary" disabled={!canSaveAuto}
+                onClick={() => {
+                  if (!canSaveAuto || !isPointsOwnerCurrent()) return;
+                  void runAction(() => api.setAutoApCharge(myFactionId, actor, {
+                    enabled: autoDraft.enabled, reserve, generation: diplomacy.points_generation!,
+                    expected_enabled: autoEnabled, expected_reserve: autoReserve,
+                  }), '自動APチャージ設定を保存しました', {
+                    autoSettings: true, onSuccess: () => setAutoDraft(null),
+                  });
+                }}>
+                自動発動設定を保存
+              </button>
+              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => setAutoDraft(null)}>キャンセル</button>
+            </div>
+          </div>
+        )}
         {confirmDistOpen && canDistribute && (
           <div
             role="region"

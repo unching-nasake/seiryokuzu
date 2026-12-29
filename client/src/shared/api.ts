@@ -846,6 +846,21 @@ export const api = {
       method: 'POST',
       headers: cessionHeaders(owner),
     }),
+  setAutoApCharge: (
+    factionId: number,
+    actor: ConfirmedActor,
+    settings: {
+      enabled: boolean;
+      reserve: number;
+      generation: string;
+      expected_enabled: boolean;
+      expected_reserve: number;
+    }
+  ) => request<{ ok: boolean }>(`/api/factions/${factionId}/auto-ap-charge`, {
+    method: 'POST',
+    headers: confirmedHeaders(actor),
+    body: JSON.stringify(settings),
+  }),
   distributeFactionAp: (
     factionId: number,
     actor: ConfirmedActor,

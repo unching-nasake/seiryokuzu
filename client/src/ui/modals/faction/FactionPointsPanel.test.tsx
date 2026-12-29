@@ -31,7 +31,7 @@ const findAll = (node: FakeEl, pred: (n: FakeEl) => boolean, out: FakeEl[] = [])
 
 const emit = (el: FakeEl, type: string, value?: string) => {
   if (value !== undefined) el.value = value;
-  const ev = { type, target: el, preventDefault: () => {}, stopPropagation: () => {} };
+  const ev = { type, target: el, currentTarget: el, preventDefault: () => {}, stopPropagation: () => {} };
   const cap = type[0].toUpperCase() + type.slice(1);
   for (const cb of el.listeners?.get(type) ?? []) cb.call(el, ev);
   for (const cb of el.listeners?.get(cap) ?? []) cb.call(el, { ...ev, type: cap });
@@ -1658,4 +1658,47 @@ it.each(['承認（支払）', '却下', '取り下げ'])('%sの不明応答と4
       expect(refresh).toHaveBeenCalledTimes(count * 3);
     } else expect(toast.mock.lastCall![0]).toContain('権限不足');
   }
+});
+
+it('自動発動の温存額を検証し、発動に必要な残高を表示して勢力設定を保存する', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  const save = vi.spyOn(api, 'setAutoApCharge').mockResolvedValue({ ok: true });
+  onTestFinished(() => {
+    render(null, root);
+    save.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const actor = { id: 10, faction_id: 1, logout_id: 'tok' };
+  const props = {
+    actor, myFactionId: 1, factions: [], pointUnit: 'G',
+    detail: {
+      id: 1, name: '赤国', color_id: 1, leader_user_id: 10, initial_core_used: 1,
+      territory_count: 10, core_count: 2, allow_auto_paint: true, members: [],
+      point_ap_distribution_cost: 300000, auto_ap_charge: false, auto_ap_reserve: 50000,
+    },
+    diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
+    isPhaseLocked: false, busy: false, busyRef: { current: false }, mountedRef: { current: true },
+    setBusy: vi.fn(), onReloadDetail: vi.fn(async () => {}), onRefresh: vi.fn(async () => {}), onToast: vi.fn(),
+  };
+  const button = (label: string) => findAll(root as unknown as FakeEl,
+    n => n.tagName === 'BUTTON' && n.textContent === label)[0];
+  act(() => render(h(FactionPointsPanel, { ...props, canManage: false }), root));
+  expect(button('自動発動を設定')).toBeUndefined();
+  act(() => render(h(FactionPointsPanel, { ...props, canManage: true }), root));
+  act(() => emit(button('自動発動を設定'), 'click'));
+  expect(root.textContent).toContain('350,000G');
+  const [check, input] = findAll(root as unknown as FakeEl, n => n.tagName === 'INPUT');
+  Object.assign(check, { checked: true });
+  act(() => emit(check, 'change'));
+  act(() => emit(input, 'input', '-1'));
+  expect(button('自動発動設定を保存').disabled).toBe(true);
+  act(() => emit(input, 'input', '100000'));
+  expect(root.textContent).toContain('400,000G');
+  await act(async () => { emit(button('自動発動設定を保存'), 'click'); });
+  expect(save).toHaveBeenCalledWith(1, actor, {
+    enabled: true, reserve: 100000, generation: '7', expected_enabled: false, expected_reserve: 50000,
+  });
+  expect(props.onReloadDetail).toHaveBeenCalledWith(1, true);
 });
