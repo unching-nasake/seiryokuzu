@@ -106,8 +106,8 @@ export function splitCampaignMembers<T extends Pick<WarParticipant, 'alive' | 'l
 
 export function campaignTitle(c: Campaign, event?: CampaignEvent) {
   const original = (id: number) => c.members.find(m => m.id === id)?.name ?? '#' + id;
-  const attackAlliance = event ? event.attack_alliance : !!c.attack_name;
-  const defenseAlliance = event ? event.defense_alliance : !!c.defense_name;
+  const attackAlliance = event?.attack_alliance;
+  const defenseAlliance = event?.defense_alliance;
   const left = (attackAlliance && c.attack_name) || original(c.attacker);
   const right = (defenseAlliance && c.defense_name) || original(c.defender);
   const prefix = event && event.round > 1 ? `第${event.round}次` : '';
@@ -138,6 +138,12 @@ export function worldCampaigns(campaigns: Campaign[]) {
           ...entry, captured: (prev?.captured ?? 0) + m.captured, lost: (prev?.lost ?? 0) + m.lost,
         });
       }
+    }
+    // 親の開戦名は最初の戦線に固定し、後続戦線の改名や終了で変えない。
+    for (const id of [sources[0].attacker, sources[0].defender]) {
+      const original = sources[0].members.find(m => m.id === id);
+      const member = members.get(id);
+      if (original && member) member.name = original.name;
     }
     const campaign: Campaign = {
       id, attacker: sources[0].attacker, defender: sources[0].defender,
@@ -306,7 +312,8 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
   const parentTitles = new Map<number, string>();
   if (actor && campaigns.some(c => c.parent_id != null)) {
     for (const { campaign } of worldCampaigns(campaigns)) {
-      parentTitles.set(campaign.id, campaignTitle(campaign, campaign.history?.at(-1)).title);
+      const event = campaign.history?.at(-1);
+      if (event && campaign.parent_id == null) parentTitles.set(campaign.id, campaignTitle(campaign, event).title);
     }
   }
   const cards = actor ? campaigns.map(c => ({ campaign: c, sources: [c] })) : worldCampaigns(campaigns);
@@ -324,6 +331,8 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
     const latest = c.history?.at(-1);
     const display = campaignTitle(c, latest);
     const heading = latest && display;
+    const parentTitle = c.parent_id == null ? null : parentTitles.get(c.parent_id) ?? `統合戦争#${c.parent_id}`;
+    const warTitle = !latest && parentTitle ? `${parentTitle}（戦線#${c.id}）` : display.title;
     const active = members.filter(m => m.enemies.length > 0).length;
     const me = fid ? roster.get(fid) : undefined;
     const leader = !!fid && leaders.has(fid);
@@ -393,7 +402,7 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
           {actor && canRequestJoin(c, diplomacy, me, m) && <JoinRequestButton
             key={JSON.stringify([actor.id, actor.logout_id, actor.faction_id, actor.season_id, actor.map_generation, diplomacy.season_id,
               diplomacy.map_generation, c.id, m.id])}
-            actor={actor} war={c.id} warTitle={display.title} recipient={m.id} name={name(m.id)} locked={disabled}
+            actor={actor} war={c.id} warTitle={warTitle} recipient={m.id} name={name(m.id)} locked={disabled}
             onRefresh={onRefresh} onToast={onToast} />}
         </div>;
       };
@@ -408,11 +417,9 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
     };
     return <section class="campaign-card" key={c.id}>
       <div class="campaign-row">
-        <b><span class="muted-note">#{c.id}</span>　{heading ? heading.title : <>
-          <span class="war-col-attacker">{c.attack_name ?? name(c.attacker)}</span> vs <span class="war-col-defender">{c.defense_name ?? name(c.defender)}</span>
-        </>}</b>
+        <b>{(latest || !parentTitle) && <span class="muted-note">#{c.id}　</span>}{warTitle}</b>
         {heading && <strong>{active}か国参戦</strong>}
-        {actor && c.parent_id != null && <span class="muted-note">{parentTitles.has(c.parent_id) ? `「${parentTitles.get(c.parent_id)}」` : '統合戦争'}の個別戦線</span>}
+        {actor && latest && parentTitle && <span class="muted-note">「{parentTitle}」の個別戦線</span>}
       </div>
       <div class="campaign-row">
         {heading && <span>

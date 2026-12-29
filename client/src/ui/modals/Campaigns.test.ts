@@ -10,7 +10,7 @@ describe('参戦要請の候補行', () => {
   let container: Element;
   const actor = { id: 1, faction_id: 1, logout_id: 'session' };
   const refresh = vi.fn(() => new Promise<void>(() => {}));
-  function mount() {
+  function mount(merged = false) {
     vi.useFakeTimers();
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
@@ -26,6 +26,12 @@ describe('参戦要請の候補行', () => {
         joined: Number(fid === 1 || fid === id), captured: 0, lost: 0,
       })),
     }));
+    if (merged) {
+      const event = { at: null, entrant: null, attack_alliance: 0, defense_alliance: 1, round: 2, peak: 3, world: 0 };
+      for (const c of campaigns) c.parent_id = 10;
+      campaigns[0].history = [{ ...event, defense_alliance: 0, round: 1 }];
+      campaigns[0].group_info = { archived: [], attack_name: '未参戦盟', defense_name: '乙盟', history: [event] };
+    }
     const draw = (generation = 1, user = actor) => render(h(Campaigns, {
       actor: user, onRefresh: refresh,
       diplomacy: { campaigns, season_id: 1, map_generation: generation, truces: [], ceasefire_proposals: [],
@@ -44,12 +50,23 @@ describe('参戦要請の候補行', () => {
     vi.unstubAllGlobals();
   });
 
+  it('統合直後の戦線は親の次数と戦線番号で確認し、元の子IDに要請する', () => {
+    const { buttons, root } = mount(true);
+    const change = vi.spyOn(api, 'changeCampaign').mockResolvedValue({ ok: true, retry_after_ms: 300000 });
+    expect(root.textContent).toContain('国1・国10戦争');
+    expect(root.textContent).toContain('第2次国1対乙盟戦争（戦線#20）');
+    expect(root.textContent).not.toContain('未参戦盟');
+    buttons()[2].click();
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('第2次国1対乙盟戦争（戦線#20）'));
+    expect(change.mock.calls[0][0]).toBe(20);
+  });
+
   it('トーストなしで成功と別タブの先行送信を示し、宛先別に再送を解禁する', async () => {
     const { buttons, root, draw } = mount();
     vi.spyOn(api, 'changeCampaign').mockResolvedValueOnce({ ok: true, retry_after_ms: 300000 })
       .mockRejectedValueOnce(new ApiError(429, '要請済み', 'join_request_cooldown', { retry_after_ms: 270000 }));
     buttons()[0].click();
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('「同盟対国10戦争」への参戦要請'));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('「国1・国10戦争」への参戦要請'));
     buttons()[1].click();
     await vi.advanceTimersByTimeAsync(0);
     expect(root.textContent).toContain('参戦要請を送りました');
@@ -167,6 +184,7 @@ it('統合戦争を1件として数え、終了した子戦争の戦績と開戦
   });
   const first = child(1, 2), second = child(2, 3), third = child(3, 4);
   second.group_info = { archived: [first], attack_name: null, defense_name: '北方連合', history: [] };
+  second.members[0].name = '改名後';
   const live = [third, second];
   const wars = live.map(c => ({ war_id: c.id, faction_a: 1, faction_b: c.defender,
     faction_a_captures: 10, started_at: c.started_at }));
@@ -177,6 +195,8 @@ it('統合戦争を1件として数え、終了した子戦争の戦績と開戦
   expect(sources.map(c => c.defender)).toEqual([2, 3, 4]);
   expect(campaign.started_at).toBe(first.started_at);
   expect(campaign.members).toHaveLength(4);
+  expect(campaignTitle(campaign).left).toBe('国1');
+  expect(second.members[0].name).toBe('改名後');
   const stats = campaignStats(campaign, wars.map(w => ({ ...w, war_id: campaign.id })));
   expect(stats.attack).toBe(26);
   expect(stats.roster.get(1)?.enemies).toEqual([4, 3]);

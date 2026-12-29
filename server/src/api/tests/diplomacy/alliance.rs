@@ -268,6 +268,37 @@ async fn join_request_push_is_independent_of_ceasefire_for_unjoined_representati
 }
 
 #[tokio::test]
+async fn merged_front_uses_parent_round_but_keeps_join_target_and_original_title() {
+    let (state, _, _) = alliance_fixture().await;
+    let mut db = state.pool.acquire().await.unwrap();
+    sqlx::raw_sql("UPDATE factions SET name='A' WHERE id=1;
+        UPDATE factions SET name='B' WHERE id=2;
+        INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3);
+        INSERT INTO factions(id,season_id,name,color_id,leader_user_id,created_at) VALUES(4,1,'C',4,4,'x');")
+        .execute(&mut *db).await.unwrap();
+    let first = crate::db::wars::declare(&mut db,1,1,2,"2026").await.unwrap();
+    sqlx::raw_sql("UPDATE factions SET name='改名後' WHERE id=1;
+        INSERT INTO alliances VALUES(2,1,'BC',2);
+        INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,2,2),(1,2,4);")
+        .execute(&mut *db).await.unwrap();
+    let child = crate::db::wars::declare(&mut db,1,1,4,"2027").await.unwrap();
+    sqlx::query("UPDATE campaign_history SET round=2 WHERE war_id=-?")
+        .bind(first).execute(&mut *db).await.unwrap();
+    assert_eq!(crate::db::wars::campaign_title(&mut db,first).await.unwrap(),"A・B戦争");
+    let expected = format!("第2次A対BC戦争（戦線#{child}）");
+    assert_eq!(crate::db::wars::campaign_title(&mut db,child).await.unwrap(),expected);
+    drop(db);
+    let result = campaigns::change(&state, &auth_headers("tok_x"), 1, child,
+        WarAction::RequestJoin { recipient:3 }, || 0).await.unwrap_or_else(|r| r);
+    assert_eq!(result.status(),StatusCode::OK);
+    for query in ["SELECT message FROM user_notifications WHERE title='参戦要請' AND user_id=3",
+                  "SELECT summary FROM player_logs WHERE category='diplomacy' ORDER BY id DESC LIMIT 1"] {
+        let text: String = sqlx::query_scalar(query).fetch_one(&state.pool).await.unwrap();
+        assert!(text.contains(&expected), "{text}");
+    }
+}
+
+#[tokio::test]
 async fn join_request_cooldown_survives_restart_and_rolls_back_with_notice() {
     let (state, _, _) = alliance_fixture().await;
     for id in [4, 5] {

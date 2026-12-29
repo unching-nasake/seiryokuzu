@@ -7,14 +7,27 @@ pub(crate) async fn campaign_title(
     db: &mut SqliteConnection,
     war: i64,
 ) -> Result<String, sqlx::Error> {
-    let row: Option<(Option<String>, Option<String>, i64, bool)> = sqlx::query_as(
-        "SELECT coalesce(CASE WHEN h.attack_key<0 OR h.id IS NULL THEN c.attack_name END,a.name),
-                coalesce(CASE WHEN h.defense_key<0 OR h.id IS NULL THEN c.defense_name END,d.name),
-                coalesce(h.round,1), coalesce(h.attack_key<0 OR h.defense_key<0,
-                    c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL)
+    // 開戦時に統合された戦線だけは負の親IDの履歴を使う。所属だけでは同盟戦にしない。
+    let row: Option<(Option<String>, Option<String>, i64, bool, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT coalesce(CASE WHEN h.attack_key<0 THEN
+                    CASE WHEN h.war_id<0 THEN g.attack_name ELSE c.attack_name END END,
+                    pa.name,(SELECT value->>'name' FROM json_each(pg.archived,'$.members')
+                             WHERE value->>'id'=pg.archived->>'attacker'),a.name),
+                coalesce(CASE WHEN h.defense_key<0 THEN
+                    CASE WHEN h.war_id<0 THEN g.defense_name ELSE c.defense_name END END,
+                    pd.name,(SELECT value->>'name' FROM json_each(pg.archived,'$.members')
+                             WHERE value->>'id'=pg.archived->>'defender'),d.name),
+                coalesce(h.round,0), coalesce(h.attack_key<0 OR h.defense_key<0,0),
+                g.parent, coalesce(h.war_id=c.id,0)
          FROM campaigns c
-         LEFT JOIN campaign_history h ON h.id=(
-             SELECT id FROM campaign_history WHERE war_id=c.id ORDER BY id DESC LIMIT 1)
+         LEFT JOIN campaign_groups g ON g.war_id=c.id
+         LEFT JOIN campaign_history h ON h.id=coalesce(
+             (SELECT id FROM campaign_history WHERE war_id=c.id ORDER BY id DESC LIMIT 1),
+             (SELECT id FROM campaign_history WHERE war_id=-g.parent ORDER BY id DESC LIMIT 1))
+         LEFT JOIN campaign_groups pg ON pg.war_id=-h.war_id
+         LEFT JOIN campaigns pc ON pc.id=pg.war_id
+         LEFT JOIN war_members pa ON pa.war_id=pc.id AND pa.fid=pc.origin
+         LEFT JOIN war_members pd ON pd.war_id=pc.id AND pd.fid=pc.target
          LEFT JOIN war_members a ON a.war_id=c.id AND a.fid=c.origin
          LEFT JOIN war_members d ON d.war_id=c.id AND d.fid=c.target
          WHERE c.id=?",
@@ -22,7 +35,7 @@ pub(crate) async fn campaign_title(
     .bind(war)
     .fetch_optional(db)
     .await?;
-    let Some((Some(left), Some(right), round, alliance)) = row else {
+    let Some((Some(left), Some(right), round, alliance, parent, own)) = row else {
         return Ok(format!("戦争#{war}"));
     };
     let prefix = if round > 1 {
@@ -31,7 +44,15 @@ pub(crate) async fn campaign_title(
         String::new()
     };
     let separator = if alliance { "対" } else { "・" };
-    Ok(format!("{prefix}{left}{separator}{right}戦争"))
+    if let Some(id) = parent.filter(|_| round == 0) {
+        return Ok(format!("統合戦争#{id}（戦線#{war}）"));
+    }
+    let title = format!("{prefix}{left}{separator}{right}戦争");
+    if parent.is_some() && !own {
+        Ok(format!("{title}（戦線#{war}）"))
+    } else {
+        Ok(title)
+    }
 }
 
 #[derive(Default)]
