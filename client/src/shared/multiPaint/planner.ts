@@ -1,3 +1,4 @@
+import { BridgeIndex, type Bridge } from './bridgeIndex';
 import { isProtectorateNonAggression, nonAggressionBlockReason, supportedDistance } from '../diplomacy';
 import {
   addCoastalCellBySea,
@@ -261,6 +262,24 @@ export function planMultiSelectExecution(
   findNearestCoreDist?: (x: number, y: number, myFactionId: number) => number,
   boardHeight: number = boardWidth
 ): MultiSelectPlan {
+  const job = planMultiSelectChunks(rawCells, boardWidth, selectedCells, params,
+    findNearestOwnedDist, findNearestCoreDist, boardHeight);
+  let result = job.next();
+  while (!result.done) result = job.next();
+  return result.value;
+}
+
+export function* planMultiSelectChunks(
+  rawCells: Uint8Array<ArrayBufferLike>,
+  boardWidth: number,
+  selectedCells: readonly MultiSelectCell[],
+  params: MultiSelectPlanParams,
+  findNearestOwnedDist: (x: number, y: number, myFactionId: number) => number,
+  findNearestCoreDist?: (x: number, y: number, myFactionId: number) => number,
+  boardHeight: number = boardWidth,
+  useIndex = true,
+  stats?: { evaluations: number }
+): Generator<void, MultiSelectPlan> {
   const executable: MultiSelectPlannedItem[] = [];
   const alreadySatisfied: MultiSelectSatisfiedItem[] = [];
   const skipped: MultiSelectSkippedItem[] = [];
@@ -486,6 +505,7 @@ export function planMultiSelectExecution(
   let alliedReinforcement = false;
 
   for (let i = 0; i < uniqueCells.length; i++) {
+    if (i && i % 4096 === 0) yield;
     const c = uniqueCells[i];
     const off = c.key * CELL_BYTES;
     const terrain = rawCells[off] & 0x01;
@@ -1865,7 +1885,13 @@ export function planMultiSelectExecution(
   let discountedCostSum = 0;
   const warMap = new Map<number, { cellCount: number; totalCostAp: number }>();
 
+  // 敵地を含むと開戦・港・支援国が手ごとに変わるため従来の再判定を使う。
+  const indexed = useIndex && candCount >= 128 && remainingClaimIndices.length === candCount;
+  let bridges: BridgeIndex | undefined;
+  let radius = 4;
+  let iterations = 0;
   while (remainingCount > 0) {
+    if (++iterations % 512 === 0) yield;
     // 1. 重ね塗り、または現在/仮想自勢力に8近傍隣接している候補から選択する
     //    初期中核枠が残っている空き地（中核隣接）や取得勢力の旧中核復活マスを優先し、即時中核化の連鎖を維持する
     const rIdx = peekHeap(reinforceHeap);
@@ -1927,9 +1953,12 @@ export function planMultiSelectExecution(
       let bestIsEnclave = false;
       let bestCoreDist = 0;
       let bestCoreAddedAp = 0;
-      const evaluateBridgehead = (candIdx: number, overseasInfo?: OverseasRoute): void => {
+      const entries: Bridge[] | undefined = indexed && !bridges ? [] : undefined;
+      const evaluateBridgehead = (candIdx: number, overseasInfo?: OverseasRoute, knownDistance?: number): void => {
         const c = candidates[candIdx];
-        const effectiveNearest = getEffectiveNearestOwnedDist(candIdx);
+        if (stats) stats.evaluations++;
+        // 索引作成時は実盤面だけを読み、先行した仮取得は下で空間索引に一括反映する。
+        const effectiveNearest = knownDistance ?? (entries ? getBaseNearestDist(c) : getEffectiveNearestOwnedDist(candIdx));
         const d = effectiveNearest < 0 ? Number.MAX_SAFE_INTEGER : effectiveNearest;
         const candidateIsEnclave = c.kind === 'claim' ? effectiveNearest >= 0 : true;
         const candCorePrio = getCorePriorityIfChosen(c, overseasInfo?.owner);
@@ -1953,6 +1982,11 @@ export function planMultiSelectExecution(
         }
         const candCostWithoutCore = computeActionCost(c.baseCost, 0);
         const candCost = computeActionCost(c.baseCost, coreRes.addedAp);
+        if (entries && knownDistance === undefined) {
+          entries.push({ x:c.x, y:c.y, index:candIdx, cost:candCost, priority:candCorePrio,
+            distance:d, base:c.baseCost });
+          return;
+        }
         const isBetter =
           candCost < bestCost ||
           (candCost === bestCost &&
@@ -1970,39 +2004,66 @@ export function planMultiSelectExecution(
           bestCoreAddedAp = Math.max(0, candCost - candCostWithoutCore);
         }
       };
-      let writePos = 0;
-      for (let r = 0; r < remainingClaimIndices.length; r++) {
-        const candIdx = remainingClaimIndices[r];
-        if (processed[candIdx]) continue;
-        remainingClaimIndices[writePos++] = candIdx;
-        const c = candidates[candIdx];
-        const isOwnEmptyBoard = virtualOwnedCoords.length === 0 && getBaseNearestDist(c) < 0;
-        if (
-          isOwnEmptyBoard ||
-          hasOwnCoreConnectedSeaSupply(
-            rawCells,
-            boardWidth,
-            c.x,
-            c.y,
-            params.myFactionId,
-            encScanCache,
-            boardHeight,
-            virtualCorePortSeas
-          )
-        ) {
-          evaluateBridgehead(candIdx);
+      if (!bridges) {
+        let writePos = 0;
+        for (let r = 0; r < remainingClaimIndices.length; r++) {
+          if (r && r % 4096 === 0) yield;
+          const candIdx = remainingClaimIndices[r];
+          if (processed[candIdx]) continue;
+          remainingClaimIndices[writePos++] = candIdx;
+          const c = candidates[candIdx];
+          const isOwnEmptyBoard = virtualOwnedCoords.length === 0 && getBaseNearestDist(c) < 0;
+          if (
+            isOwnEmptyBoard ||
+            hasOwnCoreConnectedSeaSupply(
+              rawCells,
+              boardWidth,
+              c.x,
+              c.y,
+              params.myFactionId,
+              encScanCache,
+              boardHeight,
+              virtualCorePortSeas
+            )
+          ) {
+            evaluateBridgehead(candIdx);
+          }
+        }
+        remainingClaimIndices.length = writePos;
+        for (let i = 0; !indexed && i < candCount; i++) {
+          if (processed[i]) continue;
+          const c = candidates[i];
+          if (c.kind !== 'capture' && c.kind !== 'capture_core') continue;
+          if (protectedIndices.has(c.targetFactionId)) continue;
+          const overseasInfo = getEffectiveOverseasInfo(i);
+          if (overseasInfo) {
+            evaluateBridgehead(i, overseasInfo);
+          }
+        }
+        if (entries) {
+          bridges = new BridgeIndex(entries);
+          radius = 4;
+          for (let k = 0; k < virtualOwnedCoords.length; k++) {
+            if (k % 1024 === 0) yield;
+            const p = virtualOwnedCoords[k];
+            bridges.acquire(p.x, p.y, radius);
+          }
         }
       }
-      remainingClaimIndices.length = writePos;
-      for (let i = 0; i < candCount; i++) {
-        if (processed[i]) continue;
-        const c = candidates[i];
-        if (c.kind !== 'capture' && c.kind !== 'capture_core') continue;
-        if (protectedIndices.has(c.targetFactionId)) continue;
-        const overseasInfo = getEffectiveOverseasInfo(i);
-        if (overseasInfo) {
-          evaluateBridgehead(i, overseasInfo);
+      if (bridges?.best) {
+        // 半径内に最優先費用・中核優先度の候補があれば、それより遠い更新は順位に影響しない。
+        // なければ半径を倍増し、仮取得した自領を再適用する。
+        while (bridges.best.distance > radius && virtualOwnedCoords.length > 0 &&
+               radius < Math.max(boardWidth, boardHeight)) {
+          radius *= 2;
+          for (let k = 0; k < virtualOwnedCoords.length; k++) {
+            if (k % 1024 === 0) yield;
+            const p = virtualOwnedCoords[k];
+            bridges.acquire(p.x, p.y, radius);
+          }
         }
+        const { index, distance } = bridges.best;
+        evaluateBridgehead(index, undefined, distance === Number.MAX_SAFE_INTEGER ? -1 : distance);
       }
       if (bestCandIdx < 0) {
         // 残っている候補はすべて最後まで隣接・海上補給のいずれでも到達できないマス
@@ -2113,7 +2174,16 @@ export function planMultiSelectExecution(
         || getEffectiveOverseasInfo(chosenCandIdx)?.owner;
       if (owner && owner !== params.myFactionId) ally = owner;
     }
+    const portsBefore = virtualCorePortSeas.size;
+    const emptyBefore = virtualOwnedCoords.length === 0 && bridges && getBaseNearestDist(chosen) < 0;
     updateVirtualStateAfterStep(chosen, ally);
+    if (bridges) {
+      if (portsBefore !== virtualCorePortSeas.size || prevCoreLen !== virtualCoreCoords.length || emptyBefore) {
+        bridges = undefined;
+      } else {
+        bridges.acquire(chosen.x, chosen.y, radius);
+      }
+    }
     clearRelievedTicks(chosen);
     // 実行時に盤面の反映待ちとして補完するのは自国の中核だけ。
     const expectedNewCoreCoords =
@@ -2236,7 +2306,7 @@ export function planMultiSelectExecution(
       baseDistCache.set(k, d);
       return d;
     };
-    const subPlan = planMultiSelectExecution(
+    const subPlan = yield* planMultiSelectChunks(
       rawCells,
       boardWidth,
       uniqueCells,

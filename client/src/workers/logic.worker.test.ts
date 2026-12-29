@@ -2473,3 +2473,35 @@ describe('logic.worker patchSabDirty', () => {
     expect(restored?.info?.coreDistanceAddedAp).toBe(0);
   });
 });
+
+it('分割見積中の取消と新規要求は旧世代の継続を破棄する', async () => {
+  vi.useFakeTimers();
+  try {
+    const raw = new Uint8Array(100 * 100 * CELL_BYTES);
+    const cells = new Int32Array(5000*3);
+    for (let k=0; k<5000; k++) {
+      setBoardCell(raw,100,k%100,Math.floor(k/100),{});
+      cells.set([k%100,Math.floor(k/100),-2],k*3);
+    }
+    setBoardCell(raw,100,0,50,{ factionId:1, isCore:true, layers:1 });
+    const { mockSelf } = await setupLogicWorker(100,raw);
+    const send = (data:object) => mockSelf.onmessage!({ data } as MessageEvent);
+    const request = { type:'planMultiSelect', cells, mode:0, myFactionId:1, isLoggedIn:true,
+      phase:'active', selectedColorId:1, warFactionIds:[], availableAp:0, canDeclareWar:true };
+    send({ ...request, requestId:1 });
+    vi.advanceTimersToNextTimer();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    send({ type:'cancelMultiSelectPlan' });
+    vi.runAllTimers();
+    send({ ...request, requestId:2 });
+    vi.advanceTimersToNextTimer();
+    send({ ...request, requestId:3 });
+    vi.runAllTimers();
+    const results = mockSelf.postMessage.mock.calls.map(c => c[0]).filter(m => m.type === 'multiSelectPlanResult');
+    expect(results.map(r => r.requestId)).toEqual([3]);
+    expect(results[0].plan.executable).toHaveLength(5000);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

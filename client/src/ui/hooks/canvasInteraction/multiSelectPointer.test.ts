@@ -211,16 +211,17 @@ describe('複数選択の塊選択', () => {
   });
 
   it('上限超過の通知に必要な1マスまでを既存の追加処理に渡す', () => {
-    const width = MAX_MULTI_SELECT_CELLS + 2;
-    const buf = createBoardBuffers(width, 1);
-    for (let x = 0; x < width; x++) {
+    const width = 1000;
+    const height = 101;
+    const buf = createBoardBuffers(width, height);
+    for (let x = 0; x < width * height; x++) {
       buf.rawCells[x * CELL_BYTES] = 1;
       buf.rawCells[x * CELL_BYTES + 4] = 2;
     }
     const deps = setup(1);
     deps.buffersRef.current = buf;
     deps.stateRef.current.boardWidth = width;
-    deps.stateRef.current.boardHeight = 1;
+    deps.stateRef.current.boardHeight = height;
     handleMultiSelectClusterClick(deps, start);
     expect(deps.addMultiSelectCells).toHaveBeenCalledTimes(1);
     const passed = (deps.addMultiSelectCells as ReturnType<typeof vi.fn>).mock.calls[0][0] as Array<{
@@ -230,7 +231,7 @@ describe('複数選択の塊選択', () => {
     }>;
     expect(passed).toHaveLength(MAX_MULTI_SELECT_CELLS + 1);
     expect(passed[0]).toEqual({ x: 0, y: 0, colorId: 12 });
-    expect(passed[MAX_MULTI_SELECT_CELLS]).toEqual({ x: MAX_MULTI_SELECT_CELLS, y: 0, colorId: 12 });
+    expect(new Set(passed.map(c => cellKey(c.x, c.y, width))).size).toBe(passed.length);
   });
 
   it('選択済みの起点なら未選択のマスを越えて解除し、飛び地を残す', () => {
@@ -314,23 +315,24 @@ describe('複数選択の矩形選択（海マス除外と上限計数）', () =
   });
 
   it('上限到達時に未選択が海マスだけの矩形では上限警告を出さない', () => {
-    const width = MAX_MULTI_SELECT_CELLS + 2;
-    const buf = createBoardBuffers(width, 1);
-    // (0..MAX_MULTI_SELECT_CELLS-1, 0)=陸（既選択）, 末尾2マス=海
+    const width = 1000;
+    const height = 101;
+    const buf = createBoardBuffers(width, height);
+    // 最初の100行は選択済みの陸、最終行は海
     const existing = new Map<number, { x: number; y: number; colorId: number | null }>();
     for (let x = 0; x < MAX_MULTI_SELECT_CELLS; x++) {
       buf.rawCells[x * CELL_BYTES] = 1;
-      existing.set(x, { x, y: 0, colorId: x === 0 ? null : 7 });
+      existing.set(x, { x: x % width, y: Math.floor(x / width), colorId: x === 0 ? null : 7 });
     }
     const deps = {
       buffersRef: { current: buf },
       rendererRef: {
-        current: { screenToBoard: () => ({ x: width - 1, y: 0 }) },
+        current: { screenToBoard: () => ({ x: width - 1, y: height - 1 }) },
       },
       stateRef: {
         current: {
           boardWidth: width,
-          boardHeight: 1,
+          boardHeight: height,
           season: { effective_max_ap: 1 },
           user: { faction_id: 1, permissions: { can_recolor: true } },
           actionMode: 0,
@@ -344,7 +346,7 @@ describe('複数選択の矩形選択（海マス除外と上限計数）', () =
       multiSelectToolRef: { current: 'rect' },
       multiSelectCellsRef: { current: existing },
       multiSelectRectDragRef: {
-        current: { active: true, pointerId: 2, mode: 'add', startX: 0, startY: 0, curX: width - 1, curY: 0 },
+        current: { active: true, pointerId: 2, mode: 'add', startX: 0, startY: 0, curX: width - 1, curY: height - 1 },
       },
       multiSelectCellStrokeRef: { current: null },
       addMultiSelectCells: vi.fn((cells: unknown[]) => cells.length),

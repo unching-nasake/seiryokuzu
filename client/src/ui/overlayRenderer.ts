@@ -680,6 +680,29 @@ export function drawAutoPaintDragPreview(
   ctx.restore();
 }
 
+// 拡大時は選択全件の走査を避け、画面内と境界のマスだけをキーで引く。
+export function visibleSelection(
+  selected: ReadonlyMap<number, MultiSelectCell>, width: number, height: number,
+  cam: Pick<CameraState, 'cx' | 'cy' | 'zoom'>, cssW: number, cssH: number
+): Iterable<MultiSelectCell> {
+  if (selected.size < 4096 || cam.zoom < 3) return selected.values();
+  const dx = (cssW / 2 + 4) / cam.zoom;
+  const dy = (cssH / 2 + 4) / cam.zoom;
+  const left = Math.max(0, Math.floor(cam.cx - dx) - 1);
+  const right = Math.min(width - 1, Math.ceil(cam.cx + dx));
+  const top = Math.max(0, Math.floor(cam.cy - dy) - 1);
+  const bottom = Math.min(height - 1, Math.ceil(cam.cy + dy));
+  if ((right - left + 1) * (bottom - top + 1) >= selected.size) return selected.values();
+  return (function* () {
+    for (let y = top; y <= bottom; y++) {
+      for (let x = left; x <= right; x++) {
+        const cell = selected.get(cellKey(x, y, width));
+        if (cell) yield cell;
+      }
+    }
+  })();
+}
+
 function drawMultiSelectOverlay(
   ctx: CanvasRenderingContext2D,
   cam: CameraState,
@@ -708,7 +731,7 @@ function drawMultiSelectOverlay(
       ctx.lineJoin = 'round';
     }
 
-    for (const cell of selectedMap.values()) {
+    for (const cell of visibleSelection(selectedMap, boardW, boardH, cam, cssW, cssH)) {
       const sx = (cell.x - cam.cx) * cam.zoom + cssW * 0.5 - halfMinOffset;
       const sy = (cell.y - cam.cy) * cam.zoom + cssH * 0.5 - halfMinOffset;
       if (sx + drawSize < -4 || sy + drawSize < -4 || sx > cssW + 4 || sy > cssH + 4) {

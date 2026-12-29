@@ -32,10 +32,6 @@ export function computeBatchStepDelayMs(
     mode === 1
       ? normalizeRateLimitParam(opts?.recolorMaxPerSec, DEFAULT_RECOLOR_MAX_PER_SEC)
       : normalizeRateLimitParam(opts?.paintMaxPerSec, DEFAULT_PAINT_MAX_PER_SEC);
-  const burst =
-    mode === 1
-      ? normalizeRateLimitParam(opts?.recolorBurst, DEFAULT_RECOLOR_BURST)
-      : normalizeRateLimitParam(opts?.paintBurst, DEFAULT_PAINT_BURST);
 
   // 秒間補充レートに対して 15% の安全余裕を持たせる（例: 20 req/sec -> 58ms, 10 req/sec -> 115ms）
   const steadyDelayMs = Math.ceil((1000 / refill) * 1.15);
@@ -52,11 +48,18 @@ export function computeBatchStepDelayMs(
   }
 
   // 序盤はバースト容量の 75% ステップ分まで短縮間隔で送信し、枯渇前に安定ペースへ落とす
-  const burstSteps = Math.max(0, Math.floor(burst * 0.75));
+  const burstSteps = batchBurstSteps(mode, opts);
   if (stepIndex < burstSteps) {
     return Math.min(steadyDelayMs, 60, Math.max(20, Math.floor(steadyDelayMs * 0.55)));
   }
   return steadyDelayMs;
+}
+
+function batchBurstSteps(mode: ActionMode, opts?: BatchDelayOptions): number {
+  const burst = mode === 1
+    ? normalizeRateLimitParam(opts?.recolorBurst, DEFAULT_RECOLOR_BURST)
+    : normalizeRateLimitParam(opts?.paintBurst, DEFAULT_PAINT_BURST);
+  return Math.floor(burst * 0.75);
 }
 
 /** 一括実行の概算所要時間 (秒、切り上げ) を算出する */
@@ -66,10 +69,10 @@ export function estimateBatchDurationSec(
   opts?: BatchDelayOptions
 ): number {
   if (count <= 1) return 0;
-  let totalMs = 0;
-  for (let i = 0; i < count - 1; i++) {
-    totalMs += computeBatchStepDelayMs(mode, i, opts);
-  }
+  const intervals = Math.ceil(count - 1);
+  const fast = Math.min(intervals, batchBurstSteps(mode, opts));
+  const totalMs = fast * computeBatchStepDelayMs(mode, 0, opts)
+    + (intervals - fast) * computeBatchStepDelayMs(mode, fast, opts);
   return Math.ceil(totalMs / 1000);
 }
 

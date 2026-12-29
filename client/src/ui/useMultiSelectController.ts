@@ -1,3 +1,6 @@
+import { batchRemoval } from './multiSelect/batchRemoval';
+import { selectionIntersects } from './multiSelect/selectionIntersects';
+import { packSelection } from '../shared/multiPaint/selectionTransfer';
 import { developmentSequence } from '../shared/developmentSequence';
 import { developmentSynced } from '../renderer/mapDevelopment';
 import { BatchWarActor, batchWarTargetIds, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
@@ -777,25 +780,10 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   ) => {
     // 色変更(1)・開発(2)モードでは差分矩形と選択マスが交差しない場合、既存の見積・待機中リクエストを保持する
     const curMode = stateRef.current.actionMode;
-    if (dirtyRects && (curMode === 1 || curMode === 2)) {
-      if (multiSelectCellsRef.current.size === 0) {
-        return;
-      }
-      let intersects = false;
-      for (const cell of multiSelectCellsRef.current.values()) {
-        for (let i = 0; i < dirtyRects.length; i++) {
-          const r = dirtyRects[i];
-          if (cell.x >= r.minX && cell.x <= r.maxX && cell.y >= r.minY && cell.y <= r.maxY) {
-            intersects = true;
-            break;
-          }
-        }
-        if (intersects) break;
-      }
-      if (!intersects) {
-        return;
-      }
-    }
+    if (dirtyRects && (curMode === 1 || curMode === 2) && !selectionIntersects(
+      multiSelectCellsRef.current, stateRef.current.boardWidth, dirtyRects,
+      multiSelectActiveRef.current, multiSelectRunningRef.current
+    )) return;
     if (multiSelectPlanTimerRef.current !== null) {
       window.clearTimeout(multiSelectPlanTimerRef.current);
       multiSelectPlanTimerRef.current = null;
@@ -919,10 +907,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           : 0;
       requestedGenerationRef.current = captureGeneration();
       requestedRulesRef.current = planRulesKey(cur.season);
+      const selection = multiSelectCellsRef.current;
+      const packed = selection.size >= 4096 ? packSelection(selection) : null;
       worker.postMessage({
         type: 'planMultiSelect',
         requestId: reqId,
-        cells: Array.from(multiSelectCellsRef.current.values()),
+        cells: packed ?? Array.from(selection.values()),
         myFactionId: myFid,
         isLoggedIn: Boolean(cur.user),
         mode: cur.actionMode,
@@ -952,7 +942,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         availableAp: cur.user?.ap ?? 0,
         initialDiscountDebtX100: activeDiscountDebtX100,
         discountDebtKnown: debtState.known,
-      });
+      }, packed ? [packed.buffer] : []);
     }, delayMs);
   }, [captureGeneration, logicWorkerRef, requestOverlayRedraw, stateRef]);
   scheduleMultiSelectPlanRef.current = scheduleMultiSelectPlan;
@@ -1104,8 +1094,14 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     [addToast, buffersRef, invalidateMultiSelectPlan, requestOverlayRedraw, stateRef]
   );
 
+  const runningRemoval = useRef<ReturnType<typeof batchRemoval> | null>(null);
   const removeMultiSelectCells = useCallback(
     (cells: MultiSelectCell[]): number => {
+      if (multiSelectRunningRef.current && runningRemoval.current) {
+        const removed = runningRemoval.current(cells);
+        if (removed) requestOverlayRedraw();
+        return removed;
+      }
       const bw = stateRef.current.boardWidth;
       const bh = stateRef.current.boardHeight;
       const prev = multiSelectCellsRef.current;
@@ -1221,6 +1217,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectPlanReqIdRef.current += 1;
     multiSelectRectDragRef.current = null;
     multiSelectCellStrokeRef.current = null;
+    logicWorkerRef.current?.postMessage({ type: 'cancelMultiSelectPlan' });
     const empty = new Map<number, MultiSelectCell>();
     multiSelectCellsRef.current = empty;
     setMultiSelectCells(empty);
@@ -1230,7 +1227,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     setMultiSelectPlanPending(false);
     setPendingBatchWar(null);
     requestOverlayRedraw();
-  }, [requestOverlayRedraw]);
+  }, [logicWorkerRef, requestOverlayRedraw]);
 
   const exitMultiSelectMode = useCallback(() => {
     multiSelectCancelRef.current = true;
@@ -1255,6 +1252,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     setMultiSelectSpacePan(false);
     multiSelectActiveRef.current = false;
     setMultiSelectActive(false);
+    logicWorkerRef.current?.postMessage({ type: 'cancelMultiSelectPlan' });
     const empty = new Map<number, MultiSelectCell>();
     multiSelectCellsRef.current = empty;
     setMultiSelectCells(empty);
@@ -1267,7 +1265,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     setMultiSelectProgress(null);
     setPaintPaletteOpen(false);
     requestOverlayRedraw();
-  }, [requestOverlayRedraw, setPaintPaletteOpen]);
+  }, [logicWorkerRef, requestOverlayRedraw, setPaintPaletteOpen]);
   exitMultiSelectModeRef.current = exitMultiSelectMode;
 
   const enterMultiSelectMode = useCallback(() => {
@@ -1452,6 +1450,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           return Promise.resolve();
         }
       }
+      if (multiSelectRunningRef.current) return Promise.resolve();
+      const removeConfirmed = batchRemoval(
+        multiSelectCellsRef, multiSelectSelectionGenRef, stateRef.current.boardWidth,
+        setMultiSelectCells, invalidateMultiSelectPlan
+      );
+      runningRemoval.current = removeConfirmed;
       return executeMultiSelectBatch(
         {
           buffersRef,
@@ -1485,7 +1489,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           addToast,
           requestOverlayRedraw,
           refreshFactionsNow,
-          removeMultiSelectCells,
+          removeMultiSelectCells: removeConfirmed,
           scheduleMultiSelectPlan,
           onEncirclementBatchEnded: (endedBatchId, endedWsGen, endedWsConnId) => {
             if (batchDiscountDebtTimerRef.current !== null) {
@@ -1514,7 +1518,9 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         },
         plan,
         opts
-      );
+      ).finally(() => {
+        if (runningRemoval.current === removeConfirmed) runningRemoval.current = null;
+      });
     },
     [
       addToast,
@@ -1525,7 +1531,6 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       netWorkerRef,
       nextActionIdRef,
       refreshFactionsNow,
-      removeMultiSelectCells,
       requestOverlayRedraw,
       scheduleMultiSelectPlan,
       invalidateMultiSelectPlan,

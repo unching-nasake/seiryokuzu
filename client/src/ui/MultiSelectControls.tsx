@@ -208,6 +208,10 @@ export function MultiSelectBar({
       recolorBurst,
     }
   );
+  // サーバーは120秒または割引1万手で端数を精算する。実際の待ち時間でも境界は変わる。
+  const longDiscount = (plan?.encirclementBonusCount ?? 0) > 0 &&
+    (durationSec >= 120 || (plan?.encirclementBonusCount ?? 0) > 10_000);
+  const approximate = plan?.discountEstimateApprox || longDiscount;
   const canRun =
     !running &&
     !planPending &&
@@ -371,11 +375,11 @@ export function MultiSelectBar({
                       ? `すべて ${targetLayers}層以上に到達済み`
                       : insufficientAp
                         ? canRunWithoutWarOnly && withoutWar
-                          ? `全実行はAP不足 (非戦争除外: ${formatAp(withoutWar.totalCostAp)} AP${plan?.discountEstimateApprox ? ' 概算' : ''}で実行可)`
-                          : `AP不足 (必要 ${formatAp(totalCostAp)}${plan?.discountEstimateApprox ? ' 概算' : ''} / 保有 ${formatAp(availableAp)} AP)`
+                          ? `全実行はAP不足 (非戦争除外: ${formatAp(withoutWar.totalCostAp)} AP${approximate ? ' 概算' : ''}で実行可)`
+                          : `AP不足 (必要 ${formatAp(totalCostAp)}${approximate ? ' 概算' : ''} / 保有 ${formatAp(availableAp)} AP)`
                         : isMultiStepPaint
-                          ? `実行 ${execCount}マス (計${totalActionCount}回) · 消費 ${formatAp(totalCostAp)} AP${plan?.discountEstimateApprox ? ' (概算)' : ''}${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
-                          : `実行 ${execCount}マス · 消費 ${formatAp(totalCostAp)} AP${plan?.discountEstimateApprox ? ' (概算)' : ''}`
+                          ? `実行 ${execCount}マス (計${totalActionCount}回) · 消費 ${formatAp(totalCostAp)} AP${approximate ? ' (概算)' : ''}${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
+                          : `実行 ${execCount}マス · 消費 ${formatAp(totalCostAp)} AP${approximate ? ' (概算)' : ''}`
                   : `実行 ${execCount}マス · 0 AP${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`}
             </span>
           )}
@@ -561,6 +565,9 @@ export function MultiSelectBar({
               </InfoBadge>
             )}
           </div>
+          {longDiscount && (
+            <div>長時間の実行では包囲割引の端数精算で消費APが変わり、見積額を超える手はスキップされる場合があります。</div>
+          )}
           {skippedCount > 0 && skippedPreview && (
             <div
               style={{

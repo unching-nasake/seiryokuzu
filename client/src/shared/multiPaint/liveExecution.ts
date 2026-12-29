@@ -50,17 +50,17 @@ export function shouldRetryPendingReflectSkip(reason: string): boolean {
  * 複数選択の実行計画を実際の送信ステップ列へ展開する。
  * targetLayers 指定時は層優先（まず空き地・敵地を占領後、2層→3層→…→N層の順に底上げ）で展開する。
  */
-export function buildMultiSelectExecutionSteps(
+export function* iterateMultiSelectExecutionSteps(
   items: readonly MultiSelectPlannedItem[],
   targetLayers: number | null | undefined,
   costConfig?: CostConfig
-): MultiSelectExecutionStep[] {
-  if (items.length === 0) return [];
+): Generator<MultiSelectExecutionStep> {
+  if (items.length === 0) return;
   if (items.every((it) => it.kind === 'develop')) {
     if (targetLayers == null || targetLayers <= 0) {
-      return items.map((item) => {
+      for (const item of items) {
         const fixedTarget = (item.startLayers ?? 0) + 1;
-        return {
+        yield {
           item,
           x: item.x,
           y: item.y,
@@ -74,16 +74,16 @@ export function buildMultiSelectExecutionSteps(
           stepTargetLayer: fixedTarget,
           finalTargetLayer: fixedTarget,
         };
-      });
+      }
+      return;
     }
     const normalizedTarget = Math.max(1, Math.trunc(targetLayers));
-    const steps: MultiSelectExecutionStep[] = [];
     for (let lv = 1; lv <= normalizedTarget; lv++) {
       for (const item of items) {
         const startDev = item.startLayers ?? 0;
         if (startDev >= lv) continue;
         const stepCost = computeDevelopApCost(lv - 1, costConfig);
-        steps.push({
+        yield {
           item,
           x: item.x,
           y: item.y,
@@ -96,13 +96,13 @@ export function buildMultiSelectExecutionSteps(
           isFinalStepForCell: lv === normalizedTarget,
           stepTargetLayer: lv,
           finalTargetLayer: normalizedTarget,
-        });
+        };
       }
     }
-    return steps;
+    return;
   }
   if (targetLayers == null || targetLayers <= 0 || items.every((it) => it.kind === 'recolor')) {
-    return items.map((item) => ({
+    for (const item of items) yield {
       item,
       x: item.x,
       y: item.y,
@@ -115,12 +115,12 @@ export function buildMultiSelectExecutionSteps(
       isFinalStepForCell: true,
       stepTargetLayer: item.targetLayers ?? 1,
       finalTargetLayer: null,
-    }));
+    };
+    return;
   }
 
   const normalizedTarget = Math.max(1, Math.trunc(targetLayers));
   const reinforceCost = costConfig?.reinforce_cost ?? DEFAULT_COST_CONFIG.reinforce_cost;
-  const steps: MultiSelectExecutionStep[] = [];
 
   const goal = (item: typeof items[number]) => item.supportOwner && item.kind !== 'reinforce' ? 1
     : Math.min(normalizedTarget, item.targetLayers ?? normalizedTarget);
@@ -128,7 +128,7 @@ export function buildMultiSelectExecutionSteps(
   for (const item of items) {
     if (item.kind === 'reinforce') continue;
     const firstCost = item.firstStepCostAp ?? item.costAp;
-    steps.push({
+    yield {
       item,
       x: item.x,
       y: item.y,
@@ -141,7 +141,7 @@ export function buildMultiSelectExecutionSteps(
       isFinalStepForCell: goal(item) <= 1,
       stepTargetLayer: 1,
       finalTargetLayer: goal(item),
-    });
+    };
   }
 
   // ラウンド 2..N: 低い層から順に重ね塗り
@@ -152,7 +152,7 @@ export function buildMultiSelectExecutionSteps(
       if (startL >= lv) continue;
       const isFirst = item.kind === 'reinforce' && startL + 1 === lv;
       const firstCost = isFirst ? (item.firstStepCostAp ?? reinforceCost) : reinforceCost;
-      steps.push({
+      yield {
         item,
         x: item.x,
         y: item.y,
@@ -165,11 +165,19 @@ export function buildMultiSelectExecutionSteps(
         isFinalStepForCell: lv === goal(item),
         stepTargetLayer: lv,
         finalTargetLayer: goal(item),
-      });
+      };
     }
   }
 
-  return steps;
+  return;
+}
+
+export function buildMultiSelectExecutionSteps(
+  items: readonly MultiSelectPlannedItem[],
+  targetLayers: number | null | undefined,
+  costConfig?: CostConfig
+): MultiSelectExecutionStep[] {
+  return Array.from(iterateMultiSelectExecutionSteps(items, targetLayers, costConfig));
 }
 
 export interface LiveBatchCellSnapshot {

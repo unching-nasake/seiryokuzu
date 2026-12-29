@@ -53,6 +53,7 @@ export {
 
 export {
   buildMultiSelectExecutionSteps,
+  iterateMultiSelectExecutionSteps,
   classifyBatchOwnedNeighbor,
   evaluateLiveBatchStep,
   shouldRetryPendingReflectSkip,

@@ -2064,3 +2064,16 @@ it('割譲プレビューの点滅は確定した可視中核を再利用する'
   cam.cx=120;
   expect(visibleCessionCores(spans,cam,1920,1080,createBuffers(500,4))).toEqual([]);
 });
+
+it('10万マスの拡大表示では表示領域のキーだけを参照し、縮小時は全件を走査する', async () => {
+  const { visibleSelection } = await import('./overlayRenderer');
+  const selection = new Map<number, { x: number; y: number }>();
+  for (let i = 0; i < 100_000; i++) selection.set(i, { x: i % 1000, y: Math.floor(i / 1000) });
+  const camera = { cx: 500, cy: 50, zoom: 20 };
+  const visible = Array.from(visibleSelection(selection, 1000, 100, camera, 200, 200));
+  expect(visible.length).toBeLessThan(250);
+  expect(visible).toContainEqual({ x: 494, y: 44 });
+  expect(visible).toContainEqual({ x: 505, y: 55 });
+  expect(Array.from(visibleSelection(selection, 1000, 100, { ...camera, zoom: 1 }, 1200, 200)))
+    .toHaveLength(selection.size);
+});
