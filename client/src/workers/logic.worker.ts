@@ -73,6 +73,7 @@ import {
   CHUNK_SIZE,
   findNearestOwnedDistanceInChunks,
   LogicChunkIndex,
+  planDistances,
 } from './logicChunkIndex';
 
 interface InitMsg {
@@ -463,18 +464,6 @@ function nearestOwnedDistance(
     cutoff,
     bh
   );
-}
-
-/** 指定セルから最も近い自勢力マスまでのチェビシェフ距離 */
-function nearestFactionDistance(
-  cells: Uint8Array<ArrayBufferLike>,
-  bw: number,
-  bh: number,
-  x: number,
-  y: number,
-  fid: number
-): number {
-  return nearestOwnedDistance(cells, bw, bh, x, y, fid, false);
 }
 
 /** 指定セルから最も近い自勢力中核マスまでのチェビシェフ距離 */
@@ -1404,6 +1393,7 @@ function executePlanMultiSelect(
     }
     if (Atomics.add(sequence, 0, 0) !== before) return { status: 'busy' };
   }
+  const distances = planDistances(scanCells, bw, bh, chunkIndex, cells.length);
   const plan = planMultiSelectExecution(
     scanCells,
     bw,
@@ -1450,8 +1440,7 @@ function executePlanMultiSelect(
       encirclementCache: getEncirclementCache(bw, bh),
       encirclementTicksMap,
     },
-    (x, y, fid) => nearestFactionDistance(scanCells, bw, bh, x, y, fid),
-    (x, y, fid) => nearestCoreDistance(scanCells, bw, bh, x, y, fid),
+    distances.owned, distances.core,
     bh
   );
   if (before !== undefined) plan.developmentSeq = before;

@@ -285,3 +285,55 @@ export function findNearestOwnedDistanceInChunks(
   }
   return best === Number.MAX_SAFE_INTEGER ? -1 : best;
 }
+
+/** 一つの見積スナップショット内だけで共有する8近傍距離場。仮取得分は planner が別途合成する。 */
+export function planDistances(
+  cells: Uint8Array, width: number, height: number, index: LogicChunkIndex, count: number
+) {
+  const fields = new Map<number, Uint16Array>();
+  let scanned = 0;
+  function distance(x: number, y: number, fid: number, core: boolean) {
+    index.ensure(cells, width, height);
+    const chunks = (core ? index.factionCoreChunks : index.factionChunks).get(fid);
+    if (!chunks?.size || fid <= 0) return -1;
+    const id = core ? fid : -fid;
+    let field = fields.get(id);
+    if (!field) {
+      // 少数選択や多数の支援国ではチャンク探索に戻し、距離場のメモリを制限する。
+      if (count < 4096 || fields.size >= 4) {
+        return findNearestOwnedDistanceInChunks(cells, width, x, y, fid, chunks, core, CHUNK_SIZE, undefined, height);
+      }
+      field = new Uint16Array(width * height);
+      fields.set(id, field);
+      const far = Math.max(width, height) + 1;
+      scanned += field.length;
+      for (let k = 0; k < field.length; k++) {
+        const off = k * CELL_BYTES;
+        const source = (cells[off] & 1) && (!core || (cells[off+3] & 1)) &&
+          (cells[off+4] | (cells[off+5] << 8)) === fid;
+        field[k] = source ? 0 : far;
+      }
+      // 正逆二方向の走査で直前行の斜め二方向と縦、同行の横から緩和する。
+      for (const delta of [1, -1]) {
+        for (let k = delta === 1 ? 0 : field.length-1; k >= 0 && k < field.length; k += delta) {
+          const prev = k - width * delta;
+          const col = k % width;
+          let best = field[k];
+          if (delta === 1 ? col > 0 : col < width-1) best = Math.min(best, field[k-delta]+1);
+          if (prev >= 0 && prev < field.length) {
+            best = Math.min(best, field[prev]+1);
+            if (col > 0) best = Math.min(best, field[prev-1]+1);
+            if (col < width-1) best = Math.min(best, field[prev+1]+1);
+          }
+          field[k] = best;
+        }
+      }
+    }
+    return field[y * width + x];
+  }
+  return {
+    owned: (x:number, y:number, fid:number) => distance(x, y, fid, false),
+    core: (x:number, y:number, fid:number) => distance(x, y, fid, true),
+    get scannedCells() { return scanned; },
+  };
+}
