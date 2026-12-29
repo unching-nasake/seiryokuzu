@@ -346,23 +346,23 @@ describe('multiPaint (planning & modes)', () => {
     expect(guest.skipped[0].reason).toContain('ログインが必要');
   });
 
-  it('resolveMultiSelectMaxCells がシーズンやユーザーのAP上限にかかわらず固定値 1000 を返す', () => {
-    expect(MAX_MULTI_SELECT_CELLS).toBe(1000);
+  it('resolveMultiSelectMaxCells がシーズンやユーザーのAP上限にかかわらず固定値 100_000 を返す', () => {
+    expect(MAX_MULTI_SELECT_CELLS).toBe(100_000);
     expect(
       resolveMultiSelectMaxCells({ effective_max_ap: 250, ap_config: { max_ap: 200 } }, { max_ap: 150 })
-    ).toBe(1000);
-    expect(resolveMultiSelectMaxCells({ ap_config: { max_ap: 500 } }, { max_ap: 150 })).toBe(1000);
-    expect(resolveMultiSelectMaxCells(undefined, { max_ap: 80 })).toBe(1000);
-    expect(resolveMultiSelectMaxCells({ effective_max_ap: 120.9 })).toBe(1000);
+    ).toBe(100_000);
+    expect(resolveMultiSelectMaxCells({ ap_config: { max_ap: 500 } }, { max_ap: 150 })).toBe(100_000);
+    expect(resolveMultiSelectMaxCells(undefined, { max_ap: 80 })).toBe(100_000);
+    expect(resolveMultiSelectMaxCells({ effective_max_ap: 120.9 })).toBe(100_000);
     expect(
       resolveMultiSelectMaxCells({ effective_max_ap: 0, ap_config: { max_ap: -10 } }, { max_ap: NaN })
-    ).toBe(1000);
-    expect(resolveMultiSelectMaxCells({ effective_max_ap: 2000 })).toBe(1000);
-    expect(resolveMultiSelectMaxCells()).toBe(1000);
+    ).toBe(100_000);
+    expect(resolveMultiSelectMaxCells({ effective_max_ap: 2000 })).toBe(100_000);
+    expect(resolveMultiSelectMaxCells()).toBe(100_000);
   });
 
   it('レート制御ディレイ・エラー分類ヘルパーが仕様通り動作する', () => {
-    expect(MAX_MULTI_SELECT_CELLS).toBe(1000);
+    expect(MAX_MULTI_SELECT_CELLS).toBe(100_000);
 
     // デフォルト（20 req/sec, burst 20）: 序盤15ステップは31ms、以降は58ms
     expect(computeBatchStepDelayMs(0, 0)).toBe(31);
@@ -535,13 +535,13 @@ describe('multiPaint (planning & modes)', () => {
     // 上限到達済みでも、既選択セルしか含まれない矩形なら hitLimit=false
     const fullMap = new Map<number, MultiSelectCell>();
     for (let x = 0; x < MAX_MULTI_SELECT_CELLS; x++) {
-      fullMap.set(cellKey(x, 0, 1000), { x, y: 0 });
+      fullMap.set(x, { x: x % 1000, y: Math.floor(x / 1000) });
     }
     expect(collectRectAddCells(0, 0, 5, 0, 1000, fullMap)).toEqual({
       cells: [],
       hitLimit: false,
     });
-    expect(collectRectAddCells(0, 0, 5, 1, 1000, fullMap)).toEqual({
+    expect(collectRectAddCells(0, 0, 5, 100, 1000, fullMap)).toEqual({
       cells: [],
       hitLimit: true,
     });
@@ -623,9 +623,9 @@ describe('multiPaint (planning & modes)', () => {
     // 上限到達済みでも既選択異色セルの色上書きは行われ、未選択が含まれる場合は hitLimit=true
     const fullMap = new Map<number, MultiSelectCell>();
     for (let x = 0; x < MAX_MULTI_SELECT_CELLS; x++) {
-      fullMap.set(cellKey(x, 0, 1000), { x, y: 0, colorId: x === 0 ? 1 : 9 });
+      fullMap.set(x, { x: x % 1000, y: Math.floor(x / 1000), colorId: x === 0 ? 1 : 9 });
     }
-    const resFull = collectRectUpsertCells(0, 0, 2, 1, 1000, fullMap, 9, MAX_MULTI_SELECT_CELLS);
+    const resFull = collectRectUpsertCells(0, 0, 2, 100, 1000, fullMap, 9, MAX_MULTI_SELECT_CELLS);
     expect(resFull.addedCount).toBe(0);
     expect(resFull.updatedCount).toBe(1);
     expect(resFull.hitLimit).toBe(true);

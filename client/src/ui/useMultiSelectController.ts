@@ -1,3 +1,4 @@
+import { packSelection } from '../shared/multiPaint/selectionTransfer';
 import { developmentSequence } from '../shared/developmentSequence';
 import { developmentSynced } from '../renderer/mapDevelopment';
 import { BatchWarActor, batchWarTargetIds, sameBatchWarActor, sameBatchWarTargets } from './multiSelect/types';
@@ -919,10 +920,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           : 0;
       requestedGenerationRef.current = captureGeneration();
       requestedRulesRef.current = planRulesKey(cur.season);
+      const selection = multiSelectCellsRef.current;
+      const packed = selection.size >= 4096 ? packSelection(selection) : null;
       worker.postMessage({
         type: 'planMultiSelect',
         requestId: reqId,
-        cells: Array.from(multiSelectCellsRef.current.values()),
+        cells: packed ?? Array.from(selection.values()),
         myFactionId: myFid,
         isLoggedIn: Boolean(cur.user),
         mode: cur.actionMode,
@@ -952,7 +955,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         availableAp: cur.user?.ap ?? 0,
         initialDiscountDebtX100: activeDiscountDebtX100,
         discountDebtKnown: debtState.known,
-      });
+      }, packed ? [packed.buffer] : []);
     }, delayMs);
   }, [captureGeneration, logicWorkerRef, requestOverlayRedraw, stateRef]);
   scheduleMultiSelectPlanRef.current = scheduleMultiSelectPlan;

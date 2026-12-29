@@ -8,9 +8,9 @@ import {
 } from '../protocol';
 
 /** 複数選択の上限マス数（固定値） */
-export const MAX_MULTI_SELECT_CELLS = 1000;
+export const MAX_MULTI_SELECT_CELLS = 100_000;
 
-/** 複数選択の上限マス数（1000固定）を返す */
+/** 複数選択の上限マス数（100_000固定）を返す */
 export function resolveMultiSelectMaxCells(
   _season?: { effective_max_ap?: number | null; ap_config?: { max_ap?: number | null } | null } | null,
   _user?: { max_ap?: number | null } | null

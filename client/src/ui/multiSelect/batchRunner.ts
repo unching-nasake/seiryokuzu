@@ -10,7 +10,7 @@ import {
   getCellEncirclementTicks,
 } from '../../shared/encirclement';
 import {
-  buildMultiSelectExecutionSteps,
+  iterateMultiSelectExecutionSteps,
   cellKey,
   computeBatchStepDelayMs,
   computeOverseasCoastalCoreDistance,
@@ -331,16 +331,23 @@ export async function executeMultiSelectBatch(
 
   const effectiveTargetLayers =
     opts.mode === 0 || opts.mode === 2 ? (plan.targetLayers ?? null) : null;
-  const steps = buildMultiSelectExecutionSteps(
+  const initialCosts = curInit.season.cost_config;
+  const steps = () => iterateMultiSelectExecutionSteps(
     items,
     effectiveTargetLayers,
-    curInit.season.cost_config
+    initialCosts
   );
   // 最新単価で展開した追加層が、確認済みのマス別・全体の上限を超えたら初回送信前に止める。
-  if (opts.mode === 0) {
+  let stepCount = items.length;
+  if (opts.mode === 2 && effectiveTargetLayers != null && effectiveTargetLayers > 0) {
+    const target = Math.max(1, Math.trunc(effectiveTargetLayers));
+    stepCount = items.reduce((sum, item) => sum + Math.max(0, target - (item.startLayers ?? 0)), 0);
+  } else if (opts.mode === 0) {
+    stepCount = 0;
     const costs = new Map<number, number>();
     let total = 0;
-    for (const step of steps) {
+    for (const step of steps()) {
+      stepCount++;
       total += step.stepCostAp;
       const cost = (costs.get(step.key) ?? 0) + step.stepCostAp;
       if (cost > step.item.costAp || total > plan.totalCostAp) {
@@ -351,7 +358,7 @@ export async function executeMultiSelectBatch(
       costs.set(step.key, cost);
     }
   }
-  if (steps.length === 0) {
+  if (stepCount === 0) {
     ctx.addToast('実行対象のマスがありません', 'info');
     return;
   }
@@ -467,7 +474,7 @@ export async function executeMultiSelectBatch(
   };
 
   ctx.setMultiSelectProgress({
-    total: steps.length,
+    total: stepCount,
     completed: 0,
     succeeded: 0,
     skipped: 0,
@@ -490,10 +497,15 @@ export async function executeMultiSelectBatch(
   try {
     const waitedForAutoJoin = new Set<number>();
     let pendingRetries = 0;
-    stepsLoop: for (let i = 0; i < steps.length; i++) {
+    // 再試行時は同じ手を保持し、次の層は必要になってから生成する。
+    const iterator = steps();
+    let current: ReturnType<typeof iterator.next> | undefined;
+    stepsLoop: for (let i = 0; i < stepCount; i++) {
+      if (!pendingRetries || !current) current = iterator.next();
       const retryCount = pendingRetries;
       pendingRetries = 0;
-      const step = steps[i];
+      if (current.done) break;
+      const step = current.value;
       if (isRunInactive()) {
         break;
       }
@@ -539,7 +551,7 @@ export async function executeMultiSelectBatch(
 
       ctx.multiSelectCurrentCellRef.current = { x: step.x, y: step.y };
       ctx.setMultiSelectProgress({
-        total: steps.length,
+        total: stepCount,
         completed,
         succeeded,
         skipped,
@@ -1278,7 +1290,7 @@ export async function executeMultiSelectBatch(
 
       completed += 1;
       ctx.setMultiSelectProgress({
-        total: steps.length,
+        total: stepCount,
         completed,
         succeeded,
         skipped,
@@ -1287,7 +1299,7 @@ export async function executeMultiSelectBatch(
         canceling: ctx.multiSelectCancelRef.current,
       });
 
-      if (i + 1 < steps.length && !ctx.multiSelectCancelRef.current) {
+      if (i + 1 < stepCount && !ctx.multiSelectCancelRef.current) {
         const glAbortBeforeNext = getGlAbortReason();
         if (glAbortBeforeNext) {
           abortedMessage = glAbortBeforeNext;

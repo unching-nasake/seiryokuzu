@@ -1,3 +1,4 @@
+import { unpackSelection } from '../shared/multiPaint/selectionTransfer';
 import { captureAutoPaint, resetClusterSnapshot, type CaptureRequest } from './captureAutoPaint';
 import {
   applyAttackDiscount,
@@ -159,7 +160,7 @@ interface PlanMultiSelectMsg {
   supplyCutAbandonTicks?: number;
   type: 'planMultiSelect';
   requestId: number;
-  cells: MultiSelectCell[];
+  cells: MultiSelectCell[] | Int32Array;
   myFactionId: number;
   isLoggedIn?: boolean;
   mode: ActionMode;
@@ -1391,12 +1392,13 @@ function executePlanMultiSelect(
       protectedMap.set(p.factionId, p.remainingTicks);
     }
   }
+  const cells = msg.cells instanceof Int32Array ? unpackSelection(msg.cells) : msg.cells;
   const sequence = msg.mode === 2 && devCells ? developmentSequence(devCells) : null;
   const before = sequence ? Atomics.load(sequence, 0) : undefined;
   if (sequence && devCells && before !== undefined) {
     if (before & 1) return { status: 'busy' };
     if (planDevCells.length !== devCells.length) planDevCells = new Uint8Array(devCells.length);
-    for (const { x, y } of msg.cells) {
+    for (const { x, y } of cells) {
       const key = y * bw + x;
       planDevCells[key] = devCells[key];
     }
@@ -1405,7 +1407,7 @@ function executePlanMultiSelect(
   const plan = planMultiSelectExecution(
     scanCells,
     bw,
-    msg.cells,
+    cells,
     {
       myFactionId: msg.myFactionId,
       isLoggedIn: msg.isLoggedIn,
@@ -1925,6 +1927,11 @@ if (typeof self !== 'undefined') {
     case 'planMultiSelect': {
       msg.seaSupplySupport = seaSupplySupport;
       clearMultiPlanRetry();
+      // 大量選択の計算中に届いた更新は次のタスクで最新の一件だけ計画する。
+      if (msg.cells instanceof Int32Array) {
+        scheduleMultiPlanRetry(msg, 0);
+        break;
+      }
       const res = executePlanMultiSelect(msg);
       if (res.status === 'ok') {
         self.postMessage({
