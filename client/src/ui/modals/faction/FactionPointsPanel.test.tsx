@@ -1696,9 +1696,31 @@ it('自動発動の温存額を検証し、発動に必要な残高を表示し�
   expect(button('自動発動設定を保存').disabled).toBe(true);
   act(() => emit(input, 'input', '100000'));
   expect(root.textContent).toContain('400,000G');
+  const receive = (version: string, myFactionId = 1) => act(() => render(h(FactionPointsPanel, {
+    ...props, canManage: true, myFactionId,
+    detail: { ...props.detail, id: myFactionId, auto_ap_version: version, auto_ap_reserve: 70000 },
+  }), root));
+  receive('13');
+  expect(input.value).toBe('100000');
+  expect(button('自動発動設定を保存').disabled).toBe(true);
+  expect(root.textContent).toContain('70,000G');
+  act(() => emit(button('最新設定を確認して編集を続ける'), 'click'));
+  save.mockRejectedValueOnce(new ApiError(409, '競合'));
   await act(async () => { emit(button('自動発動設定を保存'), 'click'); });
-  expect(save).toHaveBeenCalledWith(1, actor, {
-    enabled: true, reserve: 100000, generation: '7', expected_version: '12', expected_enabled: false, expected_reserve: 50000,
+  expect(button('自動発動設定を保存').disabled).toBe(true);
+  expect(props.onReloadDetail).toHaveBeenCalledWith(1, true);
+  expect(button('最新設定を再取得')).toBeDefined();
+  await vi.waitFor(() => expect(props.busyRef.current).toBe(false));
+  receive('15');
+  expect(button('自動発動設定を保存').disabled).toBe(true);
+  act(() => emit(button('最新設定を確認して編集を続ける'), 'click'));
+  await act(async () => { emit(button('自動発動設定を保存'), 'click'); });
+  await vi.waitFor(() => expect(button('自動発動を設定')).toBeDefined());
+  act(() => emit(button('自動発動を設定'), 'click'));
+  receive('15', 2);
+  expect(button('自動発動設定を保存')).toBeUndefined();
+  expect(save).toHaveBeenLastCalledWith(1, actor, {
+    enabled: true, reserve: 100000, generation: '7', expected_version: '15', expected_enabled: false, expected_reserve: 70000,
   });
   expect(props.onReloadDetail).toHaveBeenCalledWith(1, true);
 });
