@@ -61,10 +61,11 @@ pub(crate) async fn run_economy_actions_step(
         return Ok(effects);
     }
 
+    // 自動チャージ有効時は温存額・購入回数をTick側だけで判定する。
     let faction_rows = sqlx::query(
         "SELECT id, name, points, ap_grant_cooldown_ticks
          FROM factions
-         WHERE season_id = ? AND is_extinct = 0 AND points >= ? AND ap_grant_cooldown_ticks = 0
+         WHERE season_id = ? AND is_extinct = 0 AND auto_ap_charge = 0 AND points >= ? AND ap_grant_cooldown_ticks = 0
          ORDER BY id ASC",
     )
     .bind(season_id)
@@ -130,7 +131,7 @@ pub(crate) async fn run_economy_actions_step(
         let upd = sqlx::query(
             "UPDATE factions
              SET points = points - ?, ap_grant_cooldown_ticks = ?
-             WHERE id = ? AND season_id = ? AND is_extinct = 0
+             WHERE id = ? AND season_id = ? AND is_extinct = 0 AND auto_ap_charge = 0
                AND points >= ? AND ap_grant_cooldown_ticks = 0",
         )
         .bind(cost)

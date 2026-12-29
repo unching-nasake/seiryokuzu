@@ -2584,3 +2584,50 @@ fn core_cluster_unclaimed_blocks_invasion_prep_for_all_profiles() {
         }
     }
 }
+
+#[tokio::test]
+async fn auto_ap_charge_owns_bot_purchases_even_without_cooldown() {
+    for (enabled, points, cooldown, bot_count, balance, ap, logs) in [
+        (true, 800, 0, 0, 800, 20, 0),
+        (true, 900, 3, 0, 500, 120, 1),
+        (true, 1400, 0, 0, 1000, 120, 1),
+        (false, 800, 3, 1, 400, 120, 1),
+    ] {
+        let state = setup_two_faction_with_members(10, 10).await;
+        *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
+        *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+        {
+            let mut rules = state.game_rules.write();
+            rules.point_ap_distribution_cost = 400;
+            rules.point_ap_distribution_ticks = 10;
+            rules.point_ap_grant_cooldown_ticks = cooldown;
+            rules.point_settlement_interval_ticks = 100;
+            let mut cfg = state.ap_config.write();
+            cfg.refill_min = 10;
+            cfg.refill_max = 10;
+            cfg.max_ap = 1000;
+            cfg.endgame_ap_multiplier = 1.0;
+        }
+        sqlx::query("UPDATE users SET auto_paint_enabled=0").execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE factions SET points=0").execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE factions SET auto_ap_charge=?,auto_ap_reserve=500,points=? WHERE id=1")
+            .bind(enabled).bind(points).execute(&state.pool).await.unwrap();
+        {
+            let mut db = state.pool.acquire().await.unwrap();
+            crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+        }
+        state.execute_manual_tick().await.unwrap();
+        update_config(&state, DebugBotConfig {
+            mode: DebugBotMode::Tactical, seed: 3, max_tactical_actions_per_step: 0,
+            step_budget_ms: 1000, ..Default::default()
+        });
+        let report = run_step(&state).await.unwrap();
+        assert_eq!(report.strategy.ap_refills_triggered, bot_count);
+        let row: (i64,i64,i64,i64,i64) = sqlx::query_as(
+            "SELECT points,ap_grant_cooldown_ticks,(SELECT ap FROM users WHERE id=1),
+             (SELECT count(*) FROM player_logs WHERE summary LIKE '%APチャージ%'),
+             (SELECT count(*) FROM user_notifications WHERE title='APチャージ') FROM factions WHERE id=1",
+        ).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(row, (balance, i64::from(cooldown), ap, logs, logs));
+    }
+}
