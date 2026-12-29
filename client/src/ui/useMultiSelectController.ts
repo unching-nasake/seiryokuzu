@@ -1211,6 +1211,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectPlanReqIdRef.current += 1;
     multiSelectRectDragRef.current = null;
     multiSelectCellStrokeRef.current = null;
+    logicWorkerRef.current?.postMessage({ type: 'cancelMultiSelectPlan' });
     const empty = new Map<number, MultiSelectCell>();
     multiSelectCellsRef.current = empty;
     setMultiSelectCells(empty);
@@ -1220,7 +1221,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     setMultiSelectPlanPending(false);
     setPendingBatchWar(null);
     requestOverlayRedraw();
-  }, [requestOverlayRedraw]);
+  }, [logicWorkerRef, requestOverlayRedraw]);
 
   const exitMultiSelectMode = useCallback(() => {
     multiSelectCancelRef.current = true;
@@ -1245,6 +1246,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     setMultiSelectSpacePan(false);
     multiSelectActiveRef.current = false;
     setMultiSelectActive(false);
+    logicWorkerRef.current?.postMessage({ type: 'cancelMultiSelectPlan' });
     const empty = new Map<number, MultiSelectCell>();
     multiSelectCellsRef.current = empty;
     setMultiSelectCells(empty);
@@ -1257,7 +1259,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     setMultiSelectProgress(null);
     setPaintPaletteOpen(false);
     requestOverlayRedraw();
-  }, [requestOverlayRedraw, setPaintPaletteOpen]);
+  }, [logicWorkerRef, requestOverlayRedraw, setPaintPaletteOpen]);
   exitMultiSelectModeRef.current = exitMultiSelectMode;
 
   const enterMultiSelectMode = useCallback(() => {

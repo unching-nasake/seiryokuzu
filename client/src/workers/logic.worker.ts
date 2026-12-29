@@ -1,3 +1,4 @@
+import { planMultiSelectChunks } from '../shared/multiPaint/planner';
 import { unpackSelection } from '../shared/multiPaint/selectionTransfer';
 import { captureAutoPaint, resetClusterSnapshot, type CaptureRequest } from './captureAutoPaint';
 import {
@@ -47,7 +48,6 @@ import {
   ENEMY_REQUIRES_ADJACENCY_REASON,
   MultiSelectCell,
   MultiSelectPlan,
-  planMultiSelectExecution,
 } from '../shared/multiPaint';
 import {
   ActionMode,
@@ -204,6 +204,7 @@ interface SetEncirclementTicksMsg {
 }
 
 type LogicInbound =
+  | { type: 'cancelMultiSelectPlan' }
   | { type: 'captureAutoPaint'; params: CaptureRequest; reply: MessagePort }
   | { type: 'devReady'; ready: boolean; generation?: number }
   | { type: 'devSnapshot'; boardWidth: number; boardHeight: number; devBytes: ArrayBuffer }
@@ -1352,9 +1353,9 @@ function buildEmptyMultiPlan(): MultiSelectPlan {
 // 選択セルだけをコピーし、同寸の作業領域を再利用する。
 let planDevCells = new Uint8Array(0);
 
-function executePlanMultiSelect(
+function* executePlanMultiSelect(
   msg: Extract<LogicInbound, { type: 'planMultiSelect' }>
-): { status: 'ok'; plan: MultiSelectPlan } | { status: 'busy' } {
+): Generator<void, { status: 'ok'; plan: MultiSelectPlan } | { status: 'busy' }> {
   if (!rawCells) return { status: 'ok', plan: buildEmptyMultiPlan() };
   const bw = boardWidth;
   const bh = boardHeight;
@@ -1362,12 +1363,16 @@ function executePlanMultiSelect(
     return { status: 'ok', plan: buildEmptyMultiPlan() };
   }
   const expectedBytes = bw * bh * CELL_BYTES;
-  const scanCells = acquireReadableCells(rawCells, expectedBytes);
-  if (!scanCells) {
+  const readable = acquireReadableCells(rawCells, expectedBytes);
+  if (!readable) {
     return rawCells.length < expectedBytes
       ? { status: 'ok', plan: buildEmptyMultiPlan() }
       : { status: 'busy' };
   }
+  // 分割間の盤面差分や inspect が進行中の見積に混ざらないよう独立させる。
+  const split = msg.cells instanceof Int32Array && msg.mode === 0;
+  const scanCells = split ? readable.slice() : readable;
+  const planIndex = split ? new LogicChunkIndex() : chunkIndex;
   const warSet = new Set<number>(msg.warFactionIds);
   const truceMap = new Map<number, number>();
   for (const t of msg.truceFactions ?? []) {
@@ -1393,8 +1398,8 @@ function executePlanMultiSelect(
     }
     if (Atomics.add(sequence, 0, 0) !== before) return { status: 'busy' };
   }
-  const distances = planDistances(scanCells, bw, bh, chunkIndex, cells.length);
-  const plan = planMultiSelectExecution(
+  const distances = planDistances(scanCells, bw, bh, planIndex, cells.length);
+  const plan = yield* planMultiSelectChunks(
     scanCells,
     bw,
     cells,
@@ -1425,26 +1430,46 @@ function executePlanMultiSelect(
       allyInitialCoreRemaining: msg.allyInitialCoreRemaining,
       oldCoreTtlTicks: msg.oldCoreTtlTicks,
       getFactionCounts: (fid) => {
-        chunkIndex.ensure(scanCells, bw, bh);
+        planIndex.ensure(scanCells, bw, bh);
         let territory = 0;
         let cores = 0;
-        for (const cid of chunkIndex.factionChunks.get(fid) ?? []) {
-          territory += chunkIndex.chunkFactions[cid].get(fid) ?? 0;
-          cores += chunkIndex.chunkCores[cid].get(fid) ?? 0;
+        for (const cid of planIndex.factionChunks.get(fid) ?? []) {
+          territory += planIndex.chunkFactions[cid].get(fid) ?? 0;
+          cores += planIndex.chunkCores[cid].get(fid) ?? 0;
         }
         return { territory, cores };
       },
       availableAp: msg.availableAp,
       initialDiscountDebtX100: msg.initialDiscountDebtX100,
       discountDebtKnown: msg.discountDebtKnown,
-      encirclementCache: getEncirclementCache(bw, bh),
-      encirclementTicksMap,
+      encirclementCache: split ? undefined : getEncirclementCache(bw, bh),
+      encirclementTicksMap: split ? new Map(encirclementTicksMap) : encirclementTicksMap,
     },
     distances.owned, distances.core,
     bh
   );
   if (before !== undefined) plan.developmentSeq = before;
   return { status: 'ok', plan };
+}
+
+function runPlan(msg: PlanMultiSelectMsg, attempt: number) {
+  const job = executePlanMultiSelect(msg);
+  const resume = () => {
+    multiPlanRetryTimer = null;
+    let next = job.next();
+    if (!(msg.cells instanceof Int32Array)) {
+      while (!next.done) next = job.next();
+    }
+    if (!next.done) {
+      // 新要求・取消・再初期化はいずれもこの継続タイマーを破棄する。
+      multiPlanRetryTimer = setTimeout(resume, 0) as unknown as number;
+    } else if (next.value.status === 'ok') {
+      self.postMessage({ type: 'multiSelectPlanResult', requestId: msg.requestId, plan: next.value.plan });
+    } else {
+      scheduleMultiPlanRetry(msg, attempt + 1);
+    }
+  };
+  resume();
 }
 
 function scheduleMultiPlanRetry(
@@ -1466,16 +1491,7 @@ function scheduleMultiPlanRetry(
     const targetMsg = pendingMultiPlanMsg;
     pendingMultiPlanMsg = null;
     if (!targetMsg) return;
-    const res = executePlanMultiSelect(targetMsg);
-    if (res.status === 'ok') {
-      self.postMessage({
-        type: 'multiSelectPlanResult',
-        requestId: targetMsg.requestId,
-        plan: res.plan,
-      });
-    } else {
-      scheduleMultiPlanRetry(targetMsg, attempt + 1);
-    }
+    runPlan(targetMsg, attempt);
   }, delay) as unknown as number;
 }
 
@@ -1913,6 +1929,9 @@ if (typeof self !== 'undefined') {
       }
       break;
     }
+    case 'cancelMultiSelectPlan':
+      clearMultiPlanRetry();
+      break;
     case 'planMultiSelect': {
       msg.seaSupplySupport = seaSupplySupport;
       clearMultiPlanRetry();
@@ -1921,16 +1940,7 @@ if (typeof self !== 'undefined') {
         scheduleMultiPlanRetry(msg, 0);
         break;
       }
-      const res = executePlanMultiSelect(msg);
-      if (res.status === 'ok') {
-        self.postMessage({
-          type: 'multiSelectPlanResult',
-          requestId: msg.requestId,
-          plan: res.plan,
-        });
-      } else {
-        scheduleMultiPlanRetry(msg);
-      }
+      runPlan(msg, 0);
       break;
     }
   }
