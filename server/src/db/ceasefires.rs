@@ -81,7 +81,7 @@ pub struct Notice {
 // DB・WS・Push が共通で使う通知を、配信前に署名勢力とその他の参戦国に分ける。
 async fn notify_failure(
     db: &mut SqliteConnection, notices: &mut Vec<Notice>, users: Vec<i64>,
-    signers: Option<(i64, i64)>, body: String,
+    signers: Option<(i64, i64)>, prefix: &str, body: String,
 ) -> Result<(), sqlx::Error> {
     let failure = |users, body| Notice {
         war_ended: false, users, title: "停戦条件不成立", body,
@@ -94,7 +94,7 @@ async fn notify_failure(
         let signed: std::collections::HashSet<_> = private.iter().copied().collect();
         let others: Vec<_> = users.into_iter().filter(|u| !signed.contains(u)).collect();
         if !others.is_empty() {
-            notices.push(failure(others, "一括停戦の条件不成立・交戦継続".into()));
+            notices.push(failure(others, format!("{prefix}一括停戦の条件不成立・交戦継続")));
         }
         if !private.is_empty() { notices.push(failure(private, body)); }
     } else {
@@ -219,6 +219,7 @@ pub async fn advance_at_tick_with_plans(
         if war > 0 && !titles.contains_key(&war) {
             titles.insert(war, super::wars::campaign_title(tx, war).await?);
         }
+        let prefix = titles.get(&war).map(|name| format!("{name}・")).unwrap_or_default();
         let mut log_a = a;
         let mut log_b = b;
         let users: Vec<i64> = if active && war > 0 {
@@ -299,15 +300,15 @@ pub async fn advance_at_tick_with_plans(
                     .await?
                     .unwrap_or_else(|| (a.to_string(), b.to_string()));
                     let body = format!(
-                        "「{left}」↔「{right}」条件付き停戦不成立・交戦継続（読取失敗: {reason}）"
+                        "{prefix}「{left}」↔「{right}」条件付き停戦不成立・交戦継続（読取失敗: {reason}）"
                     );
                     super::insert_player_log(
                         &mut **tx,
-                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("「{left}」↔「{right}」停戦不成立・交戦継続"))
+                        super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("{prefix}「{left}」↔「{right}」停戦不成立・交戦継続"))
                             .with_target(b),
                     )
                     .await?;
-                    notify_failure(&mut **tx, &mut notices, users, signers, body).await?;
+                    notify_failure(&mut **tx, &mut notices, users, signers, &prefix, body).await?;
                     continue;
                 }
             };
@@ -499,15 +500,15 @@ pub async fn advance_at_tick_with_plans(
                 match resolved_plan {
                     super::ceasefire_terms::PlannedConditionalCeasefire::Failed { reason, .. } => {
                         let body = format!(
-                            "「{left}」↔「{right}」条件付き停戦不成立・交戦継続（{reason}）"
+                            "{prefix}「{left}」↔「{right}」条件付き停戦不成立・交戦継続（{reason}）"
                         );
                         super::insert_player_log(
                             &mut **tx,
-                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("「{left}」↔「{right}」停戦不成立・交戦継続"))
+                            super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &format!("{prefix}「{left}」↔「{right}」停戦不成立・交戦継続"))
                                 .with_target(b),
                         )
                         .await?;
-                        notify_failure(&mut **tx, &mut notices, users, signers, body).await?;
+                        notify_failure(&mut **tx, &mut notices, users, signers, &prefix, body).await?;
                         continue;
                     }
                     super::ceasefire_terms::PlannedConditionalCeasefire::Execute {
@@ -517,6 +518,16 @@ pub async fn advance_at_tick_with_plans(
                         point_transfer,
                         ..
                     } => {
+                        // 解散以外の条件は通知だけでなく外交ログでも当事者に限定する。
+                        let private_terms = war > 0 && parsed_terms.iter().any(|t| matches!(t,
+                            super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. }));
+                        let visibility = if private_terms {
+                            super::LOG_VISIBILITY_DIPLOMACY_PARTIES
+                        } else {
+                            super::LOG_VISIBILITY_PUBLIC
+                        };
+                        // 明細は従来の種別で前方一致検索できるよう、戦争名を末尾に置く。
+                        let suffix = titles.get(&war).map(|name| format!("（{name}）")).unwrap_or_default();
                         let (fa, fb) = (a.min(b), a.max(b));
                         if war > 0 {
                             if !end_joint_scope(tx, season, war, duration, &now, ev_tick,
@@ -627,7 +638,7 @@ pub async fn advance_at_tick_with_plans(
                             .await?;
                             let hl = super::serialize_highlight_spans(&ces.ceded_spans);
                             let log_text = format!(
-                                "停戦条件：領土割譲 「{}」→「{}」 {}マス",
+                                "停戦条件：領土割譲 「{}」→「{}」 {}マス{suffix}",
                                 fname_of(ces.from_faction_id),
                                 fname_of(ces.to_faction_id),
                                 ces.ceded_cell_count
@@ -642,7 +653,7 @@ pub async fn advance_at_tick_with_plans(
                                     "diplomacy",
                                     &log_text,
                                 )
-                                .with_target(ces.to_faction_id)
+                                .with_visibility(visibility).with_target(ces.to_faction_id)
                                 .with_cells(hl.as_deref()),
                             )
                             .await?;
@@ -670,7 +681,7 @@ pub async fn advance_at_tick_with_plans(
                                     if !members.is_empty() {
                                         notices.push(Notice {
                                             war_ended: false, users: members, title: "同盟解散",
-                                            body: format!("所属していた同盟「{alliance_name}」が解散しました。"),
+                                            body: format!("{prefix}所属していた同盟「{alliance_name}」が解散しました。"),
                                             pair: None, expired_offer: None, protectorate_changed: false, alliance_changed: false, ban_changed: false,
                                         });
                                     }
@@ -729,7 +740,7 @@ pub async fn advance_at_tick_with_plans(
                             )
                             .await?;
                             let rel_log = format!(
-                                "停戦条件：保護解除 宗主「{suz_name}」／「{}」",
+                                "停戦条件：保護解除 宗主「{suz_name}」／「{}」{suffix}",
                                 subject_name
                             );
                             super::insert_player_log(
@@ -742,7 +753,7 @@ pub async fn advance_at_tick_with_plans(
                                     "diplomacy",
                                     &rel_log,
                                 )
-                                .with_target(rel.protectorate_faction_id),
+                                .with_visibility(visibility).with_target(rel.protectorate_faction_id),
                             )
                             .await?;
                             let prot_users: Vec<i64> = sqlx::query_scalar(
@@ -839,7 +850,7 @@ pub async fn advance_at_tick_with_plans(
                                 )
                                 .await?;
                                 let form_log = format!(
-                                    "停戦条件：保護国化 「{prot_name}」→宗主「{suz_name}」"
+                                    "停戦条件：保護国化 「{prot_name}」→宗主「{suz_name}」{suffix}"
                                 );
                                 super::insert_player_log(
                                     &mut **tx,
@@ -851,7 +862,7 @@ pub async fn advance_at_tick_with_plans(
                                         "diplomacy",
                                         &form_log,
                                     )
-                                    .with_target(prot),
+                                    .with_visibility(visibility).with_target(prot),
                                 )
                                 .await?;
                                 applied_parts.push(format!("{suz_name}が{prot_name}を保護国化"));
@@ -912,7 +923,7 @@ pub async fn advance_at_tick_with_plans(
                                 )));
                             }
                             let pt_log = format!(
-                                "停戦条件：支払 「{}」→「{}」 {}{point_unit}",
+                                "停戦条件：支払 「{}」→「{}」 {}{point_unit}{suffix}",
                                 fname_of(pt.from_faction_id),
                                 fname_of(pt.to_faction_id),
                                 pt.amount
@@ -927,7 +938,7 @@ pub async fn advance_at_tick_with_plans(
                                     "diplomacy",
                                     &pt_log,
                                 )
-                                .with_target(pt.to_faction_id),
+                                .with_visibility(visibility).with_target(pt.to_faction_id),
                             )
                             .await?;
                             applied_parts.push(format!(
@@ -939,21 +950,20 @@ pub async fn advance_at_tick_with_plans(
                         }
 
                         let body = if applied_parts.is_empty() {
-                            format!("「{left}」↔「{right}」条件付き停戦発効")
+                            format!("{prefix}「{left}」↔「{right}」条件付き停戦発効")
                         } else {
                             format!(
-                                "「{left}」↔「{right}」条件付き停戦発効（{}）",
+                                "{prefix}「{left}」↔「{right}」条件付き停戦発効（{}）",
                                 applied_parts.join("・")
                             )
                         };
                         super::insert_player_log(
                             &mut **tx,
                             super::PlayerLogInput::new(season, 0, "システム", a, "diplomacy", &body)
-                                .with_target(b),
+                                .with_visibility(visibility).with_target(b),
                         )
                         .await?;
-                        let users = if war > 0 && parsed_terms.iter().any(|t| matches!(t,
-                            super::ceasefire_terms::CeasefireTerm::DisbandAlliance { .. })) {
+                        let users = if private_terms {
                             let private: Vec<i64> = sqlx::query_scalar(
                                 "SELECT DISTINCT user_id FROM faction_members WHERE faction_id IN (?,?)")
                                 .bind(a).bind(b).fetch_all(&mut **tx).await?;
@@ -1102,7 +1112,7 @@ pub async fn advance_at_tick_with_plans(
         super::insert_player_log(&mut **tx, super::PlayerLogInput::new(
             season, 0, "システム", from, "diplomacy", &format!("{war_title} 一括停戦不成立・交戦継続"),
         ).with_target(to)).await?;
-        notify_failure(&mut **tx, &mut notices, users.into_iter().collect(), Some((from,to)),
+        notify_failure(&mut **tx, &mut notices, users.into_iter().collect(), Some((from,to)), &format!("{war_title}・"),
             format!("{war_title} 一括停戦不成立・交戦継続（署名時の代表変更または陣営分裂）")).await?;
     }
     Ok(notices)

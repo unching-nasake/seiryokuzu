@@ -1858,6 +1858,7 @@ async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
         assert_eq!(run("tok_z", WarAction::Join {
             expected_immediate: Some(vec![2]), expected_waiting: Some(vec![]),
         }).await.status(), StatusCode::OK);
+        let title = crate::db::wars::campaign_title(&mut *state.pool.acquire().await.unwrap(),war).await.unwrap();
         let offer = |from| WarAction::ProposeTo { recipient: 2, terms: vec![
             CeasefireTermInput::PointTransfer { from_faction_id: from, to_faction_id: 2, amount },
         ] };
@@ -1913,11 +1914,20 @@ async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
                 }
                 assert_eq!(ws.as_ref(), Some(&db));
                 assert_eq!(messages.get(&uid), Some(&db));
-                if uid == 3 { assert_eq!(db, "一括停戦の条件不成立・交戦継続"); }
+                assert!(db.starts_with(&title));
+                if uid == 3 { assert_eq!(db, format!("{title}・一括停戦の条件不成立・交戦継続")); }
                 else { assert!(db.contains("100000") && db.contains("残高")); }
             }
         }
         let paid = if amount == 7 && !transfer { 7 } else { 0 };
+        let status = if paid == 0 { "停戦条件不成立" } else { "条件付き一括停戦発効" };
+        let history: String = sqlx::query_scalar("SELECT message FROM user_notifications WHERE user_id=1 AND title=?")
+            .bind(status).fetch_one(&state.pool).await.unwrap();
+        assert!(history.starts_with(&title), "{history}");
+        let summary: String = sqlx::query_scalar("SELECT summary FROM player_logs WHERE category='diplomacy'
+            AND (summary LIKE '%停戦不成立%' OR summary LIKE '%条件付き停戦発効%') ORDER BY id DESC LIMIT 1")
+            .fetch_one(&state.pool).await.unwrap();
+        assert!(summary.starts_with(&title), "{summary}");
         assert_eq!(remaining, if paid == 0 { 2 } else { 0 });
         assert_eq!(balances[2] - balances[0], paid);
         assert_eq!(balances[1] - balances[2], paid);
@@ -2362,12 +2372,17 @@ async fn conference_alliance_terms_after_split_schema_migration() {
         sqlx::query(if ban || peace {"PRAGMA user_version=44"} else {"PRAGMA user_version=43"})
             .execute(pool).await.unwrap();
         crate::db::migrate_test_db(pool).await.unwrap();
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(pool).await.unwrap();
         let war = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(),1,1,2,"2026").await.unwrap();
         let run = |token: &str, action| {
             let addr = if token == "tok_x" { "127.0.0.11:12345" } else { "127.0.0.12:12345" };
             change_campaign(ConnectInfo(addr.parse().unwrap()),State(state.clone()),
                 auth_headers(token),Path(war),Json(action))
         };
+        assert_eq!(run("tok_z",WarAction::Join { expected_immediate:Some(vec![2]),expected_waiting:Some(vec![]) })
+            .await.status(),StatusCode::OK);
+        let title = crate::db::wars::campaign_title(&mut *pool.acquire().await.unwrap(),war).await.unwrap();
         let demand = WarAction::Demand { recipient:2, terms: vec![
             DisbandAlliance { faction_id:1, alliance_id:1 },
             AllianceBan { faction_id:2, ticks:100 },
@@ -2393,6 +2408,22 @@ async fn conference_alliance_terms_after_split_schema_migration() {
         let result:(i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM alliances),
             (SELECT count(*) FROM diplomacy_wars), (SELECT ban_ticks FROM alliance_cooldowns WHERE faction_id=2)")
             .fetch_one(pool).await.unwrap();
+        let history: Vec<(i64,String)> = sqlx::query_as("SELECT user_id,message FROM user_notifications
+            WHERE title='条件付き一括停戦発効' ORDER BY user_id").fetch_all(pool).await.unwrap();
+        assert_eq!(history.len(),3);
+        for (uid, body) in history {
+            assert!(body.starts_with(&title));
+            if uid == 3 { assert_eq!(body,format!("{title} 一括停戦発効")); }
+            else { assert!(body.contains("100"),"{body}"); }
+        }
+        let (log, visibility): (String,i64) = sqlx::query_as("SELECT summary,visibility FROM player_logs
+            WHERE category='diplomacy' AND summary LIKE '%条件付き停戦発効%'")
+            .fetch_one(pool).await.unwrap();
+        assert!(log.starts_with(&title) && log.contains("100"));
+        assert_eq!(visibility, LOG_VISIBILITY_DIPLOMACY_PARTIES);
+        let disband: String = sqlx::query_scalar("SELECT message FROM user_notifications WHERE user_id=3 AND title='同盟解散'")
+            .fetch_one(pool).await.unwrap();
+        assert!(disband.starts_with(&title) && !disband.contains("100"));
         assert_eq!(result,(0,0,100));
     }
 }
