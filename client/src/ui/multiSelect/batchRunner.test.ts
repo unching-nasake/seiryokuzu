@@ -1,3 +1,4 @@
+import { batchRemoval } from './batchRemoval';
 import { beginMapDevelopment, noteMapDevelopment } from '../../renderer/mapDevelopment';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CELL_BYTES } from '../../shared/protocol';
@@ -1518,6 +1519,51 @@ describe('batchRunner helpers', () => {
 
     return { ctx, plan, posted, addToast, buf };
   }
+
+  it.each(['ack', 'skip', 'cancel', 'disconnect'])('10万件の色変更で確定分だけ解除する %s', async mode => {
+    const { ctx, plan } = createBatchFixture(() => { throw Error(); });
+    const buf = createBoardBuffers(1000, 100);
+    ctx.buffersRef.current = buf;
+    Object.assign(ctx.stateRef.current, { boardWidth:1000, boardHeight:100, actionMode:1, selectedColorId:3 });
+    const selected = new Map<number, { x:number; y:number }>();
+    plan.executable = Array.from({ length:100000 }, (_, key) => {
+      const cell = { x:key%1000, y:Math.floor(key/1000) };
+      selected.set(key, cell);
+      buf.rawCells.set([1, mode === 'skip' || mode === 'cancel' ? 3 : 1, 1, 0, 1], key*CELL_BYTES);
+      return { ...plan.executable[0], ...cell, key, kind:'recolor', costAp:0, targetFactionId:1 };
+    });
+    const ref = { current:selected };
+    ctx.multiSelectCellsRef = ref;
+    const publish = vi.fn();
+    ctx.removeMultiSelectCells = batchRemoval(ref, ctx.multiSelectSelectionGenRef!, 1000, publish, () => {});
+    ctx.setMultiSelectProgress = ctx.requestOverlayRedraw = () => {};
+    let sent = 0;
+    ctx.netWorkerRef.current = { postMessage(msg: { type:string; actionId:number }) {
+      if (msg.type !== 'sendAction') return;
+      const waiters = ctx.batchActionWaitersRef.current;
+      const reply = waiters.get(msg.actionId)!;
+      waiters.delete(msg.actionId);
+      ctx.sentActionQueueRef.current.length = 0;
+      sent++;
+      reply({ kind:'ok', ap:100, costAp:0 });
+      if (mode === 'disconnect' && sent === 512) ctx.wsConnectedRef.current = false;
+    } } as unknown as Worker;
+    const timer = vi.spyOn(window, 'setTimeout').mockImplementation(((fn: () => void, delay:number) => {
+      if (delay < 10000) Promise.resolve().then(() => {
+        if (mode === 'cancel') ctx.multiSelectCancelRef.current = true;
+        fn();
+      });
+      return 1;
+    }) as typeof window.setTimeout);
+    try {
+      await executeMultiSelectBatch(ctx, plan, { mode:1, colorId:3, approvedWarFactionIds:new Set() });
+      const done = mode === 'cancel' ? 256 : mode === 'disconnect' ? 512 : 100000;
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(ref.current.size).toBe(100000-done);
+      expect(ref.current.keys().next().value).toBe(done === 100000 ? undefined : done);
+      expect(sent).toBe(mode === 'skip' || mode === 'cancel' ? 0 : done);
+    } finally { timer.mockRestore(); }
+  }, 30000);
 
   it.each([0, 60, null])('同盟国の先行取得が反映された時点で包囲を再判定する（反映まで %s ms）', async delay => {
     const { ctx, plan, posted, buf } = createBatchFixture(msg => {

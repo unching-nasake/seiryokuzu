@@ -501,6 +501,11 @@ export async function executeMultiSelectBatch(
     const iterator = steps();
     let current: ReturnType<typeof iterator.next> | undefined;
     stepsLoop: for (let i = 0; i < stepCount; i++) {
+      // 既達・除外が連続すると通信待ちがないため、取消イベントを処理できるようにする。
+      if (i > 0 && i % 256 === 0 && !pendingRetries && !(await sleep(1))) {
+        captureWakeAbortReason();
+        break;
+      }
       if (!pendingRetries || !current) current = iterator.next();
       const retryCount = pendingRetries;
       pendingRetries = 0;

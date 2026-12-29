@@ -1,3 +1,4 @@
+import { batchRemoval } from './multiSelect/batchRemoval';
 import { selectionIntersects } from './multiSelect/selectionIntersects';
 import { packSelection } from '../shared/multiPaint/selectionTransfer';
 import { developmentSequence } from '../shared/developmentSequence';
@@ -1474,7 +1475,10 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           addToast,
           requestOverlayRedraw,
           refreshFactionsNow,
-          removeMultiSelectCells,
+          removeMultiSelectCells: batchRemoval(
+            multiSelectCellsRef, multiSelectSelectionGenRef, stateRef.current.boardWidth,
+            setMultiSelectCells, invalidateMultiSelectPlan
+          ),
           scheduleMultiSelectPlan,
           onEncirclementBatchEnded: (endedBatchId, endedWsGen, endedWsConnId) => {
             if (batchDiscountDebtTimerRef.current !== null) {
@@ -1514,7 +1518,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       netWorkerRef,
       nextActionIdRef,
       refreshFactionsNow,
-      removeMultiSelectCells,
+      invalidateMultiSelectPlan,
       requestOverlayRedraw,
       scheduleMultiSelectPlan,
       invalidateMultiSelectPlan,
