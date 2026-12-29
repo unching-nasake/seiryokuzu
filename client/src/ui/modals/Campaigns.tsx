@@ -207,6 +207,7 @@ function CampaignTimeline({ campaign, sources, pairs }: {
 }
 
 interface Props {
+  visibleCampaigns?: Campaign[];
   pointUnit?: string;
   onPropose?: (partner: number, war: number, conference?: boolean) => void;
   diplomacy: DiplomacyState;
@@ -303,7 +304,7 @@ export function ceasefireScope(
     '対象外の交戦・待機は続きます。';
 }
 
-export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToast, onPropose, onInspectJointCeasefire}: Props) {
+export function Campaigns({visibleCampaigns, diplomacy, pointUnit, actor, locked, onRefresh, onToast, onPropose, onInspectJointCeasefire}: Props) {
   const [busy, setBusy] = useState(false);
   const fid = actor?.faction_id;
   const disabled = busy || locked;
@@ -316,7 +317,7 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
       if (event && campaign.parent_id == null) parentTitles.set(campaign.id, campaignTitle(campaign, event).title);
     }
   }
-  const cards = actor ? campaigns.map(c => ({ campaign: c, sources: [c] })) : worldCampaigns(campaigns);
+  const cards = actor ? (visibleCampaigns ?? campaigns).map(c => ({ campaign: c, sources: [c] })) : worldCampaigns(campaigns);
   return <>{cards.map(({ campaign: c, sources }) => {
     // 勢力画面の単独戦は従来の個別停戦欄で扱う（ただし保護国防衛戦は戦役カードで表示する）。
     const hasProtectorateDefense = c.members.some(m => m.protectorate_id != null);

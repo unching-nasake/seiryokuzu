@@ -208,6 +208,17 @@ describe('NotificationsModal', () => {
       alliances: [{ id: 1, name: 'X', color_id: 0, members: [1, 3] }],
       ...EMPTY_DIPLOMACY, wars: [{ war_id: 1, faction_a: 2, faction_b: 3, started_at }],
     };
+    const parent = { ...campaign, id: 10, parent_id: 10, group_info: {
+      attack_name: '甲盟', defense_name: null, archived: [],
+      history: [{ at: started_at, entrant: null, attack_alliance: 1, defense_alliance: 0, round: 2, peak: 3, world: 0 }],
+    } };
+    const child = { ...campaign, id: 20, parent_id: 10, offers: [{ id: 1, from: 2, to: 1 }] };
+    renderModal({ user, diplomacy: { ...diplomacy, campaigns: [parent, child] } });
+    expect(container.textContent).toContain('第2次甲盟対B戦争（戦線#20）');
+    expect(container.textContent).not.toContain('戦線#10');
+    renderModal({ user, diplomacy: { ...diplomacy, campaigns: [child] } });
+    expect(container.textContent).toContain('統合戦争#10（戦線#20）');
+
     renderModal({ user, diplomacy: { ...diplomacy, campaigns: [{ ...campaign, offers: [{ id: 1, from: 2, to: 1 }] }] } });
     expect(container.textContent).toContain('一括停戦の提案が届いています');
     expect(container.textContent).not.toContain('現在対応が必要な');
