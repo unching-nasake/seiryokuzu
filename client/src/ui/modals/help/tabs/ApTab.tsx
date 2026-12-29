@@ -227,7 +227,7 @@ export function ApTab({ season }: { season: SeasonStatus }) {
         <p>占領地1マスの基本維持費は決算ごとに {rulesCfg?.occupied_base_upkeep ?? DEFAULT_OCCUPIED_BASE_UPKEEP} {unit} です（自国港が使えない場合や戦争相手の旧中核履歴が残る場合は2倍、重複時は4倍）。</p>
         <ol class="help-list">
           {maxDev > 1 && <li><strong>開発（産出強化）</strong>: 下部バーの<strong>「開発」</strong>で自勢力の中核マスを{isTouchUi ? 'タップ' : 'クリック'}すると、AP消費で開発度+1（敵に奪われると1に戻ります）。</li>}
-          <li><strong>自動APチャージ</strong>は勢力主・副主が「ポイント」タブで設定できます。初期設定はオフです。オンにするとログアウト中も毎Tick、待機終了後に費用を引いて温存額以上が残れば最大1回発動します。実配布が0なら消費しません。温存額は手動発動や送金には適用されません。</li>
+          <li><strong>自動APチャージ</strong>は勢力主・副主が「ポイント」タブで設定できます。初期設定はオフです。オンにするとログアウト中も、AP補充対象Tickの終了時（自動塗り後）に判定します。開幕Tick 0・最終凍結Tickは対象外です。待機が終わり、費用を引いて温存額以上が残れば1回発動します。実配布が0ならポイントを消費しません。温存額は自動発動にのみ適用します。</li>
           <li><strong>ポイント確認・APチャージ</strong>: 自勢力名 →「勢力管理」→<strong>「ポイント」</strong>タブで決算内訳を確認できます。勢力主・副主が<strong>「APチャージ」</strong>を実行すると、{chargeCost} {unit} で {chargeTicks} Tick分の抽選総APを均等配布します。{cooldown ? `待機期間は${cooldown} Tickです。` : '待機期間はありません。'}</li>
           <li><strong>送金・要求</strong>: 同タブ下部から他勢力へポイントを送ったり要求したりできます。</li>
         </ol>
