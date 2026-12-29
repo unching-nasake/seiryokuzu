@@ -974,6 +974,7 @@ export interface FactionDetail {
   point_ap_distribution_ticks?: number;
   point_ap_grant_cooldown_ticks?: number;
   ap_grant_cooldown_ticks?: number;
+  auto_ap_version?: string;
   auto_ap_charge?: boolean;
   auto_ap_reserve?: number;
   members: FactionMemberInfo[];

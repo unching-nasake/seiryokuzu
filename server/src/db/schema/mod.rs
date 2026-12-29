@@ -62,7 +62,7 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v42: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
 // v43: 一括停戦提案に条件を保存する。従来の提案は無条件。
 // v44 は加入禁止と講和会議の二系列が存在する。v45 で両方を必須化する。
-pub(in crate::db) const SCHEMA_VERSION: i64 = 46;
+pub(in crate::db) const SCHEMA_VERSION: i64 = 47;
 
 const PEACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS peace_demands(
@@ -205,6 +205,15 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             if !exists {
                 sqlx::query(sql).execute(&mut *conn).await?;
             }
+        }
+    }
+    if version < 47 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('factions') WHERE name='auto_ap_version')",
+        ).fetch_one(&mut *conn).await?;
+        if !exists {
+            sqlx::query("ALTER TABLE factions ADD COLUMN auto_ap_version INTEGER NOT NULL DEFAULT 0 CHECK(auto_ap_version >= 0)")
+                .execute(&mut *conn).await?;
         }
     }
     if version < SCHEMA_VERSION {

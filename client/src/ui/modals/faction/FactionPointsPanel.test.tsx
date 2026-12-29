@@ -1676,7 +1676,7 @@ it('自動発動の温存額を検証し、発動に必要な残高を表示し�
     detail: {
       id: 1, name: '赤国', color_id: 1, leader_user_id: 10, initial_core_used: 1,
       territory_count: 10, core_count: 2, allow_auto_paint: true, members: [],
-      point_ap_distribution_cost: 300000, auto_ap_charge: false, auto_ap_reserve: 50000,
+      point_ap_distribution_cost: 300000, auto_ap_version: '12', auto_ap_charge: false, auto_ap_reserve: 50000,
     },
     diplomacy: { points_generation: '7', wars: [], ceasefire_proposals: [], truces: [] } as DiplomacyState,
     isPhaseLocked: false, busy: false, busyRef: { current: false }, mountedRef: { current: true },
@@ -1698,7 +1698,7 @@ it('自動発動の温存額を検証し、発動に必要な残高を表示し�
   expect(root.textContent).toContain('400,000G');
   await act(async () => { emit(button('自動発動設定を保存'), 'click'); });
   expect(save).toHaveBeenCalledWith(1, actor, {
-    enabled: true, reserve: 100000, generation: '7', expected_enabled: false, expected_reserve: 50000,
+    enabled: true, reserve: 100000, generation: '7', expected_version: '12', expected_enabled: false, expected_reserve: 50000,
   });
   expect(props.onReloadDetail).toHaveBeenCalledWith(1, true);
 });

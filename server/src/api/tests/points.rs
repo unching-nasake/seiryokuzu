@@ -2073,7 +2073,7 @@ async fn auto_ap_charge_respects_role_reserve_cooldown_and_full_ap() {
         ConnectInfo("127.0.0.1:12345".parse().unwrap()), State(state.clone()),
         confirmed_actor_headers(token, uid, 1), Path(1),
         Json(AutoApChargePayload {
-            enabled: true, reserve, expected_enabled: false, expected_reserve: 0,
+            enabled: true, reserve, expected_version: Some("0".into()), expected_enabled: false, expected_reserve: 0,
             generation: state.persistent_board_generation.load(Ordering::Acquire).to_string(),
         }),
     );
@@ -2110,4 +2110,45 @@ async fn auto_ap_charge_respects_role_reserve_cooldown_and_full_ap() {
     sqlx::query("UPDATE users SET ap=1000").execute(&state.pool).await.unwrap();
     state.execute_manual_tick().await.unwrap();
     assert_eq!(read().await.unwrap(), (500, 0, 1000));
+}
+
+#[tokio::test]
+async fn auto_ap_charge_rejects_delayed_enable_after_round_trip() {
+    let (state, leader, vice, _, _) = setup_points_api_state().await;
+    sqlx::query("UPDATE faction_members SET is_vice_leader=1 WHERE user_id=?")
+        .bind(vice).execute(&state.pool).await.unwrap();
+    let save = |token, uid, enabled, reserve, expected_enabled, expected_reserve, version: i64| {
+        set_auto_ap_charge(
+            ConnectInfo("127.0.0.1:12345".parse().unwrap()), State(state.clone()),
+            confirmed_actor_headers(token, uid, 1), Path(1),
+            Json(AutoApChargePayload {
+                enabled, reserve, expected_enabled, expected_reserve,
+                expected_version: Some(version.to_string()),
+                generation: state.persistent_board_generation.load(Ordering::Acquire).to_string(),
+            }),
+        )
+    };
+    // Aの要求を構築だけしておき、Bの2回の保存が確定した後に初めて処理する。
+    let delayed = save("tok_la", leader, true, 0, false, 0, 0);
+    assert_eq!(save("tok_ma", vice, false, 0, false, 0, 0).await.status(), StatusCode::OK);
+    assert_eq!(save("tok_ma", vice, true, 500, false, 0, 0).await.status(), StatusCode::OK);
+    assert_eq!(save("tok_ma", vice, false, 0, true, 500, 1).await.status(), StatusCode::OK);
+    assert_eq!(delayed.await.status(), StatusCode::CONFLICT);
+    sqlx::query("UPDATE factions SET ever_had_territory=0, territory_count=0, core_count=0, points=500")
+        .execute(&state.pool).await.unwrap();
+    state.game_rules.write().point_ap_distribution_cost = 400;
+    state.game_rules.write().point_settlement_interval_ticks = 100;
+    state.ap_config.write().refill_min = 10;
+    state.ap_config.write().refill_max = 10;
+    state.ap_config.write().endgame_ap_multiplier = 1.0;
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    state.execute_manual_tick().await.unwrap();
+    // 通常補充の10APだけが増える。
+    let row: (bool,i64,i64,i64,i64,i64,i64) = sqlx::query_as(
+        "SELECT auto_ap_charge,auto_ap_version,points,ap_grant_cooldown_ticks,
+         (SELECT ap FROM users WHERE id=?),
+         (SELECT count(*) FROM player_logs WHERE summary LIKE '%APチャージ%'),
+         (SELECT count(*) FROM user_notifications WHERE title='APチャージ') FROM factions WHERE id=1",
+    ).bind(leader).fetch_one(&state.pool).await.unwrap();
+    assert_eq!(row, (false,2,500,0,60,0,0));
 }

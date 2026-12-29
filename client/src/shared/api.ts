@@ -853,6 +853,7 @@ export const api = {
       enabled: boolean;
       reserve: number;
       generation: string;
+      expected_version: string;
       expected_enabled: boolean;
       expected_reserve: number;
     }

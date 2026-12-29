@@ -391,6 +391,9 @@ async fn validate_existing_db_structure(
             required_columns.push(("peace_signatures", column));
         }
     }
+    if version >= 47 {
+        required_columns.push(("factions", "auto_ap_version"));
+    }
     if version >= 46 {
         required_columns.extend([("factions", "auto_ap_charge"), ("factions", "auto_ap_reserve")]);
     }

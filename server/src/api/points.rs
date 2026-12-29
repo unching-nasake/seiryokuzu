@@ -1745,6 +1745,7 @@ pub struct AutoApChargePayload {
     pub enabled: bool,
     pub reserve: i64,
     pub generation: String,
+    pub expected_version: Option<String>,
     pub expected_enabled: bool,
     pub expected_reserve: i64,
 }
@@ -1795,11 +1796,15 @@ pub async fn set_auto_ap_charge(
             return api_err(StatusCode::CONFLICT, "盤面が変更されました。再読み込みしてください");
         }
         match sqlx::query(
-            "UPDATE factions SET auto_ap_charge=?, auto_ap_reserve=?
-             WHERE id=? AND season_id=? AND is_extinct=0 AND auto_ap_charge=? AND auto_ap_reserve=?",
+            "UPDATE factions SET auto_ap_charge=?, auto_ap_reserve=?,
+                 auto_ap_version=auto_ap_version + (auto_ap_charge<>? OR auto_ap_reserve<>?)
+             WHERE id=? AND season_id=? AND is_extinct=0 AND auto_ap_charge=? AND auto_ap_reserve=? AND auto_ap_version=?",
         )
-        .bind(payload.enabled).bind(payload.reserve).bind(faction_id).bind(season_id)
+        .bind(payload.enabled).bind(payload.reserve)
+        .bind(payload.enabled).bind(payload.reserve)
+        .bind(faction_id).bind(season_id)
         .bind(payload.expected_enabled).bind(payload.expected_reserve)
+        .bind(payload.expected_version.as_deref().and_then(|v| v.parse::<i64>().ok()))
         .execute(&mut *tx).await {
             Ok(r) if r.rows_affected() == 1 => {}
             Ok(_) => return api_err(StatusCode::CONFLICT, "勢力の状態や自動APチャージ設定が変わりました。再確認してください"),

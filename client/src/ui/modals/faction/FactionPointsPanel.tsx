@@ -145,10 +145,10 @@ export function FactionPointsPanel({
   const [autoDraft, setAutoDraft] = useState<{ enabled: boolean; reserve: string } | null>(null);
   useLayoutEffect(() => {
     setAutoDraft(null);
-  }, [distScopeKey, autoEnabled, autoReserve, canManage]);
+  }, [distScopeKey, autoEnabled, autoReserve, detail.auto_ap_version, canManage]);
   const reserve = autoDraft && /^\d+$/.test(autoDraft.reserve) ? Number(autoDraft.reserve) : NaN;
   const validReserve = Number.isSafeInteger(reserve);
-  const canSaveAuto = canManage && !busy && !isPhaseLocked && validReserve &&
+  const canSaveAuto = canManage && detail.auto_ap_version !== undefined && !busy && !isPhaseLocked && validReserve &&
     (autoDraft?.enabled !== autoEnabled || reserve !== autoReserve);
   const [, bumpPendingTick] = useState(0);
   useLayoutEffect(() => {
@@ -861,6 +861,7 @@ export function FactionPointsPanel({
                   if (!canSaveAuto || !isPointsOwnerCurrent()) return;
                   void runAction(() => api.setAutoApCharge(myFactionId, actor, {
                     enabled: autoDraft.enabled, reserve, generation: diplomacy.points_generation!,
+                    expected_version: detail.auto_ap_version!,
                     expected_enabled: autoEnabled, expected_reserve: autoReserve,
                   }), '自動APチャージ設定を保存しました', {
                     autoSettings: true, onSuccess: () => setAutoDraft(null),
