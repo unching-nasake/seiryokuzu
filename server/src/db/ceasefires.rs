@@ -208,12 +208,17 @@ pub async fn advance_at_tick_with_plans(
         }
     }
     let mut notices = Vec::new();
+    // 最後の交戦が終了すると campaigns と名簿が削除されるため、処理前に戦争名を保持する。
+    let mut titles = std::collections::HashMap::new();
     let mut invalid_users = std::collections::HashMap::<(i64,i64,i64), std::collections::BTreeSet<i64>>::new();
     for (active, (war, a, b, terms_raw), signed_pairs, unchanged, signers) in expired
         .into_iter()
         .map(|x| (false, x, None, true, None))
         .chain(due.into_iter().map(|(war, a, b, raw, pairs, same, from, to)| (true, (war, a, b, raw), pairs, same, (war > 0).then_some((from,to)))))
     {
+        if war > 0 && !titles.contains_key(&war) {
+            titles.insert(war, super::wars::campaign_title(tx, war).await?);
+        }
         let mut log_a = a;
         let mut log_b = b;
         let users: Vec<i64> = if active && war > 0 {
@@ -957,7 +962,7 @@ pub async fn advance_at_tick_with_plans(
                             if !others.is_empty() {
                                 notices.push(Notice {
                                     war_ended: false, users: others, title: "条件付き一括停戦発効",
-                                    body: format!("戦争#{war} 一括停戦発効"), pair: None, expired_offer: None,
+                                    body: format!("{} 一括停戦発効", titles[&war]), pair: None, expired_offer: None,
                                     protectorate_changed: false, alliance_changed: false, ban_changed: false,
                                 });
                             }
@@ -1064,7 +1069,7 @@ pub async fn advance_at_tick_with_plans(
             }
         };
         let body = if war > 0 {
-            format!("戦争#{war}・{title}")
+            format!("{}・{title}", titles[&war])
         } else {
             let (left, right): (String, String) = sqlx::query_as(
                 "SELECT a.name,b.name FROM factions a,factions b WHERE a.id=? AND b.id=?",
@@ -1093,11 +1098,12 @@ pub async fn advance_at_tick_with_plans(
         });
     }
     for ((war,from,to), users) in invalid_users {
+        let war_title = &titles[&war];
         super::insert_player_log(&mut **tx, super::PlayerLogInput::new(
-            season, 0, "システム", from, "diplomacy", &format!("戦争#{war} 一括停戦不成立・交戦継続"),
+            season, 0, "システム", from, "diplomacy", &format!("{war_title} 一括停戦不成立・交戦継続"),
         ).with_target(to)).await?;
         notify_failure(&mut **tx, &mut notices, users.into_iter().collect(), Some((from,to)),
-            format!("戦争#{war} 一括停戦不成立・交戦継続（署名時の代表変更または陣営分裂）")).await?;
+            format!("{war_title} 一括停戦不成立・交戦継続（署名時の代表変更または陣営分裂）")).await?;
     }
     Ok(notices)
 }

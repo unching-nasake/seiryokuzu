@@ -104,12 +104,14 @@ export function splitCampaignMembers<T extends Pick<WarParticipant, 'alive' | 'l
   return { visible, candidates };
 }
 
-export function campaignTitle(c: Campaign, event: CampaignEvent) {
+export function campaignTitle(c: Campaign, event?: CampaignEvent) {
   const original = (id: number) => c.members.find(m => m.id === id)?.name ?? '#' + id;
-  const left = (event.attack_alliance && c.attack_name) || original(c.attacker);
-  const right = (event.defense_alliance && c.defense_name) || original(c.defender);
-  const prefix = event.round > 1 ? `第${event.round}次` : '';
-  const pair = event.attack_alliance || event.defense_alliance ? `${left}対${right}` : `${left}・${right}`;
+  const attackAlliance = event ? event.attack_alliance : !!c.attack_name;
+  const defenseAlliance = event ? event.defense_alliance : !!c.defense_name;
+  const left = (attackAlliance && c.attack_name) || original(c.attacker);
+  const right = (defenseAlliance && c.defense_name) || original(c.defender);
+  const prefix = event && event.round > 1 ? `第${event.round}次` : '';
+  const pair = attackAlliance || defenseAlliance ? `${left}対${right}` : `${left}・${right}`;
   return { left, right, title: `${prefix}${pair}戦争` };
 }
 
@@ -210,9 +212,9 @@ interface Props {
 }
 
 // 要請は戦況を変更しない。送信中の排他と応答の有効範囲は候補行に限定する。
-function JoinRequestButton({ actor, war, recipient, name, locked, onRefresh, onToast }:
+function JoinRequestButton({ actor, war, warTitle, recipient, name, locked, onRefresh, onToast }:
   Pick<Props, 'locked' | 'onRefresh' | 'onToast'> & {
-    actor: ConfirmedActor; war: number; recipient: number; name: string;
+    actor: ConfirmedActor; war: number; warTitle: string; recipient: number; name: string;
   }) {
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState('');
@@ -240,7 +242,7 @@ function JoinRequestButton({ actor, war, recipient, name, locked, onRefresh, onT
   }, []);
   const send = async () => {
     if (locked || pending.current || deadline.current > Date.now() ||
-        !window.confirm(`「${name}」の勢力主・副主に戦争#${war}への参戦要請を送りますか？参戦は任意です。`)) return;
+        !window.confirm(`「${name}」の勢力主・副主に「${warTitle}」への参戦要請を送りますか？参戦は任意です。`)) return;
     pending.current = true;
     setSending(true);
     setMessage('送信中…');
@@ -301,6 +303,12 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
   const disabled = busy || locked;
   const pairs = groupWarsByCampaignId(diplomacy.wars);
   const campaigns = diplomacy.campaigns ?? [];
+  const parentTitles = new Map<number, string>();
+  if (actor && campaigns.some(c => c.parent_id != null)) {
+    for (const { campaign } of worldCampaigns(campaigns)) {
+      parentTitles.set(campaign.id, campaignTitle(campaign, campaign.history?.at(-1)).title);
+    }
+  }
   const cards = actor ? campaigns.map(c => ({ campaign: c, sources: [c] })) : worldCampaigns(campaigns);
   return <>{cards.map(({ campaign: c, sources }) => {
     // 勢力画面の単独戦は従来の個別停戦欄で扱う（ただし保護国防衛戦は戦役カードで表示する）。
@@ -314,7 +322,8 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
       : sources.flatMap(s => (pairs.get(s.id) ?? []).map(w => ({ ...w, war_id: c.id })));
     const {members, roster, leaders, representatives, attack, defense, joint} = campaignStats(c, wars);
     const latest = c.history?.at(-1);
-    const heading = latest && campaignTitle(c, latest);
+    const display = campaignTitle(c, latest);
+    const heading = latest && display;
     const active = members.filter(m => m.enemies.length > 0).length;
     const me = fid ? roster.get(fid) : undefined;
     const leader = !!fid && leaders.has(fid);
@@ -384,7 +393,7 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
           {actor && canRequestJoin(c, diplomacy, me, m) && <JoinRequestButton
             key={JSON.stringify([actor.id, actor.logout_id, actor.faction_id, actor.season_id, actor.map_generation, diplomacy.season_id,
               diplomacy.map_generation, c.id, m.id])}
-            actor={actor} war={c.id} recipient={m.id} name={name(m.id)} locked={disabled}
+            actor={actor} war={c.id} warTitle={display.title} recipient={m.id} name={name(m.id)} locked={disabled}
             onRefresh={onRefresh} onToast={onToast} />}
         </div>;
       };
@@ -403,7 +412,7 @@ export function Campaigns({diplomacy, pointUnit, actor, locked, onRefresh, onToa
           <span class="war-col-attacker">{c.attack_name ?? name(c.attacker)}</span> vs <span class="war-col-defender">{c.defense_name ?? name(c.defender)}</span>
         </>}</b>
         {heading && <strong>{active}か国参戦</strong>}
-        {actor && c.parent_id != null && <span class="muted-note">統合戦争 #{c.parent_id} の個別戦線</span>}
+        {actor && c.parent_id != null && <span class="muted-note">{parentTitles.has(c.parent_id) ? `「${parentTitles.get(c.parent_id)}」` : '統合戦争'}の個別戦線</span>}
       </div>
       <div class="campaign-row">
         {heading && <span>

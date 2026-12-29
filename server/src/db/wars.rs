@@ -2,6 +2,38 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::collections::BTreeSet;
 
+/// 個別戦線の最新の戦争名。画面の campaignTitle と同じく開戦時の勢力名を使う。
+pub(crate) async fn campaign_title(
+    db: &mut SqliteConnection,
+    war: i64,
+) -> Result<String, sqlx::Error> {
+    let row: Option<(Option<String>, Option<String>, i64, bool)> = sqlx::query_as(
+        "SELECT coalesce(CASE WHEN h.attack_key<0 OR h.id IS NULL THEN c.attack_name END,a.name),
+                coalesce(CASE WHEN h.defense_key<0 OR h.id IS NULL THEN c.defense_name END,d.name),
+                coalesce(h.round,1), coalesce(h.attack_key<0 OR h.defense_key<0,
+                    c.attack_name IS NOT NULL OR c.defense_name IS NOT NULL)
+         FROM campaigns c
+         LEFT JOIN campaign_history h ON h.id=(
+             SELECT id FROM campaign_history WHERE war_id=c.id ORDER BY id DESC LIMIT 1)
+         LEFT JOIN war_members a ON a.war_id=c.id AND a.fid=c.origin
+         LEFT JOIN war_members d ON d.war_id=c.id AND d.fid=c.target
+         WHERE c.id=?",
+    )
+    .bind(war)
+    .fetch_optional(db)
+    .await?;
+    let Some((Some(left), Some(right), round, alliance)) = row else {
+        return Ok(format!("戦争#{war}"));
+    };
+    let prefix = if round > 1 {
+        format!("第{round}次")
+    } else {
+        String::new()
+    };
+    let separator = if alliance { "対" } else { "・" };
+    Ok(format!("{prefix}{left}{separator}{right}戦争"))
+}
+
 #[derive(Default)]
 pub(crate) struct DeclarationRecipients {
     // 0:当事国, 1:攻撃側同盟国(任意参戦), 2:防衛側同盟国(自動参戦),

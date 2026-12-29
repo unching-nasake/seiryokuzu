@@ -130,7 +130,8 @@ pub(super) async fn change(
              WHERE f.season_id=? AND m.faction_id IN (?,?,?,?) AND (m.is_vice_leader=1 OR f.leader_user_id=m.user_id)")
             .bind(season).bind(parties[0]).bind(parties[1]).bind(parties[2]).bind(parties[3])
             .fetch_all(&mut *tx).await.map_err(db)?;
-        let body = format!("戦争#{war} 講和会議：{label}");
+        let war_title = crate::db::wars::campaign_title(&mut tx, war).await.map_err(db)?;
+        let body = format!("「{war_title}」 講和会議：{label}");
         let notices = AppState::build_bulk_user_notifications(&recipients,"war","講和会議",&body,None,None,None);
         let ids = crate::db::insert_user_notifications_returning_ids_in_tx(&mut tx, season, &notices).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
@@ -192,8 +193,9 @@ pub(super) async fn change(
             return Err(stale());
         }
         let (title, side) = if attacking { ("参戦要請", "侵略側") } else { ("防衛参戦要請", "防衛側") };
-        let body = format!("同盟国「{name}」から戦争#{war}（{side}）への参戦要請が届きました。参戦は任意です。");
-        let log = format!("戦争#{war} 「{name}」から「{target}」へ{title}");
+        let war_title = crate::db::wars::campaign_title(&mut tx, war).await.map_err(db)?;
+        let body = format!("同盟国「{name}」から「{war_title}」（{side}）への参戦要請が届きました。参戦は任意です。");
+        let log = format!("「{war_title}」 「{name}」から「{target}」へ{title}");
         insert_player_log(
             &mut *tx,
             PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &log),
@@ -439,7 +441,8 @@ pub(super) async fn change(
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-    let body = format!("戦争#{war} 「{name}」：{msg}");
+    let war_title = crate::db::wars::campaign_title(&mut tx, war).await.map_err(db)?;
+    let body = format!("「{war_title}」 「{name}」：{msg}");
     insert_player_log(
         &mut *tx,
         PlayerLogInput::new(season, uid, &role.username, fid, "diplomacy", &body),
@@ -754,6 +757,15 @@ mod tests {
             sqlx::query(sql).execute(&mut *db).await.unwrap();
         }
         let war = crate::db::wars::declare(&mut db, 1, 1, 2, "2026").await.unwrap();
+        sqlx::query("INSERT INTO war_offers(war_id,sender,recipient,expires_tick,effective_tick) VALUES(?,1,2,0,10)")
+            .bind(war).execute(&mut *db).await.unwrap();
+        drop(db);
+        let mut tx = crate::db::begin_immediate(&pool).await.unwrap();
+        let expired = crate::db::ceasefires::advance(&mut tx, 1, crate::board::GameRulesConfig::default())
+            .await.unwrap();
+        assert_eq!(expired[0].body, "A対DEF戦争・一括停戦提案の自動失効");
+        tx.commit().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
         // D が開戦後に同盟を脱退 -> A-D は個別戦として残る
         sqlx::query("DELETE FROM alliance_members WHERE faction_id=4")
             .execute(&mut *db).await.unwrap();

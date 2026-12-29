@@ -14,7 +14,7 @@ describe('参戦要請の候補行', () => {
     vi.useFakeTimers();
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', { confirm: () => true });
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
     const root = doc.createElement('div');
     container = root as unknown as Element;
     const campaigns: Campaign[] = [10, 20].map(id => ({
@@ -49,6 +49,7 @@ describe('参戦要請の候補行', () => {
     vi.spyOn(api, 'changeCampaign').mockResolvedValueOnce({ ok: true, retry_after_ms: 300000 })
       .mockRejectedValueOnce(new ApiError(429, '要請済み', 'join_request_cooldown', { retry_after_ms: 270000 }));
     buttons()[0].click();
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('「同盟対国10戦争」への参戦要請'));
     buttons()[1].click();
     await vi.advanceTimersByTimeAsync(0);
     expect(root.textContent).toContain('参戦要請を送りました');

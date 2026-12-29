@@ -370,7 +370,8 @@ async fn protectorate_defense_auto_joins_suzerain_and_allows_suzerain_ally_optio
     let message: String = sqlx::query_scalar(
         "SELECT message FROM user_notifications WHERE user_id=? AND title='防衛参戦要請'",
     ).bind(u3).fetch_one(&state.pool).await.unwrap();
-    assert!(message.contains("「宗主国」") && message.contains(&format!("戦争#{war_id}")));
+    // 宗主国の参戦で防衛側は複数国となるが、保護国自身には同盟名がない。
+    assert!(message.contains("「宗主国」") && message.contains("「攻撃国対保護国戦争」"), "{message}");
 
     // 宗主同盟国(3)が任意参戦を実行 → (3, 4) で攻撃側=4 として交戦開始
     sqlx::query("UPDATE factions SET protection_remaining_ticks=4 WHERE id=3")
