@@ -19,3 +19,18 @@ it.each([100000, 12345])('確定した%d件だけを一度の複製で解除し�
   ref.current = initial;
   expect(remove([cells[0]])).toBe(0);
 });
+
+it('実行中に遅延ACKで復元された同世代の選択を保持して解除を続ける', () => {
+  const cells = [0,1,2].map(x => ({ x, y:0 }));
+  const ref = { current:new Map(cells.map(c => [c.x,c])) };
+  const gen = { current:3 };
+  const remove = batchRemoval(ref,gen,3,() => {},() => {});
+  remove([cells[0]]);
+  const restored = new Map(ref.current).set(0,cells[0]);
+  ref.current = restored;
+  expect(remove([cells[1]])).toBe(1);
+  expect(restored.has(1)).toBe(true);
+  expect([...ref.current.keys()]).toEqual([2,0]);
+  gen.current++;
+  expect(remove([cells[2]])).toBe(0);
+});

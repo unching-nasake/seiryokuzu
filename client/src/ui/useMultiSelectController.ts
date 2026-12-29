@@ -1094,8 +1094,14 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     [addToast, buffersRef, invalidateMultiSelectPlan, requestOverlayRedraw, stateRef]
   );
 
+  const runningRemoval = useRef<ReturnType<typeof batchRemoval> | null>(null);
   const removeMultiSelectCells = useCallback(
     (cells: MultiSelectCell[]): number => {
+      if (multiSelectRunningRef.current && runningRemoval.current) {
+        const removed = runningRemoval.current(cells);
+        if (removed) requestOverlayRedraw();
+        return removed;
+      }
       const bw = stateRef.current.boardWidth;
       const bh = stateRef.current.boardHeight;
       const prev = multiSelectCellsRef.current;
@@ -1444,6 +1450,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           return Promise.resolve();
         }
       }
+      if (multiSelectRunningRef.current) return Promise.resolve();
+      const removeConfirmed = batchRemoval(
+        multiSelectCellsRef, multiSelectSelectionGenRef, stateRef.current.boardWidth,
+        setMultiSelectCells, invalidateMultiSelectPlan
+      );
+      runningRemoval.current = removeConfirmed;
       return executeMultiSelectBatch(
         {
           buffersRef,
@@ -1477,10 +1489,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           addToast,
           requestOverlayRedraw,
           refreshFactionsNow,
-          removeMultiSelectCells: batchRemoval(
-            multiSelectCellsRef, multiSelectSelectionGenRef, stateRef.current.boardWidth,
-            setMultiSelectCells, invalidateMultiSelectPlan
-          ),
+          removeMultiSelectCells: removeConfirmed,
           scheduleMultiSelectPlan,
           onEncirclementBatchEnded: (endedBatchId, endedWsGen, endedWsConnId) => {
             if (batchDiscountDebtTimerRef.current !== null) {
@@ -1509,7 +1518,9 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         },
         plan,
         opts
-      );
+      ).finally(() => {
+        if (runningRemoval.current === removeConfirmed) runningRemoval.current = null;
+      });
     },
     [
       addToast,
@@ -1520,7 +1531,6 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       netWorkerRef,
       nextActionIdRef,
       refreshFactionsNow,
-      invalidateMultiSelectPlan,
       requestOverlayRedraw,
       scheduleMultiSelectPlan,
       invalidateMultiSelectPlan,
