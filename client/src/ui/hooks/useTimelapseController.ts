@@ -1089,6 +1089,7 @@ export function useTimelapseController({
     async (initialSettings: {
       overlayMode: OverlayMode;
       showFactionNames: boolean;
+      showBorders?: boolean;
       showLeaderboard?: boolean;
       showWarLines?: boolean;
     }) => {
@@ -1160,6 +1161,7 @@ export function useTimelapseController({
         const standaloneSettings: StandaloneTimelapseInitialSettings = {
           overlayMode: resolveStandaloneOverlayMode(initialSettings.overlayMode),
           showFactionNames: initialSettings.showFactionNames,
+          showBorders: initialSettings.showBorders,
           showLeaderboard: initialSettings.showLeaderboard,
           showWarLines: initialSettings.showWarLines,
           gameTitle: stateRef.current.season.game_title,
