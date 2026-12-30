@@ -419,6 +419,9 @@ pub(crate) fn allied_transit_factions<'a>(
         .filter(|ids| ids.len() >= 2 && ids.contains(&owner))
 }
 
+/// `transit_fids` ごとの連結成分到達結果メモ（非推移性を保つため集合値そのものをキーにする）
+pub(crate) type AlliedTransitMemo = HashMap<Box<[u16]>, HashMap<usize, bool>>;
+
 /// `owner` の非中核クラスタに隣接する同盟・保護関係 (`(owner, 0)`) 領土から、
 /// グループ内の陸路を経由してグループ内いずれかの勢力の中核マスまたは発進港海域に到達できるか判定する。
 #[allow(clippy::too_many_arguments)]
@@ -429,7 +432,36 @@ pub(crate) fn has_allied_land_supply_with_cells<F, G>(
     seed_allied_cells: &[usize],
     sea_region_id: Option<&[u32]>,
     cell_at: F,
+    has_port_sea: G,
+) -> bool
+where
+    F: Fn(usize) -> Cell,
+    G: FnMut(u16, u32) -> bool,
+{
+    let mut memo = AlliedTransitMemo::new();
+    has_allied_land_supply_with_cells_cached(
+        width,
+        height,
+        transit_fids,
+        seed_allied_cells,
+        sea_region_id,
+        cell_at,
+        has_port_sea,
+        &mut memo,
+    )
+}
+
+/// 同一スナップショット内で味方領成分の到達結果を共有するメモ付き版。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn has_allied_land_supply_with_cells_cached<F, G>(
+    width: usize,
+    height: usize,
+    transit_fids: &[u16],
+    seed_allied_cells: &[usize],
+    sea_region_id: Option<&[u32]>,
+    cell_at: F,
     mut has_port_sea: G,
+    memo: &mut AlliedTransitMemo,
 ) -> bool
 where
     F: Fn(usize) -> Cell,
@@ -438,67 +470,107 @@ where
     if seed_allied_cells.is_empty() || transit_fids.len() < 2 || width == 0 || height == 0 {
         return false;
     }
+    let cache_entry = memo.entry(transit_fids.into()).or_default();
     let mut visited: HashSet<usize> = HashSet::new();
+    let mut comp_cells: Vec<usize> = Vec::new();
     let mut queue: VecDeque<usize> = VecDeque::new();
     let mut checked_seas: HashSet<u32> = HashSet::new();
 
-    for &idx in seed_allied_cells {
-        let cell = cell_at(idx);
+    for &seed in seed_allied_cells {
+        if let Some(&known) = cache_entry.get(&seed) {
+            if known {
+                return true;
+            }
+            continue;
+        }
+        let cell = cell_at(seed);
         if !cell.is_land() || !transit_fids.contains(&cell.faction_id) {
             continue;
         }
         if cell.is_core() {
+            cache_entry.insert(seed, true);
             return true;
         }
-        if visited.insert(idx) {
-            queue.push_back(idx);
+        if !visited.insert(seed) {
+            continue;
         }
-    }
+        comp_cells.clear();
+        comp_cells.push(seed);
+        queue.clear();
+        queue.push_back(seed);
+        checked_seas.clear();
 
-    while let Some(idx) = queue.pop_front() {
-        let x = idx % width;
-        let y = idx / width;
-        if let Some(sr) = sea_region_id {
-            let mut found_port = false;
-            for_each_adjacent_sea_region(sr, width, height, x, y, |sid| {
-                if !found_port && checked_seas.insert(sid) {
-                    if transit_fids.iter().any(|&fid| has_port_sea(fid, sid)) {
-                        found_port = true;
+        let mut reached = false;
+        while let Some(idx) = queue.pop_front() {
+            #[cfg(test)]
+            SYNC_VISITS.set(SYNC_VISITS.get() + 1);
+            let x = idx % width;
+            let y = idx / width;
+            if let Some(sr) = sea_region_id {
+                let mut found_port = false;
+                for_each_adjacent_sea_region(sr, width, height, x, y, |sid| {
+                    if !found_port && checked_seas.insert(sid) {
+                        if transit_fids.iter().any(|&fid| has_port_sea(fid, sid)) {
+                            found_port = true;
+                        }
+                    }
+                });
+                if found_port {
+                    reached = true;
+                    break;
+                }
+            }
+            let min_x = x.saturating_sub(1);
+            let max_x = (x + 1).min(width - 1);
+            let min_y = y.saturating_sub(1);
+            let max_y = (y + 1).min(height - 1);
+            for ny in min_y..=max_y {
+                let row_start = ny * width;
+                for nx in min_x..=max_x {
+                    if nx == x && ny == y {
+                        continue;
+                    }
+                    let nidx = row_start + nx;
+                    if let Some(&known) = cache_entry.get(&nidx) {
+                        if known {
+                            reached = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    let nc = cell_at(nidx);
+                    if !nc.is_land() || !transit_fids.contains(&nc.faction_id) {
+                        continue;
+                    }
+                    if nc.is_core() {
+                        reached = true;
+                        break;
+                    }
+                    if visited.insert(nidx) {
+                        comp_cells.push(nidx);
+                        queue.push_back(nidx);
                     }
                 }
-            });
-            if found_port {
-                return true;
+                if reached {
+                    break;
+                }
+            }
+            if reached {
+                break;
             }
         }
-        let min_x = x.saturating_sub(1);
-        let max_x = (x + 1).min(width - 1);
-        let min_y = y.saturating_sub(1);
-        let max_y = (y + 1).min(height - 1);
-        for ny in min_y..=max_y {
-            let row_start = ny * width;
-            for nx in min_x..=max_x {
-                if nx == x && ny == y {
-                    continue;
-                }
-                let nidx = row_start + nx;
-                let nc = cell_at(nidx);
-                if !nc.is_land() || !transit_fids.contains(&nc.faction_id) {
-                    continue;
-                }
-                if nc.is_core() {
-                    return true;
-                }
-                if visited.insert(nidx) {
-                    queue.push_back(nidx);
-                }
-            }
+
+        for &cidx in &comp_cells {
+            cache_entry.insert(cidx, reached);
+        }
+        if reached {
+            return true;
         }
     }
     false
 }
 
-/// 海上補給判定で発進港海域を参照すべき勢力ID一覧（`owner` 先頭＋重複なし参戦同盟）を返す
+/// 海上補給判定で発進港海域を参照すべき勢力ID一覧（`owner` 先頭＋平時同盟/保護関係＋重複なし参戦同盟）を返す
 pub fn collect_sea_supply_factions(
     owner: u16,
     enemy_fids: &HashSet<u16>,
@@ -506,6 +578,13 @@ pub fn collect_sea_supply_factions(
 ) -> Vec<u16> {
     let mut fids = vec![owner];
     if let Some(sup) = support {
+        if let Some(transit) = allied_transit_factions(owner, Some(sup)) {
+            for &ally_fid in transit {
+                if ally_fid != 0 && !fids.contains(&ally_fid) {
+                    fids.push(ally_fid);
+                }
+            }
+        }
         for &efid in enemy_fids {
             if let Some(allies) = sup.get(&(owner, efid)) {
                 for &ally_fid in allies.iter() {
@@ -875,6 +954,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         };
 
     let mut result = Vec::with_capacity(candidates.len());
+    let mut transit_memo = AlliedTransitMemo::new();
     for cand in candidates {
         // 発進港（自勢力または隣接敵と交戦中の参戦同盟）と同じ海域に接していれば海上補給あり
         if let Some(port_seas) = faction_port_seas {
@@ -890,7 +970,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         if !cand.allied_border_cells.is_empty() {
             if let Some(transit_fids) = allied_transit_factions(cand.owner_faction_id, support) {
                 let sr_opt = has_sea.then_some(sea_region_id.as_slice());
-                let supplied_via_ally = has_allied_land_supply_with_cells(
+                let supplied_via_ally = has_allied_land_supply_with_cells_cached(
                     width,
                     height,
                     transit_fids,
@@ -905,6 +985,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
                         c
                     },
                     |fid, sid| faction_port_seas.is_some_and(|ps| ps.contains(&(fid, sid))),
+                    &mut transit_memo,
                 );
                 if supplied_via_ally {
                     continue;
@@ -2226,6 +2307,7 @@ fn plan_supply_from_seeds(
     let cell_at = |idx: usize| -> Cell { overrides.get(&idx).copied().unwrap_or(board.cells[idx]) };
     let mut visited_global: HashSet<(usize, u16)> = HashSet::new();
     let mut cached_port_seas: HashMap<u16, HashSet<(u16, u32)>> = HashMap::new();
+    let mut transit_memo = AlliedTransitMemo::new();
     let mut topo_opt: Option<Arc<TerrainTopology>> = None;
     let mut upsert_map: HashMap<usize, CellEncirclement> = HashMap::new();
 
@@ -2375,7 +2457,7 @@ fn plan_supply_from_seeds(
                 let topo = topo_opt.get_or_insert_with(|| board.get_or_build_terrain_topology());
                 let sr_opt = (topo.has_sea && topo.sea_region_id.len() == board.cells.len())
                     .then_some(topo.sea_region_id.as_slice());
-                supplied = has_allied_land_supply_with_cells(
+                supplied = has_allied_land_supply_with_cells_cached(
                     width,
                     height,
                     tids,
@@ -2390,6 +2472,7 @@ fn plan_supply_from_seeds(
                         });
                         ports.contains(&(fid, sid))
                     },
+                    &mut transit_memo,
                 );
             }
         }

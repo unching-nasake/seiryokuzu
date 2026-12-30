@@ -282,9 +282,19 @@ async fn prepare_paint_plan(
                     supply_owners.push(id);
                 }
             }
-        } else if paint && t == 0 && !board.has_adjacent_faction(x, y, fid) {
-            neutral_coastal_non_adj = board.has_any_territory_cell(fid)
-                && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
+        } else if paint && t == 0 {
+            let own_adj = board.has_adjacent_faction(x, y, fid);
+            if !own_adj {
+                neutral_coastal_non_adj = board.has_any_territory_cell(fid)
+                    && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
+            }
+            if actor.allied && support_enabled {
+                for &id in support {
+                    if id != fid && board.has_adjacent_faction(x, y, id) && !supply_owners.contains(&id) {
+                        supply_owners.push(id);
+                    }
+                }
+            }
         } else if paint && actor.allied && !cell.is_core() {
             // 自力で補給できれば評価結果を再利用。飛び地は支援で通常取得に変わるため再評価する。
             match evaluate_board_for_paint(

@@ -1012,7 +1012,10 @@ function isAnyCellSuppliedBfs(
           if ((rawCells[noff] & 0x01) !== 1) continue;
           const nfid = virtual?.ownerAt(nidx) ?? (rawCells[noff + 4] | (rawCells[noff + 5] << 8));
           if (nfid === factionId || transitSet?.has(nfid)) {
-            if (virtual ? virtual.isCoreCell(nidx) : (rawCells[noff + 3] & 0x01) !== 0) return true;
+            if (virtual ? virtual.isCoreCell(nidx) : (rawCells[noff + 3] & 0x01) !== 0) {
+              if (!virtual && supplied) for (const key of compVisited) supplied.add(key);
+              return true;
+            }
             if (!visitedAll.has(nidx) && (nfid !== factionId || !unsuppliedKeys?.has(nidx))) {
               visitedAll.add(nidx);
               if (nfid === factionId) compVisited.push(nidx);
@@ -1611,6 +1614,35 @@ export function isCellEncircled(
         }
         if (seaSupplySupport) {
           const checkedAllies = new Set<number>();
+          const transitFids = alliedTransitFactions(owner, seaSupplySupport);
+          if (transitFids) {
+            for (let j = 0; j < transitFids.length; j++) {
+              const allyFid = transitFids[j];
+              if (
+                allyFid <= 0 ||
+                allyFid === owner ||
+                virtualOwned?.extinctFactions?.has(allyFid) ||
+                checkedAllies.has(allyFid)
+              ) {
+                continue;
+              }
+              checkedAllies.add(allyFid);
+              const allyPortSeas = getFactionPortSeas(
+                rawCells,
+                boardWidth,
+                boardHeight,
+                allyFid,
+                seaRegionId,
+                scanCache,
+                virtualOwned
+              );
+              for (const sid of touchedSeas) {
+                if (allyPortSeas.has(sid)) {
+                  return false; // 平時含む同盟・保護関係の海上補給線ありのため非包囲
+                }
+              }
+            }
+          }
           for (const efid of borderEnemyFids) {
             const allies = seaSupplySupport[`${owner}:${efid}`];
             if (!allies || allies.length === 0) continue;

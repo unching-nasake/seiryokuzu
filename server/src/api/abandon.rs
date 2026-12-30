@@ -267,11 +267,7 @@ pub(super) async fn load_supply_diplomacy_in_tx(
             }
         }
     }
-    let support = if !wars.is_empty() {
-        Some(crate::db::support::load_in_tx(&mut **tx, season_id, &extinct).await?)
-    } else {
-        None
-    };
+    let support = Some(crate::db::support::load_in_tx(&mut **tx, season_id, &extinct).await?);
     Ok((wars, support))
 }
 
@@ -289,11 +285,7 @@ async fn load_abandon_wars_and_support(
             }
         }
     }
-    let support = if !wars.is_empty() {
-        Some(crate::db::support::load(pool, season_id, &extinct).await?)
-    } else {
-        None
-    };
+    let support = Some(crate::db::support::load(pool, season_id, &extinct).await?);
     Ok((wars, support))
 }
 

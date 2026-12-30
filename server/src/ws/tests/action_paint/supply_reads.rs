@@ -151,7 +151,8 @@ async fn disabled_attack_support_keeps_joint_ports_until_diplomacy_changes() {
         .execute(&state.pool)
         .await
         .unwrap();
-    assert_eq!(reinforce().await[1], STATUS_ERROR);
+    // 共同敵との戦争終了後も同盟関係が続く間は平時補給で重ね塗り可能
+    assert_eq!(reinforce().await[1], STATUS_OK);
     sqlx::raw_sql(
         "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES (1,2,3,'',1);
          DELETE FROM alliance_members WHERE faction_id=3;"
@@ -313,17 +314,20 @@ async fn scoped_campaign_shares_enemy_groups() {
     let excluded = Default::default();
     let full = load_in_tx(&mut tx, 1, &excluded).await.unwrap();
     assert_eq!(full.keys().filter(|k| k.1 != 0).count(), 450);
+    assert_eq!(full.keys().filter(|k| k.1 == 0).count(), 30);
     SCOPED_COUNTS.scope(std::cell::Cell::default(), async {
         for _ in 0..10 {
             let local = load_scoped_in_tx(&mut tx, 1, &excluded, Some(&[1])).await.unwrap();
-            assert_eq!(local.len(), 30);
+            assert_eq!(local.keys().filter(|k| k.1 != 0).count(), 30);
+            assert_eq!(local.keys().filter(|k| k.1 == 0).count(), 1);
+            assert!(local.contains_key(&(1, 0)));
             assert!(Arc::ptr_eq(&local[&(16, 1)], &local[&(30, 1)]));
             for (pair, ids) in local {
                 assert!(pair.0 == 1 || pair.1 == 1);
                 assert_eq!(full[&pair], ids);
             }
         }
-        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (300, 160));
+        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (310, 170));
         // 同じ戦役の別の交戦を追加しても、対象の組やソート回数は増えない。
         sqlx::raw_sql(
             "INSERT INTO alliance_members(alliance_id,season_id,faction_id) VALUES (1,1,31),(2,1,32);
@@ -332,8 +336,9 @@ async fn scoped_campaign_shares_enemy_groups() {
              INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id) VALUES(1,31,32,'',1);",
         ).execute(&mut *tx).await.unwrap();
         let extended = load_scoped_in_tx(&mut tx, 1, &excluded, Some(&[1])).await.unwrap();
-        assert_eq!(extended.len(), 30);
-        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (330, 176));
+        assert_eq!(extended.keys().filter(|k| k.1 != 0).count(), 30);
+        assert_eq!(extended.keys().filter(|k| k.1 == 0).count(), 1);
+        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (341, 187));
     }).await;
     tx.commit().await.unwrap();
 
@@ -357,7 +362,7 @@ async fn scoped_campaign_shares_enemy_groups() {
             assert_eq!(result[1], STATUS_OK, "{:?}", String::from_utf8_lossy(&result));
             assert_eq!(state.board.read().cell_encirclement[&8080].ticks, 2);
         }
-        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (150, 80));
+        assert_eq!(SCOPED_COUNTS.with(std::cell::Cell::get), (155, 85));
     }).await;
 }
 

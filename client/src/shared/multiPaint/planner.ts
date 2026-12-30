@@ -848,7 +848,6 @@ export function* planMultiSelectChunks(
         if (adjFid === params.myFactionId) {
           if (isOwnCellSuppliedAt(key)) return params.myFactionId;
         } else if (
-          target &&
           !extinct.has(adjFid) &&
           params.support?.allies[target]?.includes(adjFid)
         ) {
@@ -881,6 +880,7 @@ export function* planMultiSelectChunks(
                 componentKeys(adjFid), virtualBoard
               ))
           ) {
+            if (target === 0) return params.myFactionId;
             if (!ally || adjFid < ally) ally = adjFid;
           }
         }
@@ -1137,22 +1137,29 @@ export function* planMultiSelectChunks(
     }
   };
 
-  /** 自勢力セルが新たに補給可能になったとき、陸続きの既存孤立クラスタと隣接候補をフロンティアへ解放する */
+  /** 自勢力セルが新たに補給可能になったとき、陸続きの既存孤立クラスタ（平時同盟領経由含む）と隣接候補をフロンティアへ解放する */
   const propagateVirtualSupplied = (startKey: number): void => {
     if (virtualSupplied.has(startKey)) return;
     // 実盤面の中核連結成分は初期フロンティアで評価済み。今回開通した成分だけを辿る。
     const baseConnected = encScanCache.coreConnectedCellsByFaction.get(params.myFactionId);
+    const transitList = (virtualSeaSupplySupport ?? params.seaSupplySupport)?.[`${params.myFactionId}:0`];
+    const transitSet = transitList && transitList.length >= 2 ? new Set(transitList) : null;
+    const transitVisited = transitSet ? new Set<number>() : null;
     const queue: number[] = [startKey];
     virtualSupplied.add(startKey);
     let head = 0;
     while (head < queue.length) {
       const k = queue[head++];
-      virtualUnsupplied.delete(k);
+      const curOwner = ownerAt(k);
+      const isOwn = curOwner === params.myFactionId;
       const kx = k % boardWidth;
       const ky = (k - kx) / boardWidth;
-      const selfCandIdx = candIdxByKey.get(k);
-      if (selfCandIdx !== undefined && !processed[selfCandIdx] && candidates[selfCandIdx].kind === 'reinforce') {
-        minHeapPush(reinforceHeap, selfCandIdx);
+      if (isOwn) {
+        virtualUnsupplied.delete(k);
+        const selfCandIdx = candIdxByKey.get(k);
+        if (selfCandIdx !== undefined && !processed[selfCandIdx] && candidates[selfCandIdx].kind === 'reinforce') {
+          minHeapPush(reinforceHeap, selfCandIdx);
+        }
       }
       enqueueAdjacentNeighbors(kx, ky);
       const minY = Math.max(0, ky - 1);
@@ -1163,10 +1170,16 @@ export function* planMultiSelectChunks(
         for (let nx = minX; nx <= maxX; nx++) {
           if (nx === kx && ny === ky) continue;
           const nk = cellKey(nx, ny, boardWidth);
-          if (virtualSupplied.has(nk) || baseConnected?.has(nk)) continue;
-          if (ownerAt(nk) !== params.myFactionId) continue;
-          virtualSupplied.add(nk);
-          queue.push(nk);
+          const nOwner = ownerAt(nk);
+          if (nOwner === params.myFactionId) {
+            if (virtualSupplied.has(nk) || baseConnected?.has(nk)) continue;
+            virtualSupplied.add(nk);
+            queue.push(nk);
+          } else if (transitSet && transitSet.has(nOwner) && !extinct.has(nOwner)) {
+            if (transitVisited!.has(nk)) continue;
+            transitVisited!.add(nk);
+            queue.push(nk);
+          }
         }
       }
     }
@@ -2014,7 +2027,7 @@ export function* planMultiSelectChunks(
           remainingClaimIndices[writePos++] = candIdx;
           const c = candidates[candIdx];
           const isOwnEmptyBoard = virtualOwnedCoords.length === 0 && getBaseNearestDist(c) < 0;
-          if (
+          let hasClaimSeaSupply =
             isOwnEmptyBoard ||
             hasOwnCoreConnectedSeaSupply(
               rawCells,
@@ -2025,8 +2038,29 @@ export function* planMultiSelectChunks(
               encScanCache,
               boardHeight,
               virtualCorePortSeas
-            )
-          ) {
+            );
+          if (!hasClaimSeaSupply && params.support?.allies[0]?.length) {
+            for (const aid of params.support.allies[0]) {
+              if (
+                aid > 0 &&
+                !extinct.has(aid) &&
+                hasOwnCoreConnectedSeaSupply(
+                  rawCells,
+                  boardWidth,
+                  c.x,
+                  c.y,
+                  aid,
+                  encScanCache,
+                  boardHeight,
+                  virtualCorePortSeasByAlly.get(aid)
+                )
+              ) {
+                hasClaimSeaSupply = true;
+                break;
+              }
+            }
+          }
+          if (hasClaimSeaSupply) {
             evaluateBridgehead(candIdx);
           }
         }
@@ -2077,7 +2111,7 @@ export function* planMultiSelectChunks(
             key: unreached.key,
             reason:
               unreached.kind === 'claim'
-                ? '自領に隣接または自勢力港からの海上補給が必要です'
+                ? '自領・同盟領に隣接または発進港からの海上補給が必要です'
                 : unreached.kind === 'reinforce'
                   ? '補給が届いていないため塗れません（中核からの陸路または発進港からの海上補給が必要です）'
                   : protectedIndices.has(unreached.targetFactionId)

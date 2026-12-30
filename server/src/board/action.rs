@@ -887,10 +887,8 @@ impl Board {
 
         while let Some(idx) = queue.pop_front() {
             let is_own = self.cells[idx].faction_id == faction_id;
-            if is_own {
-                if let Some(result) = probe(idx)? {
-                    return Ok(result);
-                }
+            if let Some(result) = probe(idx)? {
+                return Ok(result);
             }
             let cx = idx % w;
             let cy = idx / w;

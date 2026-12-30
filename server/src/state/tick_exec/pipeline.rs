@@ -258,9 +258,7 @@ impl AppState {
             (HashSet::new(), HashMap::new())
         };
 
-        let support_for_tick = if !wars_for_tick.is_empty()
-            && (encirclement_capture_ticks > 0 || supply_cut_abandon_ticks > 0)
-        {
+        let support_for_tick = if encirclement_capture_ticks > 0 || supply_cut_abandon_ticks > 0 {
             Some(
                 crate::db::support::load(&self.pool, season_id, &already_extinct_factions)
                     .await

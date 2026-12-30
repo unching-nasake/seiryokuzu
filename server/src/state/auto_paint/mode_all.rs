@@ -689,11 +689,15 @@ impl InvasionSupply {
                 let result = board.search_supply(i, fid, Some(ports), None, &mut Default::default(), &mut self.visited, |j| {
                     #[cfg(test)]
                     { self.visits += 1; }
-                    if expired() { Err(()) } else { Ok(self.known.get(&j).copied()) }
+                    if expired() { Err(()) } else if board.cells[j].faction_id == fid {
+                        Ok(self.known.get(&j).copied())
+                    } else { Ok(None) }
                 })?;
                 for j in self.visited.drain() {
                     if expired() { return Err(()); }
-                    self.known.insert(j, result);
+                    if board.cells[j].faction_id == fid {
+                        self.known.insert(j, result);
+                    }
                 }
                 if result { return Ok(true); }
             }

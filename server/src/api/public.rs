@@ -1387,7 +1387,7 @@ pub async fn get_board_cell(
                     adjacent_enemy_fids, touched_seas,
                 } => {
                     // 沿岸クラスタかつ自勢力発進港なし、または複数隣接敵の同一敵同盟判定時のみ必要範囲の支援情報を照会する
-                    let support =
+                    let mut support =
                         match crate::db::support::for_faction_and_enemies(
                             &state.pool,
                             season_id,
@@ -1400,17 +1400,33 @@ pub async fn get_board_cell(
                                 return api_internal_err("包囲判定用参戦同盟情報の取得失敗", e);
                             }
                         };
+                    if !touched_seas.is_empty() {
+                        match crate::db::support::for_faction_transit(&state.pool, season_id, faction_id).await {
+                            Ok(Some(transit)) => {
+                                support.insert((faction_id, 0), transit);
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                return api_internal_err("包囲判定用平時同盟情報の取得失敗", e);
+                            }
+                        }
+                    }
                     cached_support = Some(support.clone());
                     let same_enemy_side = crate::board::are_enemies_same_faction_or_alliance(
                         faction_id,
                         &adjacent_enemy_fids,
                         Some(&support),
                     );
-                    let has_relevant_ally = adjacent_enemy_fids.iter().any(|efid| {
-                        support.get(&(faction_id, *efid)).is_some_and(|allies| {
-                            allies.iter().any(|&a| a != 0 && a != faction_id)
-                        })
-                    });
+                    let has_relevant_ally = crate::board::allied_transit_factions(
+                        faction_id,
+                        Some(&support),
+                    )
+                    .is_some()
+                        || adjacent_enemy_fids.iter().any(|efid| {
+                            support.get(&(faction_id, *efid)).is_some_and(|allies| {
+                                allies.iter().any(|&a| a != 0 && a != faction_id)
+                            })
+                        });
                     if !has_relevant_ally || touched_seas.is_empty() {
                         if same_enemy_side {
                             encircled_diag
@@ -1985,13 +2001,9 @@ pub async fn get_board_encirclement(
                     }
                 }
             }
-            let support = if !wars_set.is_empty() {
-                match crate::db::support::load(&state.pool, season_id, &extinct_factions).await {
-                    Ok(s) => Some(s),
-                    Err(e) => return api_internal_err("包囲状態用同盟支援情報取得失敗", e),
-                }
-            } else {
-                None
+            let support = match crate::db::support::load(&state.pool, season_id, &extinct_factions).await {
+                Ok(s) => Some(s),
+                Err(e) => return api_internal_err("包囲状態用同盟支援情報取得失敗", e),
             };
             (wars_set, support)
         } else {

@@ -498,11 +498,15 @@ pub(in crate::state) fn run_defense_reinforce<R: Rng>(
                 } else {
                     let Ok(result) = tmp_board.search_supply(
                         idx, fid, None, None, &mut ports, &mut visited,
-                        |i| if expired() { Err(()) } else { Ok(supply.get(&i).copied()) },
+                        |i| if expired() { Err(()) } else if tmp_board.cells[i].faction_id == fid {
+                            Ok(supply.get(&i).copied())
+                        } else { Ok(None) },
                     ) else { break 'shells };
                     for i in visited.drain() {
                         if expired() { break 'shells; }
-                        supply.insert(i, result);
+                        if tmp_board.cells[i].faction_id == fid {
+                            supply.insert(i, result);
+                        }
                     }
                     result
                 };
