@@ -8,6 +8,9 @@ import { api, ApiError } from '../../shared/api';
 import { DiplomacyState, FactionSummary } from '../../shared/protocol';
 import { FakeDocument, FakeHTMLElement } from '../testFakeDom';
 import { ProtectoratePanel } from './ProtectoratePanel';
+import { AlliancePanel } from './AlliancePanel';
+import { createMockDeps } from '../hooks/processServerEvent.testHelpers';
+import { processServerEvent } from '../hooks/processServerEvent';
 
 let root: FakeHTMLElement;
 let confirmMock: ReturnType<typeof vi.fn>;
@@ -30,6 +33,40 @@ const factions: FactionSummary[] = [
   { id: 1, name: '宗主国A', color_id: 1, leader_user_id: 1, leader_name: 'u1', initial_core_used: 0, territory_count: 10, core_count: 1, member_count: 2 },
   { id: 2, name: '保護国B', color_id: 2, leader_user_id: 2, leader_name: 'u2', initial_core_used: 0, territory_count: 5, core_count: 1, member_count: 1 },
 ];
+
+it('外交画面を開いたまま他勢力の自動購入Tickで同盟と保護国の待機が解除される', () => {
+  const deps = createMockDeps({ modalRef: { current: 'diplomacy' } });
+  let diplomacy: DiplomacyState = {
+    wars: [], truces: [], ceasefire_proposals: [], season_id: 2, map_generation: 1, clock_ticks: 9,
+    alliances: [{ id: 1, name: 'X', members: [3, 4], color_id: 0 }],
+    alliance_invites: [{ id: 1, alliance_id: 1, faction_id: 1 }],
+    alliance_rejoin_remaining_ticks: 1, protectorate_rejoin_remaining_ticks: 1,
+  };
+  const show = () => render(<>
+    <AlliancePanel fid={1} manage locked={false} factions={factions} diplomacy={diplomacy}
+      onRefresh={async () => {}} onToast={vi.fn()} />
+    <ProtectoratePanel myFactionId={1} canManage locked={false} factions={factions}
+      actor={{ faction_id: 1, logout_id: 'l1' }} diplomacy={diplomacy}
+      onRefresh={async () => {}} onToast={vi.fn()} />
+  </>, root as unknown as Element);
+  deps.stateRef.current.diplomacy = diplomacy;
+  deps.setDiplomacy = update => {
+    diplomacy = typeof update === 'function' ? update(diplomacy) : update;
+    show();
+  };
+  act(show);
+  const join = root.findButtons().find(el => el.textContent === '加盟する')!;
+  const target = root.findAll(el => el.tagName === 'SELECT' && el.textContent.includes('対象勢力を選択'))[0];
+  expect(join.disabled).toBe(true);
+  expect(target.disabled).toBe(true);
+  act(() => {
+    processServerEvent({ type: 'hourly_tick', settled: false, auto_ap_charge_only: true,
+      season_id: 2, map_generation: 1, clock_ticks: 10, tick_number: 6 }, deps);
+  });
+  expect(join.disabled).toBe(false);
+  expect(target.disabled).toBe(false);
+  expect(root.textContent).not.toContain('あと1 Tick');
+});
 
 describe('ProtectoratePanel release payload', () => {
   it('宗主国からの解除は protectorate_id と role="suzerain" を送信する', async () => {
