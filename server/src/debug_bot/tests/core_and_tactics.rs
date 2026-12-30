@@ -38,11 +38,15 @@ async fn frontline_reinforce_requires_current_joint_port_seat() {
     ] {
         sqlx::query(sql).execute(&state.pool).await.unwrap();
     }
-    for (change, valid) in [
-        ("UPDATE diplomacy_wars SET war_id=2 WHERE faction_a=2", false),
-        ("UPDATE war_members SET seat=99 WHERE fid=2", false),
+    let cases = [
+        // 同盟を脱退した勢力2の港からは補給されない
+        ("DELETE FROM alliance_members WHERE faction_id=2", false),
+        // 同盟継続中は平時補給が有効なため、war_id/seat の不一致でも補強可能
+        ("UPDATE diplomacy_wars SET war_id=2 WHERE faction_a=2", true),
+        ("UPDATE war_members SET seat=99 WHERE fid=2", true),
         ("SELECT 1", true),
-    ] {
+    ];
+    for (idx, (change, valid)) in cases.into_iter().enumerate() {
         let mut tx = db::begin_immediate(&state.pool).await.unwrap();
         sqlx::query(change).execute(&mut *tx).await.unwrap();
         let plan = tactics::run_tactical_step(
@@ -61,7 +65,11 @@ async fn frontline_reinforce_requires_current_joint_port_seat() {
             assert_eq!(plan.updated_user_aps, [(1, ap)]);
             let (x, y, cell) = plan.cell_diffs[0];
             assert_eq!((x, y, cell.layers), (10, 1, 2));
-            tx.commit().await.unwrap();
+            if idx + 1 == cases.len() {
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
         } else {
             assert_eq!(ap, 100);
             assert!(plan.cell_diffs.is_empty());
