@@ -118,7 +118,8 @@ async fn truce_expiry_shared_port_resets_supply_until_port_loss() {
             }
             state.execute_hourly_tick(true).await.unwrap();
             for (idx, expected) in [
-                (island, if resumes { step - 1 } else { 3 + step }),
+                // 平時も同盟領・同盟港経由の補給が効くため、港喪失前(step 1)は0、喪失後(step 2)は1。
+                (island, step - 1),
                 (inland, 3 + step),
             ] {
                 let db: Option<u8> = sqlx::query_scalar(
