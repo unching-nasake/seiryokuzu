@@ -1,5 +1,5 @@
 import { mapDevelopmentToken, type MapDevelopment } from '../renderer/mapDevelopment';
-import type { BoardGLRenderer } from '../renderer/glRenderer';
+import { needsFactionColors, type BoardGLRenderer } from '../renderer/glRenderer';
 import { renderFactionLabels2d } from '../shared/factionLabels';
 import { downloadBlob } from '../shared/logExport';
 import type { DiplomacyState, FactionClusterAnchor, FactionDisplay, ProtectorateRelation } from '../shared/protocol';
@@ -16,9 +16,10 @@ export function mapAnchorsReady(
 export function mapDisplayReady(
   mode: number, names: boolean, confirmed: boolean, rows: ReadonlyMap<number, FactionDisplay>,
   renderer: Pick<BoardGLRenderer, 'hasAppliedFactionColors'>,
+  showBorders = true,
 ) {
-  // ヒートマップも国境の内側に代表色を使用する。
-  const colors = mode >= 1 && mode <= 7;
+  // ヒートマップは国境表示時のみ内側の細帯に代表色を使用する。
+  const colors = needsFactionColors(mode, showBorders);
   return (!names && !colors) || (confirmed && (!colors || renderer.hasAppliedFactionColors(rows)));
 }
 

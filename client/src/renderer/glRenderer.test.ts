@@ -467,6 +467,23 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('ヒートマップPNG保存は勢力メタデータ未同期でも国境OFFなら成功し、国境ONなら拒否する', () => {
+    vi.stubGlobal('ImageData', class {
+      data = new Uint8ClampedArray(4);
+      constructor(public width: number, public height: number) {}
+    });
+    const { gl } = createMockGl();
+    const renderer = new BoardGLRenderer(createMockCanvas(gl).canvas, 20, 10);
+    // retryFactionMetadata を未同期状態にする
+    (renderer as unknown as { retryFactionMetadata?: () => void }).retryFactionMetadata = () => {};
+    renderer.overlayMode = 2;
+    renderer.showBorders = true;
+    expect(() => renderer.captureNeutralMap()).toThrow('勢力配色を同期中です');
+    renderer.showBorders = false;
+    expect(renderer.captureNeutralMap().overlayMode).toBe(2);
+    renderer.dispose();
+  });
+
   it.each([1, 2])('PNG確保のOOMが%d回続いても次の保存にエラーを残さない', failures => {
     vi.stubGlobal('ImageData', class { data = new Uint8ClampedArray(4); });
     const { gl, getError } = createMockGl();

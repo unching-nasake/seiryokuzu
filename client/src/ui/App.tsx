@@ -43,6 +43,7 @@ import {
 } from './appHelpers';
 import { ToastStack } from './ToastStack';
 import { retryMapLabels } from './hooks/gameWorkers/logicWorkerHandler';
+import { needsFactionColors } from '../renderer/glRenderer';
 import { mapAnchorsReady, mapDisplayReady, mapDiplomacyReady, saveLiveMapImage } from './liveMapImage';
 import { TopNavBar } from './TopNavBar';
 import { useCompactViewport } from './useCompactViewport';
@@ -2062,11 +2063,12 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     const conn = boardSyncConnSeqRef.current;
     let missingRows = false;
     const metadataReady = () => {
-      missingRows = (showFactionNames || effectiveOverlayMode !== 0) &&
+      const needColors = needsFactionColors(effectiveOverlayMode, showBorders);
+      missingRows = (showFactionNames || needColors) &&
         !renderer.hasBoardFactionMetadata(displayMap, showFactionNames);
       if (missingRows) return false;
       if (!mapDisplayReady(effectiveOverlayMode, showFactionNames,
-          displayReady(boardGenerationRef.current, displayMap), displayMap, renderer)) return false;
+          displayReady(boardGenerationRef.current, displayMap), displayMap, renderer, showBorders)) return false;
       if (effectiveOverlayMode !== 4 && effectiveOverlayMode !== 6) return true;
       const current = stateRef.current.diplomacy;
       return current.alliances === diplomacy.alliances && current.protectorates === diplomacy.protectorates &&

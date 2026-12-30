@@ -186,11 +186,15 @@ it('盤面とアンカー先着時は名前・代表色が必要な保存だけ�
   sync.refresh();
   const shown = new Map([[1, { ...rows[0] }]]);
   let applied = false;
-  const ready = (mode: number, names = false) => mapDisplayReady(mode, names,
-    sync.ready('2:3', shown), shown, { hasAppliedFactionColors: () => applied });
+  const ready = (mode: number, names = false, showBorders = true) => mapDisplayReady(mode, names,
+    sync.ready('2:3', shown), shown, { hasAppliedFactionColors: () => applied }, showBorders);
   expect(ready(0)).toBe(true);
   expect(ready(0, true)).toBe(false);
   for (const mode of [2, 5, 7]) expect(ready(mode)).toBe(false);
+  // ヒートマップは国境・勢力名がともにOFFなら勢力配色を待たない
+  for (const mode of [2, 7]) expect(ready(mode, false, false)).toBe(true);
+  for (const mode of [2, 7]) expect(ready(mode, true, false)).toBe(false);
+  for (const mode of [1, 3, 4, 5, 6]) expect(ready(mode, false, false)).toBe(false);
   release(result);
   await Promise.resolve();
   expect(ready(0, true)).toBe(true);

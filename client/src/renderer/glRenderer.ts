@@ -48,6 +48,13 @@ export interface CameraState {
   zoom: number;
 }
 
+/** 現在の表示モードと国境表示設定で、勢力カラー・メタデータの描画が必要か判定する */
+export function needsFactionColors(mode: number, showBorders: boolean): boolean {
+  if (mode === 0) return false;
+  if (mode === 2 || mode === 7) return showBorders;
+  return mode >= 1 && mode <= 7;
+}
+
 export class BoardGLRenderer {
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext;
@@ -1926,7 +1933,9 @@ export class BoardGLRenderer {
         this.hasPendingBoardUpload) {
       throw new Error('盤面を更新中です');
     }
-    if (this.overlayMode !== 0 && this.retryFactionMetadata) throw new Error('勢力配色を同期中です');
+    if (needsFactionColors(this.overlayMode, this._showBorders) && this.retryFactionMetadata) {
+      throw new Error('勢力配色を同期中です');
+    }
     if (this.overlayMode === 7 &&
           (!development || !mapDevelopmentReady(development) || development.cells !== this.lastDevCells ||
            development.bufferGen !== this.committedDevBufferGen || !this.committedDevCells ||
