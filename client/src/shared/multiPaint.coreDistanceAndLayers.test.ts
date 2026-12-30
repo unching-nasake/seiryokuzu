@@ -880,9 +880,9 @@ describe('multiPaint (core distance & layers)', () => {
       x: 1,
       y: 1,
       kind: 'reinforce',
-      actionCount: 4,
+      actionCount: 1,
       costAp: 4,
-      firstStepCostAp: 1,
+      firstStepCostAp: 4,
       startLayers: 1,
       targetLayers: 5,
     });
@@ -890,15 +890,15 @@ describe('multiPaint (core distance & layers)', () => {
       x: 2,
       y: 1,
       kind: 'reinforce',
-      actionCount: 2,
+      actionCount: 1,
       costAp: 2,
-      firstStepCostAp: 1,
+      firstStepCostAp: 2,
       startLayers: 3,
       targetLayers: 5,
     });
-    expect(plan.totalActionCount).toBe(6);
+    expect(plan.totalActionCount).toBe(2);
     expect(plan.totalCostAp).toBe(6);
-    expect(plan.counts.reinforce).toBe(6);
+    expect(plan.counts.reinforce).toBe(2);
     expect(plan.insufficientAp).toBe(false);
 
     // 保有 AP が合計コスト未満なら insufficientAp=true でブロックされること
@@ -934,12 +934,12 @@ describe('multiPaint (core distance & layers)', () => {
 
     expect(plan.alreadySatisfied?.map((s) => [s.x, s.y])).toEqual([[2, 5]]);
     expect(plan.executable.map((e) => [e.x, e.y, e.actionCount, e.firstStepCostAp, e.costAp])).toEqual([
-      [3, 5, 3, 2, 4],
-      [4, 5, 3, 1, 3],
+      [3, 5, 2, 2, 4],
+      [4, 5, 2, 1, 3],
     ]);
     expect(plan.totalCostAp).toBe(7);
-    expect(plan.totalActionCount).toBe(6);
-    expect(plan.counts).toEqual({ claim: 1, reinforce: 4, capture: 1, recolor: 0 });
+    expect(plan.totalActionCount).toBe(4);
+    expect(plan.counts).toEqual({ claim: 1, reinforce: 2, capture: 1, recolor: 0 });
     expect(plan.warTargets).toEqual([{ factionId: 2, cellCount: 1, totalCostAp: 4 }]);
     expect(plan.withoutWar?.totalCostAp).toBe(0);
     expect(plan.withoutWar?.totalActionCount).toBe(0);
@@ -982,11 +982,11 @@ describe('multiPaint (core distance & layers)', () => {
       (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid)
     );
     expect(clampedPlan.targetLayers).toBe(6);
-    expect(clampedPlan.executable[0].actionCount).toBe(2);
+    expect(clampedPlan.executable[0].actionCount).toBe(1);
     expect(clampedPlan.executable[0].targetLayers).toBe(6);
   });
 
-  it('buildMultiSelectExecutionSteps は目標層指定時に層優先（占領→2層→3層…）でステップ展開する', () => {
+  it('buildMultiSelectExecutionSteps は目標層指定時に占領後にマスごとに一括強化する', () => {
     const size = 10;
     const buf = createLandBoard(size);
     setCell(buf, size, 1, 1, { factionId: 1, layers: 1 });
@@ -1016,9 +1016,7 @@ describe('multiPaint (core distance & layers)', () => {
       }))
     ).toEqual([
       { x: 3, y: 1, kind: 'claim', layer: 1, first: true, final: false },
-      { x: 1, y: 1, kind: 'reinforce', layer: 2, first: true, final: false },
-      { x: 3, y: 1, kind: 'reinforce', layer: 2, first: false, final: false },
-      { x: 1, y: 1, kind: 'reinforce', layer: 3, first: false, final: true },
+      { x: 1, y: 1, kind: 'reinforce', layer: 3, first: true, final: true },
       { x: 2, y: 1, kind: 'reinforce', layer: 3, first: true, final: true },
       { x: 3, y: 1, kind: 'reinforce', layer: 3, first: false, final: true },
     ]);
@@ -1089,6 +1087,15 @@ describe('multiPaint (core distance & layers)', () => {
         { ...baseOpts, minExpectedLayers: 3 }
       )
     ).toMatchObject({ action: 'skip', removeSelection: true });
+
+    // 別の操作で層数が変わった場合、残り分だけ精算し、承認APを超えるときは送らない。
+    const live = { terrain: 1, colorId: 5, layers: 40, isCore: false, factionId: 1, adjacent: true };
+    const bulk = { ...baseOpts, maxLayers: 100, targetLayers: 100, plannedStepCostAp: 160,
+      costConfig: { ...DEFAULT_COST_CONFIG, reinforce_cost: 2 } };
+    expect(evaluateLiveBatchStep(reinforceItem, live, bulk))
+      .toMatchObject({ action: 'send', expectedCostAp: 120 });
+    expect(evaluateLiveBatchStep(reinforceItem, { ...live, layers: 19 }, bulk))
+      .toMatchObject({ action: 'skip' });
 
     // 3. 空き地(初回1AP, 合計3AP)が敵中核(2AP)に変わっていた場合は初回コスト基準でスキップ
     const claimMultiItem: MultiSelectPlannedItem = {

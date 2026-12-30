@@ -462,3 +462,15 @@ describe('computeDevelopApCost & computeCellTickIncome', () => {
     expect(computeCellTickIncome(true, 5)).toBe(200);
   });
 });
+
+it('一括強化の開始層は所有者付き塗りの末尾だけに追加する', () => {
+  const encode = (from?: number, mode: 0 | 1 | 2 = 0) =>
+    new Uint8Array(encodeClientBatchAction(1, 2, mode, 3, false, 4, undefined, 5, 99, {
+      expectedOwner: 300, targetLayers: 100, reinforceOnly: true, reinforceFrom: from,
+    }));
+  expect(encode()).toHaveLength(20);
+  expect(encode(1)).toEqual(new Uint8Array([...encode(), 1]));
+  expect(encode(1, 2).slice(14)).toEqual(new Uint8Array([100, 1, 99, 0, 44, 1, 1]));
+  for (const from of [0, 100, 101, 1.5]) expect(() => encode(from)).toThrow();
+  expect(() => encode(1, 1)).toThrow();
+});

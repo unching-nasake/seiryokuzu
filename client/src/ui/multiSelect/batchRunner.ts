@@ -162,7 +162,7 @@ export function sendBatchSingleAction(
   },
   warActorFactionId?: number,
   warMaxCostAp?: number,
-  condition?: { targetLayers?: number | null; reinforceOnly?: boolean; expectedOwner?: number },
+  condition?: { targetLayers?: number | null; reinforceOnly?: boolean; reinforceFrom?: number; expectedOwner?: number },
   warScopeVersion?: bigint
 ): Promise<BatchActionOutcome> {
   return new Promise<BatchActionOutcome>((resolve) => {
@@ -245,6 +245,7 @@ export function sendBatchSingleAction(
         ? { targetLayers: condition.targetLayers }
         : {}),
       ...(condition?.expectedOwner ? { expectedOwner: condition.expectedOwner } : {}),
+      ...(condition?.reinforceFrom !== undefined ? { reinforceFrom: condition.reinforceFrom } : {}),
       ...(condition?.reinforceOnly ? { reinforceOnly: true } : {}),
       batchId,
       ...(ctx.stateRef?.current?.user
@@ -965,7 +966,7 @@ export async function executeMultiSelectBatch(
         const nextExpectedLayer =
           opts.mode === 0
             ? step.kind === 'reinforce'
-              ? Math.min(maxLayersLimit, lastEffectiveLayers + 1)
+              ? step.finalTargetLayer ?? Math.min(maxLayersLimit, lastEffectiveLayers + 1)
               : 1
             : opts.mode === 2
               ? lastEffectiveLayers + 1
@@ -1000,7 +1001,13 @@ export async function executeMultiSelectBatch(
           startFactionId,
           expectedCostAp,
           opts.mode === 0
-            ? { targetLayers: conditionTargetLayers, reinforceOnly, expectedOwner: step.item.supportOwner ?? startFactionId }
+            ? {
+                targetLayers: conditionTargetLayers,
+                reinforceOnly,
+                expectedOwner: step.item.supportOwner ?? startFactionId,
+                ...(reinforceOnly && step.finalTargetLayer !== null && step.finalTargetLayer > lastEffectiveLayers + 1
+                  ? { reinforceFrom: lastEffectiveLayers } : {}),
+              }
             : opts.mode === 2
               ? { targetLayers: conditionTargetLayers, reinforceOnly: false }
               : undefined,

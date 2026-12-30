@@ -1970,13 +1970,15 @@ describe('batchRunner helpers', () => {
   });
 
   it.each([
-    { appliedLayers: 2, expectRemoved: false, label: '確定直前に1層へ落ち補強後2層' },
-    { appliedLayers: 3, expectRemoved: true, label: '対照：補強後3層で目標到達' },
-  ])('タイムアウトなし・目標3層の補強（$label）', async ({ appliedLayers, expectRemoved }) => {
+    { start: 2, target: 3, appliedLayers: 2, expectRemoved: false, label: '確定直前に1層へ落ち補強後2層' },
+    { start: 2, target: 3, appliedLayers: 3, expectRemoved: true, label: '対照：補強後3層で目標到達' },
+    { start: 1, target: 100, appliedLayers: 100, expectRemoved: true, label: '1→100の一括強化' },
+  ])('タイムアウトなし・目標層の補強（$label）', async ({ start, target, appliedLayers, expectRemoved }) => {
+    const cost = target - start;
     const buf = createBoardBuffers(6, 6);
     const cellIdx = 1 * 6 + 2;
     buf.rawCells[cellIdx * CELL_BYTES + 0] = 1; // 陸地
-    buf.rawCells[cellIdx * CELL_BYTES + 2] = 2; // 送信時2層
+    buf.rawCells[cellIdx * CELL_BYTES + 2] = start;
     buf.rawCells[cellIdx * CELL_BYTES + 4] = 1; // 自勢力1
 
     const batchWaitersRef = { current: new Map<number, (o: BatchActionOutcome) => void>() };
@@ -1991,8 +1993,8 @@ describe('batchRunner helpers', () => {
             // 確定直前に層数が変化した結果を通常の成功応答として返す
             waiter({
               kind: 'ok',
-              ap: 99,
-              costAp: 1,
+              ap: 100 - cost,
+              costAp: cost,
               boardVersion: 20,
               appliedOwner: 1,
               appliedLayers,
@@ -2019,7 +2021,7 @@ describe('batchRunner helpers', () => {
             tick_number: 1,
             next_tick_unix: 0,
             cost_config: DEFAULT_COST_CONFIG,
-            game_rules: { max_layers: 5 } as never,
+            game_rules: { max_layers: 100 } as never,
           } as never,
           actionMode: 0,
           selectedColorId: 1,
@@ -2060,9 +2062,9 @@ describe('batchRunner helpers', () => {
           y: 1,
           key: cellIdx,
           kind: 'reinforce',
-          startLayers: 2,
+          startLayers: start,
           colorId: null,
-          costAp: 1,
+          costAp: cost,
           targetFactionId: 1,
           needsWarConfirm: false,
           isEnclave: false,
@@ -2074,9 +2076,9 @@ describe('batchRunner helpers', () => {
       skipped: [],
       alreadySatisfied: [],
       warTargets: [],
-      totalCostAp: 1,
+      totalCostAp: cost,
       insufficientAp: false,
-      targetLayers: 3,
+      targetLayers: target,
       counts: { claim: 0, reinforce: 1, capture: 0, recolor: 0 },
       enclaveCount: 0,
       coreDistancePenaltyCount: 0,
@@ -2095,6 +2097,8 @@ describe('batchRunner helpers', () => {
       (c) => (c[0] as { type?: string })?.type === 'sendAction'
     );
     expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0][0]).toMatchObject({ targetLayers: target, warMaxCostAp: cost, reinforceOnly: true });
+    expect(sendCalls[0][0].reinforceFrom).toBe(cost > 1 ? start : undefined);
     if (expectRemoved) {
       expect(removeMultiSelectCells).toHaveBeenCalledWith([{ x: 2, y: 1 }]);
     } else {

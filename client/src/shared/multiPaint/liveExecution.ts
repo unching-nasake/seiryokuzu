@@ -48,7 +48,7 @@ export function shouldRetryPendingReflectSkip(reason: string): boolean {
 
 /**
  * 複数選択の実行計画を実際の送信ステップ列へ展開する。
- * targetLayers 指定時は層優先（まず空き地・敵地を占領後、2層→3層→…→N層の順に底上げ）で展開する。
+ * targetLayers 指定時は取得を先に済ませ、各マスを目標層まで一括で強化する。
  */
 export function* iterateMultiSelectExecutionSteps(
   items: readonly MultiSelectPlannedItem[],
@@ -144,29 +144,26 @@ export function* iterateMultiSelectExecutionSteps(
     };
   }
 
-  // ラウンド 2..N: 低い層から順に重ね塗り
-  for (let lv = 2; lv <= normalizedTarget; lv++) {
-    for (const item of items) {
-      if (lv > goal(item)) continue;
-      const startL = item.startLayers ?? (item.kind === 'reinforce' ? 1 : 0);
-      if (startL >= lv) continue;
-      const isFirst = item.kind === 'reinforce' && startL + 1 === lv;
-      const firstCost = isFirst ? (item.firstStepCostAp ?? reinforceCost) : reinforceCost;
-      yield {
-        item,
-        x: item.x,
-        y: item.y,
-        key: item.key,
-        kind: 'reinforce',
-        colorId: item.colorId,
-        stepCostAp: firstCost,
-        stepBaseCostAp: firstCost,
-        isFirstStepForCell: isFirst,
-        isFinalStepForCell: lv === goal(item),
-        stepTargetLayer: lv,
-        finalTargetLayer: goal(item),
-      };
-    }
+  for (const item of items) {
+    const first = item.kind === 'reinforce';
+    const start = first ? (item.startLayers ?? 1) : 1;
+    const target = goal(item);
+    if (start >= target) continue;
+    const cost = (target - start) * reinforceCost;
+    yield {
+      item,
+      x: item.x,
+      y: item.y,
+      key: item.key,
+      kind: 'reinforce',
+      colorId: item.colorId,
+      stepCostAp: cost,
+      stepBaseCostAp: cost,
+      isFirstStepForCell: first,
+      isFinalStepForCell: true,
+      stepTargetLayer: target,
+      finalTargetLayer: target,
+    };
   }
 
   return;
@@ -287,11 +284,13 @@ export function evaluateLiveBatchStep(
         reason: `目標${opts.targetLayers}層に到達済みです`,
       };
     }
-    const plannedStepCost = item.firstStepCostAp ?? item.costAp;
-    if (cfg.reinforce_cost > plannedStepCost) {
+    const plannedStepCost = opts.plannedStepCostAp ?? item.firstStepCostAp ?? item.costAp;
+    const remaining = opts.targetLayers ? opts.targetLayers - effectiveLayers : 1;
+    const cost = remaining * cfg.reinforce_cost;
+    if (cost > plannedStepCost) {
       return { action: 'skip', reason: '状態変化により必要APが増加したためスキップしました' };
     }
-    return { action: 'send', confirmWar: false, expectedCostAp: cfg.reinforce_cost };
+    return { action: 'send', confirmWar: false, expectedCostAp: cost };
   }
 
   // 計画時は空き地／敵地だったが既に自勢力化している場合は意図しない重ね塗りを防ぐ
