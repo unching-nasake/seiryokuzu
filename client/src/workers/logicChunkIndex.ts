@@ -220,7 +220,8 @@ export function findNearestOwnedDistanceInChunks(
   coreOnly: boolean,
   chunkSize: number = CHUNK_SIZE,
   cutoff?: number,
-  bh: number = bw
+  bh: number = bw,
+  stats?: { scanned: number }
 ): number {
   if (
     fid <= 0 ||
@@ -232,6 +233,7 @@ export function findNearestOwnedDistanceInChunks(
   ) {
     return -1;
   }
+  if (stats) stats.scanned++;
   const selfOff = (y * bw + x) * CELL_BYTES;
   if (
     (cells[selfOff] & 1) === 1 &&
@@ -266,6 +268,7 @@ export function findNearestOwnedDistanceInChunks(
       if (dy >= best) continue;
       const rowStart = cy * bw;
       for (let cx = chunk.x0; cx < chunk.x1; cx++) {
+        if (stats) stats.scanned++;
         const off = (rowStart + cx) * CELL_BYTES;
         if (
           (cells[off] & 1) === 1 &&
@@ -291,7 +294,69 @@ export function planDistances(
   cells: Uint8Array, width: number, height: number, index: LogicChunkIndex, count: number
 ) {
   const fields = new Map<number, Uint16Array>();
-  let scanned = 0;
+  const stats = { scanned: 0 };
+  // 距離場4枚分のうち1枚分をチャンク内の位置に充てる。各マスは一勢力だけに
+  // 属するので、中核を先頭に詰めれば領土用と中核用を合わせても盤面1枚に収まる。
+  const size = index.chunkSize;
+  const columns = Math.ceil(width / size);
+  const positions = new Map<number, Map<number, Uint16Array>>();
+  function chunkPositions(cid: number, x0: number, y0: number) {
+    let result = positions.get(cid);
+    if (result) return result;
+    result = new Map();
+    const cursors = new Map<number, { front: number; back: number }>();
+    for (const [owner, length] of index.chunkFactions[cid]) {
+      result.set(owner, new Uint16Array(length));
+      cursors.set(owner, { front: 0, back: length });
+    }
+    for (let y = y0; y < Math.min(height, y0 + size); y++) {
+      for (let x = x0; x < Math.min(width, x0 + size); x++) {
+        stats.scanned++;
+        const off = (y * width + x) * CELL_BYTES;
+        if (!(cells[off] & 1)) continue;
+        const owner = cells[off+4] | (cells[off+5] << 8);
+        if (!owner) continue;
+        const list = result.get(owner)!;
+        const next = cursors.get(owner)!;
+        const pos = (y-y0) * size + x-x0;
+        list[(cells[off+3] & 1) ? next.front++ : --next.back] = pos;
+      }
+    }
+    positions.set(cid, result);
+    return result;
+  }
+  function nearestPosition(x: number, y: number, fid: number, core: boolean, chunks: Set<number>) {
+    // 最も近いチャンクで上界を決め、遠方の密集地を走査しない。
+    let nearest = -1, lower = Infinity;
+    for (const cid of chunks) {
+      const dx = x - (cid % columns) * size, dy = y - Math.floor(cid / columns) * size;
+      const bound = Math.max(0, -dx, -dy, dx-size+1, dy-size+1);
+      if (bound < lower) {
+        nearest = cid;
+        lower = bound;
+        if (!lower) break;
+      }
+    }
+    let best = Infinity;
+    const visit = (cid: number) => {
+      const x0 = (cid % columns) * size, y0 = Math.floor(cid / columns) * size;
+      const dx = x-x0, dy = y-y0;
+      if (Math.max(-dx, -dy, dx-size+1, dy-size+1) >= best) return;
+      const list = chunkPositions(cid, x0, y0).get(fid)!;
+      const length = core ? index.chunkCores[cid].get(fid)! : list.length;
+      for (let i = 0; i < length; i++) {
+        const pos = list[i];
+        best = Math.min(best, Math.max(Math.abs(dx - pos % size), Math.abs(dy - Math.floor(pos / size))));
+        if (best === lower) return;
+      }
+    };
+    visit(nearest);
+    if (best > lower) for (const cid of chunks) {
+      if (cid !== nearest) visit(cid);
+      if (best === lower) break;
+    }
+    return best;
+  }
   function distance(x: number, y: number, fid: number, core: boolean) {
     index.ensure(cells, width, height);
     const chunks = (core ? index.factionCoreChunks : index.factionChunks).get(fid);
@@ -299,14 +364,15 @@ export function planDistances(
     const id = core ? fid : -fid;
     let field = fields.get(id);
     if (!field) {
-      // 少数選択や多数の支援国ではチャンク探索に戻し、距離場のメモリを制限する。
-      if (count < 4096 || fields.size >= 4) {
-        return findNearestOwnedDistanceInChunks(cells, width, x, y, fid, chunks, core, CHUNK_SIZE, undefined, height);
+      // 小規模選択とチャンク内位置が16ビットを超える場合は直接探索する。
+      if (count < 4096 || size * size > 65536) {
+        return findNearestOwnedDistanceInChunks(cells, width, x, y, fid, chunks, core, index.chunkSize, undefined, height, stats);
       }
+      if (fields.size >= 3) return nearestPosition(x, y, fid, core, chunks);
       field = new Uint16Array(width * height);
       fields.set(id, field);
       const far = Math.max(width, height) + 1;
-      scanned += field.length;
+      stats.scanned += field.length;
       for (let k = 0; k < field.length; k++) {
         const off = k * CELL_BYTES;
         const source = (cells[off] & 1) && (!core || (cells[off+3] & 1)) &&
@@ -334,6 +400,6 @@ export function planDistances(
   return {
     owned: (x:number, y:number, fid:number) => distance(x, y, fid, false),
     core: (x:number, y:number, fid:number) => distance(x, y, fid, true),
-    get scannedCells() { return scanned; },
+    get scannedCells() { return stats.scanned; },
   };
 }

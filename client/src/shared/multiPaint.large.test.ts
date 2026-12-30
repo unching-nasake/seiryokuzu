@@ -121,3 +121,69 @@ it.each([false, true])('別海域への開港・旧中核・同費用の選択�
   expect(actual).toEqual(run(false));
   expect(actual.executable.some(c => c.y > 40)).toBe(restore);
 });
+
+it('支援国が距離場の上限を超えても北側10万件で生セルを繰り返し読まない', () => {
+  const board = createLandBoard(1000).subarray(0, 500000 * 8);
+  const sources = [[0,100], [0,499], [1,499], [2,499], [999,499]];
+  sources.forEach(([x,y],i) => setCell(board,1000,x,y,{ factionId:i+1, layers:1, isCore:true }));
+  const cells = collectRectAddCells(0,0,999,99,1000,new Set()).cells;
+  const params = baseParams({ initialCoreRemaining:0, availableAp:0,
+    support:{ allies:{ 0:[2,3,4,5] }, invitations:[] } });
+  const index = new LogicChunkIndex();
+  index.ensure(board,1000,500);
+  const d = planDistances(board,1000,500,index,cells.length);
+  const start = performance.now();
+  const plan = planMultiSelectExecution(board,1000,cells,params,d.owned,d.core,500);
+  console.log('overflow', d.scannedCells, performance.now()-start);
+  expect(d.scannedCells).toBeLessThanOrEqual(2002500);
+  const exact = (x:number,y:number,fid:number) =>
+    Math.max(Math.abs(x-sources[fid-1][0]), Math.abs(y-sources[fid-1][1]));
+  const reference = planMultiSelectExecution(board,1000,cells,params,exact,exact,500);
+  expect(plan.totalCostAp).toBe(reference.totalCostAp);
+  expect(plan.executable.length).toBe(100000);
+  expect(plan.executable.every((c,i) => {
+    const r = reference.executable[i];
+    return c.key === r.key && c.coreDistance === r.coreDistance && c.costAp === r.costAp &&
+      c.supportOwner === r.supportOwner;
+  })).toBe(true);
+}, 30000);
+
+it('距離場の上限を超えた勢力の領土と中核を区別し、同盟変更・差分・盤面交換を反映する', () => {
+  const width = 80;
+  const board = createLandBoard(width);
+  for (let fid = 1; fid <= 6; fid++) {
+    setCell(board,width,fid,0,{ factionId:fid, isCore:true });
+    setCell(board,width,70,fid,{ factionId:fid });
+  }
+  setCell(board,width,79,79,{ factionId:6, isCore:true });
+  for (let y = 1; y <= 79; y++) setCell(board,width,Math.min(y,77),y,{ factionId:1, layers:1 });
+  const index = new LogicChunkIndex();
+  const run = (cells:Uint8Array, allies:number[]) => {
+    const d = planDistances(cells,width,width,index,100000);
+    const ref = planDistances(cells,width,width,index,0);
+    for (let fid = 1; fid <= 6; fid++) {
+      for (const [x,y] of [[78,79],[70,fid],[0,0],[49,50],[79,79]]) {
+        expect(d.core(x,y,fid)).toBe(ref.core(x,y,fid));
+        expect(d.owned(x,y,fid)).toBe(ref.owned(x,y,fid));
+      }
+    }
+    const params = baseParams({ initialCoreRemaining:0,
+      costConfig:{ ...baseParams().costConfig!, core_distance_threshold:0 },
+      support:{ allies:{ 0:allies }, invitations:[] } });
+    const plan = planMultiSelectExecution(cells,width,[{ x:78, y:79 }],params,d.owned,d.core);
+    expect(plan).toEqual(planMultiSelectExecution(cells,width,[{ x:78, y:79 }],params,ref.owned,ref.core));
+    return plan.executable[0].coreDistance;
+  };
+  expect(run(board,[2,3,4,5,6])).toBe(1);
+  expect(run(board,[2,3,4,5])).toBe(79);
+  const off = (79*width+79)*8;
+  const patch = board.slice(off,off+8);
+  patch[3] = 0;
+  index.applyCellDelta(79,79,2,board,off,patch,0);
+  board.set(patch,off);
+  expect(run(board,[2,3,4,5,6])).toBe(79);
+  const next = board.slice();
+  setCell(next,width,75,79,{ factionId:5, isCore:true });
+  index.invalidate();
+  expect(run(next,[2,3,4,5,6])).toBe(3);
+});
