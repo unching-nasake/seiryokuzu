@@ -870,6 +870,15 @@ interface SupplyView {
   onJointSupply(cells: number[], enemy: number, contacts: Set<number>): void;
 }
 
+/** 同盟・保護関係（平時含む owner:0）の領土経由補給グループを返す */
+function alliedTransitFactions(
+  owner: number,
+  seaSupplySupport?: SeaSupplySupport
+): readonly number[] | undefined {
+  const list = seaSupplySupport?.[`${owner}:0`];
+  return list && list.length >= 2 && list.includes(owner) ? list : undefined;
+}
+
 function isAnyCellSuppliedBfs(
   rawCells: Uint8Array<ArrayBufferLike>,
   boardWidth: number,
@@ -932,17 +941,20 @@ function isAnyCellSuppliedBfs(
   const portSeas = hasSea
     ? getFactionPortSeas(rawCells, boardWidth, boardHeight, factionId, seaRegionId, cache)
     : null;
+  const transitFids = alliedTransitFactions(factionId, seaSupplySupport);
+  const transitSet = transitFids ? new Set(transitFids) : null;
+  const hasAlliedTransit = Boolean(transitSet && transitSet.size >= 2);
   const hasAlliedSupport =
     hasSea &&
     Boolean(
       seaSupplySupport &&
-        (committed ? group : Object.keys(seaSupplySupport).some((k) => k.startsWith(`${factionId}:`)))
+        (committed ? group : Object.keys(seaSupplySupport).some((k) => k.startsWith(`${factionId}:`) && !k.endsWith(':0')))
     );
   const hasAnyPortSea =
     hasSea &&
     ((portSeas !== null && portSeas.size > 0) ||
       Boolean(extraCorePortSeas && extraCorePortSeas.size > 0) ||
-      hasAlliedSupport || Boolean(onIsolation));
+      hasAlliedSupport || hasAlliedTransit || Boolean(onIsolation));
   const visitedAll = new Set<number>();
   // 非連結成分ごとに海域と隣接敵を独立して収集し、別成分の情報を合算しない
   for (let si = 0; si < seeds.length; si++) {
@@ -953,10 +965,13 @@ function isAnyCellSuppliedBfs(
     const queue: number[] = [start];
     const contacts = virtual && hasAlliedSupport ? new Map<number, Set<number>>() : undefined;
     const touchedSeas = hasAlliedSupport || onIsolation ? new Set<number>() : null;
+    const transitTouchedSeas = hasAlliedTransit && hasSea ? new Set<number>() : null;
     const adjacentEnemies = hasAlliedSupport || onIsolation ? new Set<number>() : null;
     let head = 0;
     while (head < queue.length) {
       const idx = queue[head++];
+      const curOwner = virtual?.ownerAt(idx) ?? (rawCells[idx * CELL_BYTES + 4] | (rawCells[idx * CELL_BYTES + 5] << 8));
+      const isOwn = curOwner === factionId;
       onBfsVisit?.();
       cache.onSupplyVisit?.();
       const cx = idx % boardWidth;
@@ -970,7 +985,8 @@ function isAnyCellSuppliedBfs(
             if (planSupplied) for (const key of compVisited) planSupplied.add(key);
             return true;
           }
-          if (touchedSeas) touchedSeas.add(sid);
+          if (touchedSeas && isOwn) touchedSeas.add(sid);
+          if (transitTouchedSeas) transitTouchedSeas.add(sid);
         }
       }
       const minY = Math.max(0, cy - 1);
@@ -995,20 +1011,41 @@ function isAnyCellSuppliedBfs(
           const noff = nidx * CELL_BYTES;
           if ((rawCells[noff] & 0x01) !== 1) continue;
           const nfid = virtual?.ownerAt(nidx) ?? (rawCells[noff + 4] | (rawCells[noff + 5] << 8));
-          if (nfid === factionId) {
+          if (nfid === factionId || transitSet?.has(nfid)) {
             if (virtual ? virtual.isCoreCell(nidx) : (rawCells[noff + 3] & 0x01) !== 0) return true;
-            if (!visitedAll.has(nidx) && !unsuppliedKeys?.has(nidx)) {
+            if (!visitedAll.has(nidx) && (nfid !== factionId || !unsuppliedKeys?.has(nidx))) {
               visitedAll.add(nidx);
-              compVisited.push(nidx);
+              if (nfid === factionId) compVisited.push(nidx);
               queue.push(nidx);
             }
-          } else if (adjacentEnemies && nfid !== 0) {
+          } else if (isOwn && adjacentEnemies && nfid !== 0) {
             adjacentEnemies.add(nfid);
             if (contacts) {
               let keys = contacts.get(nfid);
               if (!keys) contacts.set(nfid, keys = new Set());
               keys.add(nidx);
             }
+          }
+        }
+      }
+    }
+    if (transitFids && transitTouchedSeas && transitTouchedSeas.size > 0) {
+      for (let ti = 0; ti < transitFids.length; ti++) {
+        const allyFid = transitFids[ti];
+        if (allyFid === factionId) continue;
+        const allyPortSeas = getFactionPortSeas(
+          rawCells,
+          boardWidth,
+          boardHeight,
+          allyFid,
+          seaRegionId,
+          cache
+        );
+        const allyVirtualPortSeas = extraCorePortSeasByFaction?.get(allyFid);
+        for (const sid of transitTouchedSeas) {
+          if (allyPortSeas.has(sid) || Boolean(allyVirtualPortSeas?.has(sid))) {
+            if (!virtual && supplied) for (const key of compVisited) supplied.add(key);
+            return true;
           }
         }
       }

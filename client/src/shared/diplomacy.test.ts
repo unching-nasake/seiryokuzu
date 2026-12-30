@@ -425,6 +425,11 @@ describe('resolveSeaSupplySupport', () => {
     };
     const support = resolveSeaSupplySupport(state)!;
     expect(support).toEqual({
+      '2:0': [2, 3, 4, 6, 7],
+      '3:0': [2, 3, 4, 6, 7],
+      '4:0': [2, 3, 4, 6, 7],
+      '6:0': [2, 3, 4, 6, 7],
+      '7:0': [2, 3, 4, 6, 7],
       '2:1': [2, 3],
       '3:1': [2, 3],
       '6:1': [6, 7],
@@ -753,9 +758,10 @@ it('元単独席は同じ戦役で同じ敵と交戦した場合のみ現同盟�
     expect(resolveSeaSupplySupport(d)?.[id+':3']).toEqual([1,2]);
     expect(resolveSupport(d,id)?.allies[3]).toEqual([3-id]);
   }
-  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1]]})).toBeUndefined();
-  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1],{...d.wars[0],war_id:2}]})).toBeUndefined();
+  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1]]})?.['1:3']).toBeUndefined();
+  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1]]})?.['2:3']).toBeUndefined();
+  expect(resolveSeaSupplySupport({...d,wars:[d.wars[1],{...d.wars[0],war_id:2}]})?.['1:3']).toBeUndefined();
   d.campaigns[0].members[0].seat_expired = true;
-  expect(resolveSeaSupplySupport({...d})).toBeUndefined();
+  expect(resolveSeaSupplySupport({...d})?.['1:3']).toBeUndefined();
   expect(resolveSupport({...d},2)?.allies[3]).toBeUndefined();
 });

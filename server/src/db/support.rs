@@ -136,12 +136,23 @@ pub(crate) async fn load_scoped_in_tx(
     // 対象自身への支援に加え、包囲側の共同参戦判定に使う逆方向も残す。
     let needed = |id: u16, enemy: u16| owners.is_none_or(|ids| ids.contains(&id) || ids.contains(&enemy));
     let scope = owners.map(|ids| serde_json::json!(ids).to_string());
-    let members = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (u16, i64)>(
-        "SELECT faction_id,alliance_id FROM alliance_members WHERE season_id=?",
+    let members = sqlx::query_as::<_, (u16, i64)>(
+        if owners.is_some() {
+            "SELECT faction_id, alliance_id FROM alliance_members
+             WHERE season_id=?1 AND alliance_id IN (
+                 SELECT alliance_id FROM alliance_members
+                 WHERE season_id=?1 AND faction_id IN (SELECT value FROM json_each(?2))
+             )"
+        } else {
+            "SELECT faction_id, alliance_id FROM alliance_members WHERE season_id=?1"
+        },
     )
-    .bind(season)
-    .fetch_all(&mut *conn)
-    .await? };
+    .bind(season);
+    let members = if let Some(ids) = &scope {
+        members.bind(ids).fetch_all(&mut *conn).await?
+    } else {
+        members.fetch_all(&mut *conn).await?
+    };
     let mut by_owner_enemy: HashMap<(u16, u16), HashSet<u16>> = HashMap::new();
     let mut alliance_groups: HashMap<(i64, i64, u16), Vec<u16>> = HashMap::new();
     for &(id, a) in &members {
@@ -209,17 +220,34 @@ pub(crate) async fn load_scoped_in_tx(
     }
 
     // 保護国⇔宗主国の空き地支援および共同参戦支援を統合
-    let prot_rows = if owners.is_some() { Vec::new() } else { sqlx::query_as::<_, (i64, u16, u16)>(
-        "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id=?1",
-    )
-    .bind(season)
-    .fetch_all(&mut *conn)
-    .await? };
+    let prot_rows = if let Some(ids) = &scope {
+        sqlx::query_as::<_, (i64, u16, u16)>(
+            "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates
+             WHERE season_id=?1 AND (
+                 suzerain_faction_id IN (SELECT value FROM json_each(?2)) OR
+                 protectorate_faction_id IN (SELECT value FROM json_each(?2))
+             )",
+        )
+        .bind(season)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await?
+    } else {
+        sqlx::query_as::<_, (i64, u16, u16)>(
+            "SELECT id, suzerain_faction_id, protectorate_faction_id FROM protectorates WHERE season_id=?1",
+        )
+        .bind(season)
+        .fetch_all(&mut *conn)
+        .await?
+    };
     if owners.is_some() || !prot_rows.is_empty() {
         for &(_, suz, sub) in &prot_rows {
             if !excluded.contains(&suz) && !excluded.contains(&sub) {
-                by_owner_enemy.entry((suz, 0)).or_default().extend([suz, sub]);
-                by_owner_enemy.entry((sub, 0)).or_default().extend([sub, suz]);
+                for id in [suz, sub] {
+                    if needed(id, 0) {
+                        by_owner_enemy.entry((id, 0)).or_default().extend([suz, sub]);
+                    }
+                }
             }
         }
         let prot_war_rows = sqlx::query_as::<_, (u16, u16, u16)>(
@@ -265,6 +293,50 @@ pub(crate) async fn load_scoped_in_tx(
         result.insert((owner, enemy), ids.into());
     }
     Ok(result)
+}
+
+/// 指定勢力 `fid` の平時含む領土経由補給グループ `(fid, 0)` を取得する
+/// （同一同盟の現加盟国および直接の宗主国・保護国。滅亡勢力を除外）。
+pub async fn for_faction_transit(
+    pool: &SqlitePool,
+    season: i64,
+    fid: u16,
+) -> Result<Option<Arc<[u16]>>, sqlx::Error> {
+    if fid == 0 {
+        return Ok(None);
+    }
+    let mut ids: Vec<u16> = sqlx::query_scalar(
+        "SELECT faction_id FROM alliance_members
+         WHERE season_id=?1 AND alliance_id=(
+             SELECT alliance_id FROM alliance_members WHERE season_id=?1 AND faction_id=?2
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM factions xf WHERE xf.season_id=?1 AND xf.id=alliance_members.faction_id AND xf.is_extinct != 0
+         )
+         UNION
+         SELECT suzerain_faction_id FROM protectorates
+         WHERE season_id=?1 AND protectorate_faction_id=?2
+           AND NOT EXISTS (
+               SELECT 1 FROM factions xf WHERE xf.season_id=?1 AND xf.id=protectorates.suzerain_faction_id AND xf.is_extinct != 0
+           )
+         UNION
+         SELECT protectorate_faction_id FROM protectorates
+         WHERE season_id=?1 AND suzerain_faction_id=?2
+           AND NOT EXISTS (
+               SELECT 1 FROM factions xf WHERE xf.season_id=?1 AND xf.id=protectorates.protectorate_faction_id AND xf.is_extinct != 0
+           )
+         UNION
+         SELECT ?2 WHERE EXISTS (
+             SELECT 1 FROM protectorates WHERE season_id=?1 AND (suzerain_faction_id=?2 OR protectorate_faction_id=?2)
+         )",
+    )
+    .bind(season)
+    .bind(fid)
+    .fetch_all(pool)
+    .await?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok((ids.len() >= 2 && ids.contains(&fid)).then(|| ids.into()))
 }
 
 /// 指定勢力が受ける対敵参戦同盟・保護国マップ `(fid, enemy) -> 支援勢力ID一覧` を取得する

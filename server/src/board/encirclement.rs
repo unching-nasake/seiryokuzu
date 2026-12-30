@@ -407,6 +407,97 @@ fn are_enemy_border_cells_same_faction_or_alliance(
     are_enemies_same_faction_or_alliance(owner, &enemy_fids, support)
 }
 
+/// 同盟・保護関係（平時含む `(owner, 0)`）の領土経由補給グループを返す。
+#[inline]
+pub(crate) fn allied_transit_factions<'a>(
+    owner: u16,
+    support: Option<&'a SeaSupplySupport>,
+) -> Option<&'a [u16]> {
+    support
+        .and_then(|s| s.get(&(owner, 0)))
+        .map(|a| a.as_ref())
+        .filter(|ids| ids.len() >= 2 && ids.contains(&owner))
+}
+
+/// `owner` の非中核クラスタに隣接する同盟・保護関係 (`(owner, 0)`) 領土から、
+/// グループ内の陸路を経由してグループ内いずれかの勢力の中核マスまたは発進港海域に到達できるか判定する。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn has_allied_land_supply_with_cells<F, G>(
+    width: usize,
+    height: usize,
+    transit_fids: &[u16],
+    seed_allied_cells: &[usize],
+    sea_region_id: Option<&[u32]>,
+    cell_at: F,
+    mut has_port_sea: G,
+) -> bool
+where
+    F: Fn(usize) -> Cell,
+    G: FnMut(u16, u32) -> bool,
+{
+    if seed_allied_cells.is_empty() || transit_fids.len() < 2 || width == 0 || height == 0 {
+        return false;
+    }
+    let mut visited: HashSet<usize> = HashSet::new();
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut checked_seas: HashSet<u32> = HashSet::new();
+
+    for &idx in seed_allied_cells {
+        let cell = cell_at(idx);
+        if !cell.is_land() || !transit_fids.contains(&cell.faction_id) {
+            continue;
+        }
+        if cell.is_core() {
+            return true;
+        }
+        if visited.insert(idx) {
+            queue.push_back(idx);
+        }
+    }
+
+    while let Some(idx) = queue.pop_front() {
+        let x = idx % width;
+        let y = idx / width;
+        if let Some(sr) = sea_region_id {
+            let mut found_port = false;
+            for_each_adjacent_sea_region(sr, width, height, x, y, |sid| {
+                if !found_port && checked_seas.insert(sid) {
+                    if transit_fids.iter().any(|&fid| has_port_sea(fid, sid)) {
+                        found_port = true;
+                    }
+                }
+            });
+            if found_port {
+                return true;
+            }
+        }
+        let min_x = x.saturating_sub(1);
+        let max_x = (x + 1).min(width - 1);
+        let min_y = y.saturating_sub(1);
+        let max_y = (y + 1).min(height - 1);
+        for ny in min_y..=max_y {
+            let row_start = ny * width;
+            for nx in min_x..=max_x {
+                if nx == x && ny == y {
+                    continue;
+                }
+                let nidx = row_start + nx;
+                let nc = cell_at(nidx);
+                if !nc.is_land() || !transit_fids.contains(&nc.faction_id) {
+                    continue;
+                }
+                if nc.is_core() {
+                    return true;
+                }
+                if visited.insert(nidx) {
+                    queue.push_back(nidx);
+                }
+            }
+        }
+    }
+    false
+}
+
 /// 海上補給判定で発進港海域を参照すべき勢力ID一覧（`owner` 先頭＋重複なし参戦同盟）を返す
 pub fn collect_sea_supply_factions(
     owner: u16,
@@ -631,6 +722,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         owner_faction_id: u16,
         cells: Vec<usize>,
         enemy_border_cells: HashSet<usize>,
+        allied_border_cells: Vec<usize>,
         supply_fids: Vec<u16>,
         touched_seas: HashSet<u32>,
         is_encircled: bool,
@@ -655,6 +747,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         }
 
         let owner = start_cell.faction_id;
+        let transit_fids = allied_transit_factions(owner, support);
         visited[start] = true;
         queue.push_back(start);
 
@@ -662,6 +755,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         let mut has_core = false;
         let mut blocked_by_non_enemy = false;
         let mut enemy_border_cells: HashSet<usize> = HashSet::new();
+        let mut allied_border_cells: Vec<usize> = Vec::new();
         let mut touched_seas: HashSet<u32> = HashSet::new();
 
         while let Some(idx) = queue.pop_front() {
@@ -710,6 +804,9 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
                         } else {
                             // 空き地または非戦争勢力に隣接しているため完全包囲は不成立
                             blocked_by_non_enemy = true;
+                            if nf != 0 && transit_fids.is_some_and(|ids| ids.contains(&nf)) {
+                                allied_border_cells.push(nidx);
+                            }
                         }
                     }
                 }
@@ -726,10 +823,19 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
         if !track_supply_cut && !is_encircled {
             continue;
         }
-        let supply_fids = if touched_seas.is_empty() {
+        let supply_fids = if touched_seas.is_empty() && allied_border_cells.is_empty() {
             Vec::new()
         } else {
-            let fids = collect_sea_supply_factions(owner, &enemies, support);
+            let mut fids = collect_sea_supply_factions(owner, &enemies, support);
+            if !allied_border_cells.is_empty() {
+                if let Some(tids) = transit_fids {
+                    for &fid in tids {
+                        if fid != 0 && !fids.contains(&fid) {
+                            fids.push(fid);
+                        }
+                    }
+                }
+            }
             sea_check_factions.extend(fids.iter().copied());
             fids
         };
@@ -737,6 +843,7 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
             owner_faction_id: owner,
             cells: comp_cells,
             enemy_border_cells,
+            allied_border_cells,
             supply_fids,
             touched_seas,
             is_encircled,
@@ -777,6 +884,31 @@ pub fn find_unsupplied_clusters_with_abandoned_mask(
                 cand.touched_seas.iter().any(|&sid| port_seas.contains(&(fid, sid)))
             }) {
                 continue;
+            }
+        }
+        // 同盟・保護関係の領土を経由して中核または発進港海域に届けば補給あり
+        if !cand.allied_border_cells.is_empty() {
+            if let Some(transit_fids) = allied_transit_factions(cand.owner_faction_id, support) {
+                let sr_opt = has_sea.then_some(sea_region_id.as_slice());
+                let supplied_via_ally = has_allied_land_supply_with_cells(
+                    width,
+                    height,
+                    transit_fids,
+                    &cand.allied_border_cells,
+                    sr_opt,
+                    |idx| {
+                        let mut c = cells[idx];
+                        if abandoned_mask.is_some_and(|m| m.contains(&idx)) {
+                            c.faction_id = 0;
+                            c.set_core(false);
+                        }
+                        c
+                    },
+                    |fid, sid| faction_port_seas.is_some_and(|ps| ps.contains(&(fid, sid))),
+                );
+                if supplied_via_ally {
+                    continue;
+                }
             }
         }
         if cand.is_encircled {
@@ -1655,9 +1787,11 @@ where
         return CellSupplyStatus::Normal;
     }
 
+    let transit_fids = allied_transit_factions(expected_owner, support);
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
     let mut enemy_border_cells = HashSet::new();
+    let mut allied_border_cells = Vec::new();
     let mut sea_adjacent_cells = Vec::new();
     let mut blocked_by_non_enemy = false;
     let mut max_ticks = 0u8;
@@ -1705,6 +1839,11 @@ where
                     enemy_border_cells.insert(nidx);
                 } else {
                     blocked_by_non_enemy = true;
+                    if nc.faction_id != 0
+                        && transit_fids.is_some_and(|ids| ids.contains(&nc.faction_id))
+                    {
+                        allied_border_cells.push(nidx);
+                    }
                     if supply_cut_required == 0 {
                         return CellSupplyStatus::Normal;
                     }
@@ -1713,6 +1852,8 @@ where
         }
     }
 
+    let mut cached_port_seas: Option<Arc<HashSet<(u16, u32)>>> = None;
+    let mut get_port_seas = Some(get_port_seas);
     if !sea_adjacent_cells.is_empty()
         && topo.has_sea
         && topo.sea_region_id.len() == cells.len()
@@ -1731,15 +1872,46 @@ where
             );
         }
         if !touched_seas.is_empty() {
-            let port_seas = get_port_seas(topo);
+            let port_seas = if let Some(f) = get_port_seas.take() {
+                cached_port_seas.insert(f(topo))
+            } else {
+                cached_port_seas.as_ref().unwrap()
+            };
             if has_sea_supply_with_allies(
                 expected_owner,
                 &touched_seas,
                 &enemy_border_cells,
                 cells,
-                &port_seas,
+                port_seas,
                 support,
             ) {
+                return CellSupplyStatus::Normal;
+            }
+        }
+    }
+    if !allied_border_cells.is_empty() {
+        if let Some(tids) = transit_fids {
+            let sr_opt = (topo.has_sea && topo.sea_region_id.len() == cells.len())
+                .then_some(topo.sea_region_id.as_slice());
+            let supplied_via_ally = has_allied_land_supply_with_cells(
+                width,
+                height,
+                tids,
+                &allied_border_cells,
+                sr_opt,
+                |idx| cells[idx],
+                |fid, sid| {
+                    let ps = if let Some(existing) = cached_port_seas.as_ref() {
+                        existing
+                    } else if let Some(f) = get_port_seas.take() {
+                        cached_port_seas.insert(f(topo))
+                    } else {
+                        return false;
+                    };
+                    ps.contains(&(fid, sid))
+                },
+            );
+            if supplied_via_ally {
                 return CellSupplyStatus::Normal;
             }
         }
@@ -1902,8 +2074,8 @@ pub(crate) type PortBeneficiaries = HashMap<u16, HashSet<u16>>;
 pub(crate) fn port_beneficiaries(support: &SeaSupplySupport) -> PortBeneficiaries {
     let mut result = PortBeneficiaries::new();
     let mut seen = HashSet::new();
-    for (&(owner, enemy), allies) in support {
-        if enemy == 0 || !seen.insert((owner, allies.as_ptr())) { continue; }
+    for (&(owner, _enemy), allies) in support {
+        if !seen.insert((owner, allies.as_ptr())) { continue; }
         for &port in allies.iter() {
             if port != owner { result.entry(port).or_default().insert(owner); }
         }
@@ -2073,6 +2245,7 @@ fn plan_supply_from_seeds(
             continue;
         }
 
+        let transit_fids = allied_transit_factions(owner, support);
         let mut comp_cells: Vec<usize> = Vec::new();
         let mut comp_enc_cells: Vec<usize> = Vec::new();
         let mut old_enemies = HashSet::new();
@@ -2082,6 +2255,7 @@ fn plan_supply_from_seeds(
         let mut has_core = false;
         let mut blocked_by_non_enemy = false;
         let mut enemy_border_cells: HashSet<usize> = HashSet::new();
+        let mut allied_border_cells: Vec<usize> = Vec::new();
         let mut sea_adjacent_cells: Vec<usize> = Vec::new();
         let mut max_ticks = 0u8;
 
@@ -2143,6 +2317,11 @@ fn plan_supply_from_seeds(
                         enemy_border_cells.insert(nidx);
                     } else {
                         blocked_by_non_enemy = true;
+                        if nc.faction_id != 0
+                            && transit_fids.is_some_and(|ids| ids.contains(&nc.faction_id))
+                        {
+                            allied_border_cells.push(nidx);
+                        }
                     }
                 }
             }
@@ -2189,6 +2368,29 @@ fn plan_supply_from_seeds(
                         })
                     });
                 }
+            }
+        }
+        if !supplied && !allied_border_cells.is_empty() {
+            if let Some(tids) = transit_fids {
+                let topo = topo_opt.get_or_insert_with(|| board.get_or_build_terrain_topology());
+                let sr_opt = (topo.has_sea && topo.sea_region_id.len() == board.cells.len())
+                    .then_some(topo.sea_region_id.as_slice());
+                supplied = has_allied_land_supply_with_cells(
+                    width,
+                    height,
+                    tids,
+                    &allied_border_cells,
+                    sr_opt,
+                    cell_at,
+                    |fid, sid| {
+                        let ports = cached_port_seas.entry(fid).or_insert_with(|| {
+                            collect_faction_port_seas_with_overrides(
+                                board, fid, &topo.sea_region_id, &overrides,
+                            )
+                        });
+                        ports.contains(&(fid, sid))
+                    },
+                );
             }
         }
 

@@ -1645,3 +1645,87 @@ fn joint_port_after_last_enemy_contact() {
         }
     }
 }
+
+#[test]
+fn allied_territory_grants_land_and_port_supply_transit() {
+    let mut terrain = vec![1; 2500];
+    // y=2 を海にする
+    terrain[100..150].fill(0);
+    let mut board = Board::from_terrain(50, 50, &terrain);
+    let put = |board: &mut Board, x: usize, y: usize, fid: u16, core: bool| {
+        let idx = board.idx(x, y);
+        board.cells[idx].faction_id = fid;
+        board.cells[idx].layers = u8::from(fid != 0);
+        board.cells[idx].set_core(core);
+        board.mark_chunk_dirty(x, y);
+    };
+    // 勢力1の孤立占領地 (2, 5) と経路外の中核 (8, 8)
+    put(&mut board, 2, 5, 1, false);
+    put(&mut board, 8, 8, 1, true);
+    // 同盟国(勢力2)の陸橋 (3, 5), (4, 5)
+    put(&mut board, 3, 5, 2, false);
+    put(&mut board, 4, 5, 2, false);
+
+    let mut sup = crate::board::SeaSupplySupport::new();
+    sup.insert((1, 0), vec![1, 2].into());
+    sup.insert((2, 0), vec![1, 2].into());
+    let topo = board.get_or_build_terrain_topology();
+    let wars = HashSet::new();
+
+    // 1. 同盟側も孤立している場合は補給なし（重ね塗り不可・supply_cut 扱い）
+    assert_eq!(
+        board.evaluate_supported_with_condition_and_ports_and_support(
+            2, 5, 1, ActionMode::Paint, 0, &CostConfig::default(), &GameRulesConfig::default(),
+            &[1], None, None, Some(&sup),
+        ),
+        Err(ActionError::RequiresSupply)
+    );
+    let clusters_cut = find_unsupplied_clusters_with_port_seas(
+        &board.cells, 50, 50, topo.as_ref(), &wars, None, Some(&sup), true,
+    );
+    assert!(clusters_cut.iter().any(|c| c.owner_faction_id == 1 && matches!(c.kind, UnsuppliedClusterKind::SupplyCut)));
+
+    // 2. 同盟国に中核 (5, 5) を置くと、同盟領土経由で補給あり（重ね塗り・隣接空き地塗り・supply_cut 解消）
+    put(&mut board, 5, 5, 2, true);
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            2, 5, 1, ActionMode::Paint, 0, &CostConfig::default(), &GameRulesConfig::default(),
+            &[1], None, None, Some(&sup),
+        )
+        .is_ok());
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            5, 6, 1, ActionMode::Paint, 0, &CostConfig::default(), &GameRulesConfig::default(),
+            &[1, 2], None, None, Some(&sup),
+        )
+        .is_ok());
+    let clusters_ok = find_unsupplied_clusters_with_port_seas(
+        &board.cells, 50, 50, topo.as_ref(), &wars, None, Some(&sup), true,
+    );
+    assert!(clusters_ok.is_empty());
+
+    // 3. 同盟中核を消し、対岸 (4, 1) に同盟中核港＋陸橋を沿岸 (4, 3) へ伸ばすと、同盟領土＋同盟港経由で補給あり
+    put(&mut board, 5, 5, 0, false);
+    put(&mut board, 4, 4, 2, false);
+    put(&mut board, 4, 3, 2, false);
+    put(&mut board, 4, 1, 2, true);
+    assert!(board
+        .evaluate_supported_with_condition_and_ports_and_support(
+            2, 5, 1, ActionMode::Paint, 0, &CostConfig::default(), &GameRulesConfig::default(),
+            &[1], None, None, Some(&sup),
+        )
+        .is_ok());
+    let clusters_port_ok = find_unsupplied_clusters_with_port_seas(
+        &board.cells, 50, 50, topo.as_ref(), &wars, None, Some(&sup), true,
+    );
+    assert!(clusters_port_ok.is_empty());
+
+    // 4. 支援情報なしなら再び補給不可
+    assert_eq!(
+        board.evaluate_supported_with_condition_and_ports_and_support(
+            2, 5, 1, ActionMode::Paint, 0, &CostConfig::default(), &GameRulesConfig::default(),
+            &[1], None, None, None,
+        ),
+        Err(ActionError::RequiresSupply)
+    );
+}

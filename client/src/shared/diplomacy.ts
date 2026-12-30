@@ -204,25 +204,9 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
   const alliances = d.alliances ?? [];
   const protectorates = d.protectorates ?? [];
   const campaigns = d.campaigns;
-  if ((alliances.length === 0 && protectorates.length === 0) || !campaigns || campaigns.length === 0 || d.wars.length === 0) {
+  if (alliances.length === 0 && protectorates.length === 0) {
     seaSupplySupportCache.set(d, undefined);
     return undefined;
-  }
-
-  const allianceByFaction = new Map<number, number>();
-  for (const a of alliances) {
-    for (const fid of a.members) {
-      allianceByFaction.set(fid, a.id);
-    }
-  }
-  const protById = new Map(protectorates.map(p => [p.id, p]));
-
-  const warsById = new Map<number, WarEntry[]>();
-  for (const w of d.wars) {
-    if (!w.war_id) continue;
-    const list = warsById.get(w.war_id);
-    if (list) list.push(w);
-    else warsById.set(w.war_id, [w]);
   }
 
   const byOwnerEnemy = new Map<string, Set<number>>();
@@ -236,7 +220,35 @@ export function resolveSeaSupplySupport(d: DiplomacyState): SeaSupplySupport | u
     for (const id of ids) set.add(id);
   };
 
-  for (const c of campaigns) {
+  // 0. 平時含む同盟・保護関係の領土経由補給グループ (owner:0)
+  for (const a of alliances) {
+    if (a.members.length < 2) continue;
+    for (const owner of a.members) addSupportPair(owner, 0, a.members);
+  }
+  for (const p of protectorates) {
+    addSupportPair(p.suzerain_faction_id, 0, [p.suzerain_faction_id, p.protectorate_faction_id]);
+    addSupportPair(p.protectorate_faction_id, 0, [p.suzerain_faction_id, p.protectorate_faction_id]);
+  }
+
+  const allianceByFaction = new Map<number, number>();
+  for (const a of alliances) {
+    for (const fid of a.members) {
+      allianceByFaction.set(fid, a.id);
+    }
+  }
+  const protById = new Map(protectorates.map(p => [p.id, p]));
+
+  const warsById = new Map<number, WarEntry[]>();
+  if (campaigns && campaigns.length > 0 && d.wars.length > 0) {
+    for (const w of d.wars) {
+      if (!w.war_id) continue;
+      const list = warsById.get(w.war_id);
+      if (list) list.push(w);
+      else warsById.set(w.war_id, [w]);
+    }
+  }
+
+  for (const c of campaigns ?? []) {
     const pairs = warsById.get(c.id);
     if (!pairs || pairs.length === 0) continue;
 

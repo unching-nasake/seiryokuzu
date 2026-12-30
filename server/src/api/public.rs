@@ -1601,6 +1601,8 @@ pub async fn get_board_cell(
                 } else {
                     None
                 };
+                let support_for_transit_check = support_opt.clone();
+                let enemy_fids_for_transit = enemy_fids.clone();
                 let wars = enemy_fids.iter().map(|&enemy| crate::board::war_pair_u16(faction_id, enemy)).collect();
                 let state_bg = Arc::clone(&state);
                 let enc_req = rules_cfg.encirclement_capture_ticks;
@@ -1688,11 +1690,21 @@ pub async fn get_board_cell(
                         cost_bg.encirclement_attack_discount_pct > 0,
                         |topo_ref| {
                             // 非中核・非接続・沿岸マスで実際に海上補給確認が必要なときだけ港海域を取得する
-                            let port_factions = crate::board::collect_sea_supply_factions(
+                            let mut port_factions = crate::board::collect_sea_supply_factions(
                                 faction_id,
                                 &enemy_fids,
                                 support_opt.as_ref(),
                             );
+                            if let Some(transit) = crate::board::allied_transit_factions(
+                                faction_id,
+                                support_opt.as_ref(),
+                            ) {
+                                for &tfid in transit {
+                                    if tfid != 0 && !port_factions.contains(&tfid) {
+                                        port_factions.push(tfid);
+                                    }
+                                }
+                            }
                             let board = state_bg.board.read();
                             state_bg.get_or_build_factions_port_seas(
                                 &board,
@@ -1750,7 +1762,64 @@ pub async fn get_board_cell(
                 })
                 .await;
                 match detail_res {
-                    Ok(Some((u, no_port, old_core, st_str, st_el, st_lim, synced_enc))) => {
+                    Ok(Some((u, no_port, old_core, mut st_str, mut st_el, mut st_lim, mut synced_enc))) => {
+                        // 補給切れ候補のときのみ平時含む同盟・保護関係の領土経由補給を遅延照会する
+                        if st_str == "supply_cut" && faction_id != 0 {
+                            match crate::db::support::for_faction_transit(&state.pool, season_id, faction_id).await {
+                                Ok(Some(transit)) => {
+                                    let mut sup_with_transit = support_for_transit_check.unwrap_or_default();
+                                    sup_with_transit.insert((faction_id, 0), transit.clone());
+                                    let mut port_factions = crate::board::collect_sea_supply_factions(
+                                        faction_id,
+                                        &enemy_fids_for_transit,
+                                        Some(&sup_with_transit),
+                                    );
+                                    for &tfid in transit.iter() {
+                                        if tfid != 0 && !port_factions.contains(&tfid) {
+                                            port_factions.push(tfid);
+                                        }
+                                    }
+                                    let state_tr = Arc::clone(&state);
+                                    let enemy_fids_tr = enemy_fids_for_transit.clone();
+                                    let recheck = tokio::task::spawn_blocking(move || {
+                                        let board = state_tr.board.read();
+                                        let topo = board.get_or_build_terrain_topology();
+                                        crate::board::inspect_cell_supply_status_on_snapshot(
+                                            &board.cells,
+                                            board.width,
+                                            board.height,
+                                            &board.cell_encirclement,
+                                            topo.as_ref(),
+                                            ux,
+                                            uy,
+                                            faction_id,
+                                            &enemy_fids_tr,
+                                            enc_req,
+                                            sc_req,
+                                            cost_bg.encirclement_attack_discount_pct > 0,
+                                            |topo_ref| {
+                                                state_tr.get_or_build_factions_port_seas(
+                                                    &board,
+                                                    season_id,
+                                                    map_gen,
+                                                    topo_ref,
+                                                    &port_factions,
+                                                )
+                                            },
+                                            Some(&sup_with_transit),
+                                        )
+                                    }).await;
+                                    if let Ok(crate::board::CellSupplyStatus::Normal) = recheck {
+                                        st_str = "normal";
+                                        st_el = 0;
+                                        st_lim = 0;
+                                        synced_enc = Some(serde_json::Value::Null);
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(e) => return api_internal_err("マス詳細用同盟領土補給情報の取得失敗", e),
+                            }
+                        }
                         // 港キャッシュは現盤面を参照する。外交取得前から診断完了まで同じ版だけを返す。
                         if versions(&state) != detail_version || state.current_season_id() != season_id
                             || state.map_generation.load(std::sync::atomic::Ordering::Acquire) != map_gen

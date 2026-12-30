@@ -674,7 +674,8 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
         }
         snap = snap2;
         const encCache = getEncirclementCache(bw, bh);
-        const isSuppliedAdj =
+        const supportMap = msg.seaSupplySupport ?? seaSupplySupport;
+        let isSuppliedAdj =
           snap.adjacent &&
           hasSuppliedAdjacentFaction(
             scanCells,
@@ -686,14 +687,36 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             bh,
             undefined,
             undefined,
-            msg.seaSupplySupport ?? seaSupplySupport
+            supportMap
           );
+        if (!isSuppliedAdj && allies?.length) {
+          for (const aid of allies) {
+            if (
+              aid > 0 &&
+              hasSuppliedAdjacentFaction(
+                scanCells,
+                bw,
+                x,
+                y,
+                aid,
+                encCache,
+                bh,
+                undefined,
+                undefined,
+                supportMap
+              )
+            ) {
+              isSuppliedAdj = true;
+              break;
+            }
+          }
+        }
         isEnclave = !isSuppliedAdj && hasAnyFactionCell(scanCells, bw, bh, myFactionId);
         if (!isEnclave) {
           actionLabel = '空き地を塗る';
         } else {
-          // 飛び地塗りは自勢力の中核連結港と同じ海域に接する沿岸のみ許可（同盟国港・孤立港は対象外）
-          const hasOwnSeaSupply = hasOwnCoreConnectedSeaSupply(
+          // 飛び地塗りは自勢力または支援対象同盟の中核連結港と同じ海域に接する沿岸のみ許可
+          let hasSeaSupply = hasOwnCoreConnectedSeaSupply(
             scanCells,
             bw,
             x,
@@ -702,10 +725,21 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             encCache,
             bh
           );
-          if (!hasOwnSeaSupply) {
+          if (!hasSeaSupply && allies?.length) {
+            for (const aid of allies) {
+              if (
+                aid > 0 &&
+                hasOwnCoreConnectedSeaSupply(scanCells, bw, x, y, aid, encCache, bh)
+              ) {
+                hasSeaSupply = true;
+                break;
+              }
+            }
+          }
+          if (!hasSeaSupply) {
             canClaimNeutral = false;
             blockedHelp = 'supply';
-            blockedReason = '自領に隣接または自勢力港からの海上補給が必要です';
+            blockedReason = '自領・同盟領に隣接または発進港からの海上補給が必要です';
           } else {
             actionLabel = '空き地を塗る（海上補給）';
           }
@@ -753,7 +787,7 @@ function inspectCell(msg: InspectMsg): InspectCellResult {
             undefined,
             inspectUnsuppliedKeys(cache, owner),
             undefined,
-            seaSupplySupport
+            msg.seaSupplySupport ?? seaSupplySupport
           )
         ) {
           blockedHelp = 'supply';
