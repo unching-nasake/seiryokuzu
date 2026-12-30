@@ -6,7 +6,7 @@ import { baseParams, setCell } from '../src/shared/multiPaint.testHelpers'
 
 const now = () => performance.now()
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
-const host = document.querySelector('main')
+const root = document.querySelector('main')
 const noop = () => {}
 const ref = current => ({ current })
 
@@ -35,9 +35,12 @@ function fixture(name) {
   return { buffers, cells, state }
 }
 
-function mount(name, cancel) {
+function mount(name, method, switchAfter) {
+  const cancel = Boolean(switchAfter)
+  const host = document.createElement('section')
+  root.append(host)
   const { buffers, cells, state } = fixture(name)
-  const worker = new Worker(new URL('../src/workers/logic.worker.ts', import.meta.url), { type:'module' })
+  const worker = new Worker(new URL('../src/workers/logic.worker.ts', import.meta.url), { type:'module', name:method })
   worker.postMessage({ type:'init', boardWidth:1000, boardHeight:500, skipInitialLabels:true,
     rawCellsBuffer:buffers.rawCellsBuffer, ctrlBuffer:buffers.ctrlBuffer })
   let controller, sent, receive, reject
@@ -45,7 +48,10 @@ function mount(name, cancel) {
   const deps = {
     user:state.user, actionMode:0, seasonPhase:'active', stateRef:ref(state),
     logicWorkerRef:ref({ postMessage(msg, transfer) {
-      if (msg.type === 'planMultiSelect') sent = now()
+      if (msg.type === 'planMultiSelect') {
+        if (cancel && msg.cells instanceof Int32Array) msg.switchAfter = switchAfter
+        sent = now()
+      }
       worker.postMessage(msg, transfer)
     }}),
     buffersRef:ref(buffers), boardSyncedRef:ref(true), wsConnectedRef:ref(true),
@@ -71,7 +77,7 @@ function mount(name, cancel) {
     if (cancel && type === 'switchSelection') {
       switched = now()
       controller.clearMultiSelectCells()
-      controller.addMultiSelectCells(cells.slice(99000,99016))
+      controller.addMultiSelectCells(name === 'coast' ? cells.slice(0,16) : cells.slice(99000,99016))
       return
     }
     if (cancel && type === 'cancelled' && switched !== undefined) {
@@ -84,7 +90,7 @@ function mount(name, cancel) {
     if (!controller.applyMultiSelectPlanResult(requestId, plan)) return reject(Error('stale'))
     receive({ arrival, received, stats, plan })
   }
-  return Object.assign(async () => {
+  return Object.assign(async (compare) => {
     switched = cancelled = undefined
     const result = new Promise((resolve, fail) => { receive = resolve; reject = fail })
     // 同じ内容の新世代でスナップショットのヒットを除く。
@@ -100,12 +106,12 @@ function mount(name, cancel) {
     const visible = now()
     if (cancel) {
       if (cancelled === undefined || plan.executable.length !== 16) throw Error('cancel')
-      return { name, cancelled, switchToDisplay:visible-switched }
+      return { plan:compare ? plan : null, cancelled, switchToDisplay:visible-switched }
     }
     if (plan.executable.length !== count || !plan.insufficientAp) throw Error(name)
     const wall = s.end - s.begin
     return {
-      name, count, ap:plan.totalCostAp, executed:plan.executable.length,
+      plan:compare ? plan : null, count, ap:plan.totalCostAp, executed:plan.executable.length,
       sab:buffers.sabEnabled, total:visible-start, beforePack:window.packStart-start,
       pack:sent-window.packStart,
       acquire:s.acquire, copy:s.copy, index:s.index, fields:s.fields, field:s.field,
@@ -113,19 +119,42 @@ function mount(name, cancel) {
       wait:wall-s.active, slices:s.slices, longest:s.longest,
       transport:arrival-sent-wall, decode:received-arrival, ui:visible-received,
     }
-  }, { close: () => worker.terminate() })
+  }, { close() {
+    worker.terminate()
+    render(null, host)
+    host.remove()
+  } })
 }
 
 window.run = async (n = 30) => {
   const rows = []
   const cancel = import.meta.env.MODE === 'cancel'
-  for (const name of cancel ? ['core'] : ['core','coast','allies','small']) {
-    const sample = mount(name, cancel)
+  const cases = cancel
+    ? [['core',24], ['core',110], ['coast',24]]
+    : [['core'], ['coast'], ['allies'], ['small']]
+  for (const [name, switchAfter] of cases) {
+    const methods = ['timer','channel']
+    const samples = methods.map(method => mount(name, method, switchAfter))
     try {
-      for (let i = 0; i <= n; i++) rows.push({ i, ...await sample() })
+      for (let i = 0; i <= n; i++) {
+        const results = []
+        // 各組の先行方式を交替し、同時実行による競合を避ける。
+        for (const j of i % 2 ? [1,0] : [0,1]) {
+          const result = await samples[j](i === 0)
+          results[j] = result
+        }
+        const [a,b] = results
+        if (a.slices !== b.slices || a.ap !== b.ap ||
+            (i === 0 && JSON.stringify(a.plan) !== JSON.stringify(b.plan))) {
+          throw Error('結果不一致 ' + name)
+        }
+        for (const [j, result] of results.entries()) {
+          delete result.plan
+          rows.push({ i, name:[name, switchAfter, methods[j]].filter(Boolean).join('-'), ...result })
+        }
+      }
     } finally {
-      sample.close()
-      render(null, host)
+      for (const sample of samples) sample.close()
     }
   }
   return rows

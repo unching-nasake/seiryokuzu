@@ -18,6 +18,15 @@ function probe(cancel) {
         replace('field = new Uint16Array(width * height);', 'const started = performance.now(); field = new Uint16Array(width * height);')
         replace('field[k] = best;\n        }\n      }', '$& self.stats.field += performance.now()-started; self.stats.fields++;')
       } else if (id.endsWith('/logic.worker.ts')) {
+        source = `import { createResumeQueue } from '../../bench/resume.js'
+          const queue = createResumeQueue()
+          ` + source
+        replace('function clearMultiPlanRetry(): void {', '$& queue.clear();')
+        replace('multiPlanRetryTimer = setTimeout(resume, 0) as unknown as number;', `
+          if (self.name === 'channel') queue.enqueue(resume);
+          else { $& }
+        `)
+        replace("} else if (next.value.status === 'ok') {", '$& queue.clear();')
         replace('const readable = acquireReadableCells(rawCells, expectedBytes);',
           'const a = performance.now(); $& self.stats.acquire = performance.now()-a;')
         replace('const scanCells = split ? readable.slice() : readable;',
@@ -27,7 +36,7 @@ function probe(cancel) {
             begin: performance.now() };
           $&`)
         const notify = cancel
-          ? "if (s.slices === 24) self.postMessage({ type:'switchSelection' });"
+          ? "if (s.slices === msg.switchAfter) self.postMessage({ type:'switchSelection' });"
           : ''
         replace('let next = job.next();', notify + 'const start = performance.now(); $&')
         if (cancel) {
