@@ -75,19 +75,24 @@ it('分離沿岸の同点と距離を従来計画と照合し、AP不足の10万
     setCell(board, width, x, y, {});
     return { x,y };
   });
-  const run = (n:number, indexed:boolean) => {
+  const run = (n:number, indexed:boolean, mixed = false) => {
     const start = performance.now();
     const d = planDistances(board,width,height,new LogicChunkIndex(),n);
     const stats = { evaluations:0 };
-    const job = planMultiSelectChunks(board,width,cells.slice(0,n),
+    const selection = cells.slice(0,n);
+    if (mixed) selection[n-1] = { x:0, y:0 };
+    const job = planMultiSelectChunks(board,width,selection,
       baseParams({ availableAp:0, initialCoreRemaining:0 }),d.owned,d.core,height,indexed,stats);
     let res = job.next();
     while (!res.done) res = job.next();
     console.log('coast', n, indexed, stats.evaluations, performance.now()-start);
-    expect(stats.evaluations).toBe(indexed ? 2*n : n*(n+1)/2);
+    const claims = mixed ? n-1 : n;
+    expect(stats.evaluations).toBe(indexed ? 2*claims : claims*(claims+1)/2);
     expect(res.value.executable.length).toBe(n);
     return res.value;
   };
+  expect(run(1000,true,true)).toEqual(run(1000,false,true));
+  expect(run(100000,true,true).insufficientAp).toBe(true);
   expect(run(1000,true)).toEqual(run(1000,false));
   for (const n of [10000,50000,100000]) expect(run(n,true).insufficientAp).toBe(true);
 }, 60000);

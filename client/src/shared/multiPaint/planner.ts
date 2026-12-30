@@ -1886,7 +1886,8 @@ export function* planMultiSelectChunks(
   const warMap = new Map<number, { cellCount: number; totalCostAp: number }>();
 
   // 敵地を含むと開戦・港・支援国が手ごとに変わるため従来の再判定を使う。
-  const indexed = useIndex && candCount >= 128 && remainingClaimIndices.length === candCount;
+  const indexed = useIndex && remainingClaimIndices.length >= 128 &&
+    candidates.every(c => c.kind === 'claim' || c.kind === 'reinforce');
   let bridges: BridgeIndex | undefined;
   let radius = 4;
   let iterations = 0;
@@ -2177,7 +2178,8 @@ export function* planMultiSelectChunks(
     const portsBefore = virtualCorePortSeas.size;
     const emptyBefore = virtualOwnedCoords.length === 0 && bridges && getBaseNearestDist(chosen) < 0;
     updateVirtualStateAfterStep(chosen, ally);
-    if (bridges) {
+    // 重ね塗りは所有者も距離も変えない。同盟領を自領として登録しない。
+    if (bridges && chosen.kind === 'claim') {
       if (portsBefore !== virtualCorePortSeas.size || prevCoreLen !== virtualCoreCoords.length || emptyBefore) {
         bridges = undefined;
       } else {
