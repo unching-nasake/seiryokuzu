@@ -1341,16 +1341,23 @@ impl Board {
                 }
                 if cell.faction_id == 0 {
                     // 空き地塗り: 補給済み自領・支援対象同盟領への隣接・設立直後1マス目・自勢力/支援対象同盟の中核連結港からの海上補給を許可
-                    let is_adjacent = supply_priority(ids, faction_id).any(|id| {
-                        let ps = (id == faction_id).then_some(own_port_seas).flatten();
-                        self.has_supplied_adjacent_faction_with_support(
-                            x,
-                            y,
-                            id,
-                            ps,
-                            sea_supply_support,
-                        )
-                    });
+                    let is_adjacent = self.has_supplied_adjacent_faction_with_support(
+                        x,
+                        y,
+                        faction_id,
+                        own_port_seas,
+                        sea_supply_support,
+                    ) || supply_priority(ids, faction_id)
+                        .filter(|&id| id != faction_id)
+                        .any(|id| {
+                            self.has_supplied_adjacent_faction_with_support(
+                                x,
+                                y,
+                                id,
+                                None,
+                                sea_supply_support,
+                            )
+                        });
                     let has_territory = if is_adjacent {
                         true
                     } else {
@@ -1358,10 +1365,10 @@ impl Board {
                     };
                     if !is_adjacent
                         && has_territory
-                        && !supply_priority(ids, faction_id).any(|id| {
-                            let ps = (id == faction_id).then_some(own_port_seas).flatten();
-                            self.has_neutral_sea_supply(x, y, id, ps)
-                        })
+                        && !(self.has_neutral_sea_supply(x, y, faction_id, own_port_seas)
+                            || supply_priority(ids, faction_id)
+                                .filter(|&id| id != faction_id)
+                                .any(|id| self.has_neutral_sea_supply(x, y, id, None)))
                     {
                         return Err(ActionError::NeutralRequiresAdjacencyOrSupply);
                     }
