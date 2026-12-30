@@ -94,6 +94,8 @@ export interface FactionModalProps {
   onJoinRequestResolved?: (applicantUserId: number, requestId: number) => void;
   onStartCessionEdit?: (direction: CessionDirection) => void;
   onStartAbandonEdit?: () => void;
+  cessionBusy?: boolean;
+  cessionResponseId?: number | null;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -156,6 +158,8 @@ export function FactionModal({
   onJoinRequestResolved,
   onStartCessionEdit,
   onStartAbandonEdit,
+  cessionBusy = false,
+  cessionResponseId,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -1074,6 +1078,8 @@ export function FactionModal({
                 isPhaseLocked={isPhaseLocked}
                 onStartCessionEdit={onStartCessionEdit}
                 timelapseMode={timelapseMode}
+                cessionBusy={cessionBusy}
+                cessionResponseId={cessionResponseId}
                 onInspectCession={onInspectCession}
                 onCancelCessionPreview={onCancelCessionPreview}
                 onRequestRespondCession={onRequestRespondCession}

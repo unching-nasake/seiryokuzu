@@ -344,7 +344,9 @@ export function useCessionController({
   const ceasefirePickActiveRef = useRef<boolean>(false);
   ceasefirePickActiveRef.current = ceasefirePick !== null;
 
-  const [cessionBusy, setCessionBusy] = useState<boolean>(false);
+  const [cessionResponseId, setCessionResponseId] = useState<number | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const cessionBusy = submitting || cessionResponseId !== null;
   const cessionBusyRef = useRef<boolean>(false);
   const scratchRawCacheRef = useRef<RawSnapshot | null>(null);
   const readRawCellsSnapshot = useCallback(
@@ -360,12 +362,14 @@ export function useCessionController({
   }
   const cessionIsAnnexationRef = useRef<boolean>(false);
   const cessionFetchGuardRef = useRef(new CessionProposalFetchGuard());
+  const responseFetch = useRef<AbortController | null>(null);
   const diplomacyRef = useRef(diplomacy);
   diplomacyRef.current = diplomacy;
   const prevProposalIdsRef = useRef<Set<number> | null>(null);
 
   // マップ確認と回答確認は同じ画面を更新するため、画面離脱時は両方の取得を失効させる。
   const cancelPendingCessionPreview = useCallback(() => {
+    responseFetch.current?.abort();
     cessionFetchGuardRef.current.invalidateAll();
   }, []);
 
@@ -423,7 +427,7 @@ export function useCessionController({
 
   const resetCessionState = useCallback((opts?: { notifyCeasefireCancel?: boolean }) => {
     const pendingPick = opts?.notifyCeasefireCancel ? ceasefirePickRef.current : null;
-    cessionFetchGuardRef.current.invalidateAll();
+    cancelPendingCessionPreview();
     draftOwner.current = null;
     ceasefirePickRef.current = null;
     ceasefirePickActiveRef.current = false;
@@ -451,7 +455,7 @@ export function useCessionController({
     if (pendingPick) {
       pendingPick.onCancel();
     }
-  }, [requestOverlayRedraw]);
+  }, [cancelPendingCessionPreview, requestOverlayRedraw]);
   resetCessionStateRef.current = resetCessionState;
 
   const exitCessionMode = useCallback(
@@ -960,19 +964,31 @@ export function useCessionController({
         proposal.to_faction_id,
       ]);
       cessionBusyRef.current = true;
-      setCessionBusy(true);
-      if (accept) {
-        try {
-          const detail = await api.getCessionProposal(proposal.id);
-          const latest = currentOfficer();
-          if (
-            !latest ||
-            !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen, [
-              detail.from_faction_id,
-              detail.to_faction_id,
-            ])
-          ) return;
-          const detailDir = normalizeCessionDirection(detail.direction ?? dir);
+      setCessionResponseId(proposal.id);
+      const controller = new AbortController();
+      responseFetch.current = controller;
+      const checkResponse = (detail?: CessionProposalDetail) => {
+        if (controller.signal.aborted || unmountedRef.current) return null;
+        const latest = currentOfficer();
+        if (!latest) {
+          if (sameCessionViewer(curUser, stateRef.current.user)) {
+            addToast('割譲の操作権限が変更されました', 'error');
+          }
+          return null;
+        }
+        if (!cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen,
+          detail && [detail.from_faction_id, detail.to_faction_id])) {
+          addToast('割譲の状況が変わりました。一覧を確認してください', 'info');
+          return null;
+        }
+        return latest;
+      };
+      try {
+        const detail = await api.getCessionProposal(proposal.id, controller.signal);
+        const latest = checkResponse(detail);
+        if (!latest) return;
+        const detailDir = normalizeCessionDirection(detail.direction ?? dir);
+        if (accept) {
           const detailIsReq = detailDir === 'request';
           if (
             !canAcceptCession(
@@ -1044,29 +1060,8 @@ export function useCessionController({
                 ? Math.min(0, detail.from_points)
                 : null,
           });
-        } catch (err) {
-          if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
-          addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
-          void forceRefreshMetadataRef.current();
-        } finally {
-          cessionBusyRef.current = false;
-          if (!unmountedRef.current) {
-            setCessionBusy(false);
-          }
+          return;
         }
-        return;
-      }
-      try {
-        const detail = await api.getCessionProposal(proposal.id);
-        const latest = currentOfficer();
-        if (
-          !latest ||
-          !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen, [
-            detail.from_faction_id,
-            detail.to_faction_id,
-          ])
-        ) return;
-        const detailDir = normalizeCessionDirection(detail.direction ?? dir);
         if (cessionPreviewRef.current?.id === proposal.id) {
           cessionPreviewRef.current = detail;
           setCessionPreview(detail);
@@ -1085,13 +1080,14 @@ export function useCessionController({
           isExpired: detail.active_cell_count === 0,
         });
       } catch (err) {
-        if (!currentOfficer() || !cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen)) return;
+        if (!checkResponse()) return;
         addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
         void forceRefreshMetadataRef.current();
       } finally {
+        responseFetch.current = null;
         cessionBusyRef.current = false;
         if (!unmountedRef.current) {
-          setCessionBusy(false);
+          setCessionResponseId(null);
         }
       }
     },
@@ -1104,7 +1100,7 @@ export function useCessionController({
       const owner = stateRef.current.user;
       const isRequest = normalizeCessionDirection(direction) === 'request';
       cessionBusyRef.current = true;
-      setCessionBusy(true);
+      setSubmitting(true);
       try {
         if (!owner) return;
         cessionFetchGuardRef.current.invalidateAll();
@@ -1131,7 +1127,7 @@ export function useCessionController({
       } finally {
         cessionBusyRef.current = false;
         if (!unmountedRef.current) {
-          setCessionBusy(false);
+          setSubmitting(false);
         }
       }
     },
@@ -1181,7 +1177,7 @@ export function useCessionController({
       return false;
     };
     cessionBusyRef.current = true;
-    setCessionBusy(true);
+    setSubmitting(true);
     try {
       if (confirmTarget.kind === 'propose') {
         const curUser = stateRef.current.user;
@@ -1316,7 +1312,7 @@ export function useCessionController({
     } finally {
       cessionBusyRef.current = false;
       if (!unmountedRef.current) {
-        setCessionBusy(false);
+        setSubmitting(false);
       }
     }
   }, [
@@ -1514,6 +1510,7 @@ export function useCessionController({
     setCessionPreview,
     cessionPreviewRef,
     cessionBusy,
+    cessionResponseId,
     cessionBusyRef,
     cessionConfirm: checking ? { ...cessionConfirm, checking } : cessionConfirm,
     openCessionProposeConfirm: (draft: Omit<Extract<CessionConfirmState, { kind: 'propose' }>, 'owner'>) => {

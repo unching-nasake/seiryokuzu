@@ -842,6 +842,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setCessionPreview,
     cessionPreviewRef,
     cessionBusy,
+    cessionResponseId,
     cessionBusyRef,
     cessionConfirm,
     setCessionConfirm,
@@ -2804,6 +2805,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         cessionConfirm={cessionConfirm}
         setCessionConfirm={setCessionConfirm}
         cessionBusy={cessionBusy}
+        cessionResponseId={cessionResponseId}
         abandon={{
           confirmOpen: abandonPreviewOpen,
           preview: abandonPreview,

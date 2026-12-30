@@ -76,6 +76,8 @@ export interface NotificationsModalProps {
   onCeasefireResponded?: (fromFactionId: number, accept: boolean, proposalId: number) => void;
   onOpenAlliance: () => void;
   onOpenPoints?: () => void;
+  cessionBusy?: boolean;
+  cessionResponseId?: number | null;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -121,6 +123,8 @@ export function NotificationsModal({
   onCeasefireResponded,
   onOpenAlliance,
   onOpenPoints,
+  cessionBusy = false,
+  cessionResponseId,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -817,18 +821,19 @@ export function NotificationsModal({
                         {p.core_count > 0 ? `（うち中核 ${p.core_count.toLocaleString()}マス）` : ''}
                         {isRequest ? 'の割譲要求が届いています' : 'の割譲提案が届いています'}
                       </span>
+                      {cessionResponseId === p.id && <span role="status">割譲内容を確認中…</span>}
                     </div>
                     <div class="notif-card-actions">
                       <button
                         class="btn btn-sm btn-primary"
-                        disabled={busy}
+                        disabled={busy || cessionBusy}
                         onClick={() => onInspectCession?.(p.id)}
                       >
                         マップで確認
                       </button>
                       <button
                         class={`btn btn-sm ${isAnnex || isRequest ? 'btn-danger' : ''}`}
-                        disabled={busy || isPhaseLocked || !canAcceptThis}
+                        disabled={busy || cessionBusy || isPhaseLocked || !canAcceptThis}
                         title={
                           !canManageCession
                             ? '勢力主または副主権限が必要です'
@@ -842,7 +847,7 @@ export function NotificationsModal({
                       </button>
                       <button
                         class="btn btn-sm"
-                        disabled={busy || isPhaseLocked || !canManageCession}
+                        disabled={busy || cessionBusy || isPhaseLocked || !canManageCession}
                         onClick={() => onRequestRespondCession?.(p, false)}
                       >
                         却下

@@ -783,8 +783,8 @@ export const api = {
       method: 'POST',
       headers: confirmedHeaders(actor),
     }),
-  getCessionProposal: (proposalId: number) =>
-    request<CessionProposalDetail>(`/api/diplomacy/cession/${proposalId}`),
+  getCessionProposal: (proposalId: number, signal?: AbortSignal) =>
+    request<CessionProposalDetail>(`/api/diplomacy/cession/${proposalId}`, { signal }),
   proposeCession: (payload: {
     target_faction_id: number;
     mode: CessionMode;

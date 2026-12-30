@@ -143,6 +143,7 @@ export function DiplomacyTab({ season }: { season: SeasonStatus }) {
         </HelpComparison>
         <Flow steps={['併合　A が全領土を譲る', '全員が B に移籍', 'A は消滅']} />
         <p>一部を譲るときは、元の勢力に最低1領土・1中核を残します。</p>
+        <p>「承認」を押すと最新の割譲内容を取得します。確認画面で確定するまで割譲は成立しません。マップで確認した内容が変わった場合は、更新後の範囲を確認して再度「承認」を押してください。</p>
         <Details label="提案件数・対象範囲・マス状態の細則">
           <ul class="help-list">
             <li>

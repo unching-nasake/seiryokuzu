@@ -785,6 +785,7 @@ export function CessionPreviewBar({
         </span>
       </div>
 
+      {busy && <div role="status">割譲を処理中…</div>}
       {detail.active_cell_count === 0 && (
         <div class="cession-inline-alert">
           ※ 対象の領土が現在すべて失われているため承認できません。「失効として取消」で整理できます（クールダウンは発生しません）。

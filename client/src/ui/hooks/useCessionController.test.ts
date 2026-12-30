@@ -292,6 +292,30 @@ it('別の割譲提案の取り下げを選んだら、先行する地図の取�
   }
 });
 
+it('承認の詳細取得中は再送せず、提案失効を通知して再操作できる', async () => {
+  const { ctrl, addToast } = setupCessionController();
+  const get = vi.spyOn(api, 'getCessionProposal').mockResolvedValue(detail);
+  try {
+    const pending = ctrl.handleRespondCessionDirect(proposal, true);
+    expect(setupCessionController(true).ctrl).toMatchObject({
+      cessionBusy: true, cessionResponseId: proposal.id,
+    });
+    const duplicate = ctrl.handleRespondCessionDirect(proposal, true);
+    expect(get).toHaveBeenCalledOnce();
+    ctrl.invalidateCessionProposal(proposal.id);
+    await Promise.all([pending, duplicate]);
+    expect(ctrl.setCessionConfirm).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('割譲'), 'info');
+    expect(setupCessionController(true).ctrl).toMatchObject({
+      cessionBusy: false, cessionResponseId: null,
+    });
+    await ctrl.handleRespondCessionDirect(proposal, true);
+    expect(ctrl.setCessionConfirm).toHaveBeenCalledOnce();
+  } finally {
+    get.mockRestore();
+  }
+});
+
 it.each([true, false])('割譲の回答元を離れた後に確認画面を開かない（承認=%s）', async accept => {
   const { ctrl, addToast, forceRefreshMetadata } = setupCessionController();
   const get = vi.spyOn(api, 'getCessionProposal')
@@ -302,6 +326,7 @@ it.each([true, false])('割譲の回答元を離れた後に確認画面を開�
       const pending = ctrl.handleRespondCessionDirect(proposal, accept);
       ctrl.cancelPendingCessionPreview();
       await pending;
+      expect(get.mock.calls[i][1]?.aborted).toBe(true);
       expect(ctrl.cessionBusyRef.current).toBe(false);
     }
     expect(get).toHaveBeenCalledTimes(2);

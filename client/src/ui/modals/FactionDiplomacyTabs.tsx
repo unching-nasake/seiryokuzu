@@ -479,6 +479,8 @@ export interface FactionCessionTabProps {
   isPhaseLocked: boolean;
   onStartCessionEdit?: (direction: CessionDirection) => void;
   timelapseMode?: boolean;
+  cessionBusy?: boolean;
+  cessionResponseId?: number | null;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -494,15 +496,18 @@ export function FactionCessionTab({
   outgoingCessions,
   isLeader,
   isVice,
-  busy,
+  busy: modalBusy,
   isPhaseLocked,
   onStartCessionEdit,
   timelapseMode = false,
+  cessionBusy = false,
+  cessionResponseId,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
   onCancelCession,
 }: FactionCessionTabProps) {
+  const busy = modalBusy || cessionBusy;
   useEffect(() => {
     return () => {
       onCancelCessionPreview?.();
@@ -642,6 +647,7 @@ export function FactionCessionTab({
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', maxWidth: '100%', minWidth: 0 }}>
+                {cessionResponseId === p.id && <span role="status">割譲内容を確認中…</span>}
                 <button
                   type="button"
                   class="btn btn-sm btn-primary"

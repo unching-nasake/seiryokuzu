@@ -162,6 +162,7 @@ export interface GameModalsHostProps {
   cessionConfirm: CessionConfirmState;
   setCessionConfirm: Dispatch<StateUpdater<CessionConfirmState>>;
   cessionBusy: boolean;
+  cessionResponseId: number | null;
   abandon?: {
     confirmOpen: boolean;
     preview: AbandonPreviewSummary | null;
@@ -382,6 +383,7 @@ export function GameModalsHost({
   cessionConfirm,
   setCessionConfirm,
   cessionBusy,
+  cessionResponseId,
   abandon,
   readCellOwnerAndTerrain,
   notifyInspectListeners,
@@ -605,6 +607,8 @@ export function GameModalsHost({
             onJoinRequestResolved={handleJoinRequestResolved}
             onStartCessionEdit={(dir) => startCessionEdit(dir)}
             onStartAbandonEdit={abandon?.onStartEdit}
+            cessionBusy={cessionBusy}
+            cessionResponseId={cessionResponseId}
             onInspectCession={(proposalId) => void inspectCessionProposal(proposalId)}
             onCancelCessionPreview={cancelPendingCessionPreview}
             onRequestRespondCession={(proposal, accept) =>
@@ -842,6 +846,8 @@ export function GameModalsHost({
           onCeasefireAcceptCancel={cancelSelfAcceptCeasefire}
           onCeasefireAcceptConfirmed={confirmSelfAcceptCeasefire}
           onCeasefireResponded={handleCeasefireResponded}
+          cessionBusy={cessionBusy}
+          cessionResponseId={cessionResponseId}
           onInspectCession={(proposalId) => void inspectCessionProposal(proposalId)}
           onCancelCessionPreview={cancelPendingCessionPreview}
           onRequestRespondCession={(proposal, accept) =>
