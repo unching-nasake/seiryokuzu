@@ -93,6 +93,40 @@ describe('MultiSelectBar', () => {
     return props;
   }
 
+  it.each([
+    { name: '既存領土1000マスを1層から3層へ', owned: 1000, claim: 0, seconds: 1149 },
+    { name: '既存領土と空き地の混在', owned: 1, claim: 1, seconds: 3 },
+    { name: '空き地1マスを3層へ', owned: 0, claim: 1, seconds: 2 },
+    { name: '既存領土1マスで所要時間0秒', owned: 1, claim: 0, seconds: 0 },
+  ])('塗りの見積に正の所要時間だけを表示する（$name）', ({ owned, claim, seconds }) => {
+    const selectedCount = owned + claim;
+    const executable = Array.from({ length: selectedCount }, (_, x) => ({
+      x, y: 0, key: x, order: x + 1,
+      kind: x < owned ? 'reinforce' as const : 'claim' as const,
+      startLayers: x < owned ? 1 : 0,
+      targetLayers: 3,
+      actionCount: x < owned ? 1 : 2,
+      costAp: 2, colorId: null, targetFactionId: 0, needsWarConfirm: false,
+      isEnclave: false, coreDistance: 0, coreDistanceAddedAp: 0,
+    }));
+    renderBar({
+      actionMode: 0, paletteOpen: false, selectedCount, maxCells: 1000,
+      targetLayers: 3, availableAp: 3000, paintMaxPerSec: 1, paintBurst: 1,
+      plan: {
+        executable, alreadySatisfied: [], skipped: [], targetLayers: 3,
+        totalActionCount: owned + claim * 2, totalCostAp: selectedCount * 2,
+        counts: { claim, reinforce: selectedCount, capture: 0, recolor: 0 },
+        insufficientAp: false, warTargets: [], enclaveCount: 0,
+        coreDistancePenaltyCount: 0, reorderedForAdjacency: false,
+      },
+    });
+    const text = container.textContent;
+    const actions = claim ? ` (計${owned + claim * 2}回)` : '';
+    expect(text).toContain(`実行 ${selectedCount}マス${actions} · 消費`);
+    if (seconds > 0) expect(text).toContain(`AP (約${seconds}秒)`);
+    else expect(text).not.toContain('秒)');
+  });
+
   it('塊選択ボタンからツールを切り替える', () => {
     const props = renderBar();
     container.findButtons().find(b => b.textContent.includes('塊選択'))!.click();

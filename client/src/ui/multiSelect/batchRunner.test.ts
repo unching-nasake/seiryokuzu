@@ -1677,6 +1677,49 @@ describe('batchRunner helpers', () => {
     expect(ctx.scheduleMultiSelectPlan).toHaveBeenCalled();
   });
 
+  it('新→旧→新接続で空き地3層は取得前に対応を確認し、旧接続でも通常の+1は送る', async () => {
+    const { ctx, plan, posted, addToast, buf } = createBatchFixture(msg => {
+      const layers = msg.reinforceFrom ? 3 : 1;
+      buf.rawCells.set([1, 1, layers, 0, 1], 8 * CELL_BYTES);
+      return { kind: 'ok', ap: 100 - layers, costAp: layers === 3 ? 2 : 1,
+        boardVersion: 20 + layers, appliedOwner: 1, appliedLayers: layers };
+    });
+    const run = async () => {
+      const pending = executeMultiSelectBatch(ctx, plan, { mode: 0, colorId: 0, approvedWarFactionIds: new Set() });
+      await vi.runAllTimersAsync();
+      await pending;
+    };
+    plan.executable.length = 1;
+    Object.assign(plan.executable[0], { startLayers: 0, targetLayers: 3, costAp: 3, firstStepCostAp: 1 });
+    Object.assign(plan, { targetLayers: 3, totalCostAp: 3 });
+    const identity = { wsGen: 1, wsConnSeq: 1, userId: 1, logoutId: 's', bulkReinforce: true };
+    ctx.wsSessionIdentityRef = { current: identity };
+    ctx.boardSyncConnSeqRef = { current: 2 };
+    await run(); // 再接続先の通知前。前接続の対応情報は無効
+    ctx.wsSessionIdentityRef.current = { ...identity, wsConnSeq: 2, bulkReinforce: undefined };
+    await run(); // 旧サーバー
+    expect(posted).toEqual([]);
+    expect(ctx.sentActionQueueRef.current).toHaveLength(0);
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('再読み込み'), 'error');
+
+    ctx.boardSyncConnSeqRef.current = 3;
+    ctx.wsSessionIdentityRef.current = { ...identity, wsConnSeq: 3 };
+    await run();
+    const actions = () => posted.filter(m => m.type === 'sendAction');
+    expect(actions().map(m => m.reinforceFrom)).toEqual([undefined, 1]);
+
+    ctx.boardSyncConnSeqRef.current = 4;
+    ctx.wsSessionIdentityRef.current = { ...identity, wsConnSeq: 4, bulkReinforce: undefined };
+    buf.rawCells.set([1, 1, 1, 0, 1], 8 * CELL_BYTES);
+    Object.assign(plan.executable[0], { kind: 'reinforce', startLayers: 1, targetLayers: 2, costAp: 1 });
+    Object.assign(plan, { targetLayers: null, totalCostAp: 1 });
+    await run();
+    expect(actions()).toHaveLength(3);
+    expect(actions()[2]).toMatchObject({ reinforceOnly: true, targetLayers: 2 });
+    expect(actions()[2].reinforceFrom).toBeUndefined();
+  });
+
   it('旧サーバーの形式非対応（不正なバイナリ形式）は初回拒否で後続送信を止め、安全条件を外した再送を行わず案内を出す', async () => {
     const { ctx, plan, posted, addToast } = createBatchFixture(() => ({
       kind: 'error', ap: 100, message: '不正なバイナリ形式',
@@ -1970,13 +2013,19 @@ describe('batchRunner helpers', () => {
   });
 
   it.each([
-    { appliedLayers: 2, expectRemoved: false, label: '確定直前に1層へ落ち補強後2層' },
-    { appliedLayers: 3, expectRemoved: true, label: '対照：補強後3層で目標到達' },
-  ])('タイムアウトなし・目標3層の補強（$label）', async ({ appliedLayers, expectRemoved }) => {
+    { start: 2, target: 3, appliedLayers: 2, expectRemoved: false, label: '確定直前に1層へ落ち補強後2層' },
+    { start: 2, target: 3, appliedLayers: 3, expectRemoved: true, label: '対照：補強後3層で目標到達' },
+    { start: 1, target: 100, appliedLayers: 100, expectRemoved: true, label: '1→100の一括強化' },
+    { start: 1, live: 99, target: 100, appliedLayers: 100, expectRemoved: true, label: '味方が99層まで強化' },
+    { start: 1, live: 99, target: 100, appliedLayers: 1, expectRemoved: false, lost: true, label: '送信後に奪取・奪還' },
+    { start: 99, target: 100, appliedLayers: 100, expectRemoved: true, label: '当初から残り1層' },
+  ])('タイムアウトなし・目標層の補強（$label）', async ({ start, target, appliedLayers, expectRemoved, live = start, lost = false }) => {
+    const cost = target - start;
+    const charge = target - live;
     const buf = createBoardBuffers(6, 6);
     const cellIdx = 1 * 6 + 2;
     buf.rawCells[cellIdx * CELL_BYTES + 0] = 1; // 陸地
-    buf.rawCells[cellIdx * CELL_BYTES + 2] = 2; // 送信時2層
+    buf.rawCells[cellIdx * CELL_BYTES + 2] = start;
     buf.rawCells[cellIdx * CELL_BYTES + 4] = 1; // 自勢力1
 
     const batchWaitersRef = { current: new Map<number, (o: BatchActionOutcome) => void>() };
@@ -1988,11 +2037,18 @@ describe('batchRunner helpers', () => {
           const waiter = batchWaitersRef.current.get(msg.actionId);
           if (waiter) {
             batchWaitersRef.current.delete(msg.actionId);
+            if (lost) {
+              buf.rawCells[cellIdx * CELL_BYTES + 4] = 2;
+              buf.rawCells[cellIdx * CELL_BYTES + 2] = 1;
+              buf.rawCells[cellIdx * CELL_BYTES + 4] = 1;
+              waiter({ kind: 'error', ap: 100, message: '層数が減りました。再見積もりしてください' });
+              return;
+            }
             // 確定直前に層数が変化した結果を通常の成功応答として返す
             waiter({
               kind: 'ok',
-              ap: 99,
-              costAp: 1,
+              ap: 100 - charge,
+              costAp: charge,
               boardVersion: 20,
               appliedOwner: 1,
               appliedLayers,
@@ -2019,7 +2075,7 @@ describe('batchRunner helpers', () => {
             tick_number: 1,
             next_tick_unix: 0,
             cost_config: DEFAULT_COST_CONFIG,
-            game_rules: { max_layers: 5 } as never,
+            game_rules: { max_layers: 100 } as never,
           } as never,
           actionMode: 0,
           selectedColorId: 1,
@@ -2029,6 +2085,8 @@ describe('batchRunner helpers', () => {
       wsConnectedRef: { current: true },
       boardSyncedRef: { current: true },
       wsGenRef: { current: 1 },
+      boardSyncConnSeqRef: { current: 1 },
+      wsSessionIdentityRef: { current: { wsGen: 1, wsConnSeq: 1, userId: 10, logoutId: 's', bulkReinforce: true } },
       timelapseModeRef: { current: false },
       unmountedRef: { current: false },
       multiSelectActiveRef: { current: true },
@@ -2060,9 +2118,9 @@ describe('batchRunner helpers', () => {
           y: 1,
           key: cellIdx,
           kind: 'reinforce',
-          startLayers: 2,
+          startLayers: start,
           colorId: null,
-          costAp: 1,
+          costAp: cost,
           targetFactionId: 1,
           needsWarConfirm: false,
           isEnclave: false,
@@ -2074,15 +2132,17 @@ describe('batchRunner helpers', () => {
       skipped: [],
       alreadySatisfied: [],
       warTargets: [],
-      totalCostAp: 1,
+      totalCostAp: cost,
       insufficientAp: false,
-      targetLayers: 3,
+      targetLayers: target,
       counts: { claim: 0, reinforce: 1, capture: 0, recolor: 0 },
       enclaveCount: 0,
       coreDistancePenaltyCount: 0,
       reorderedForAdjacency: false,
     };
 
+    // 見積もり確定後、送信前に味方が補強する。奪取・奪還はpostMessage受信後だけ許可。
+    buf.rawCells[cellIdx * CELL_BYTES + 2] = live;
     const runPromise = executeMultiSelectBatch(ctx, plan, {
       mode: 0,
       colorId: 1,
@@ -2095,6 +2155,12 @@ describe('batchRunner helpers', () => {
       (c) => (c[0] as { type?: string })?.type === 'sendAction'
     );
     expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0][0]).toMatchObject({ targetLayers: target, warMaxCostAp: charge, reinforceOnly: true });
+    expect(sendCalls[0][0].reinforceFrom).toBe(cost > 1 ? live : undefined);
+    if (lost) {
+      expect(ctx.addToast).toHaveBeenCalledWith(expect.stringContaining('再見積もり'), 'info');
+      expect(ctx.scheduleMultiSelectPlan).toHaveBeenCalled();
+    }
     if (expectRemoved) {
       expect(removeMultiSelectCells).toHaveBeenCalledWith([{ x: 2, y: 1 }]);
     } else {

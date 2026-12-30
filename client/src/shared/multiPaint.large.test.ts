@@ -1,9 +1,25 @@
 import { packSelection, unpackSelection } from './multiPaint/selectionTransfer';
 import { it, expect } from 'vitest';
-import { collectRectAddCells, planMultiSelectExecution } from './multiPaint';
+import { collectRectAddCells, iterateMultiSelectExecutionSteps, planMultiSelectExecution } from './multiPaint';
 import { baseParams, createLandBoard, setCell } from './multiPaint.testHelpers';
 import { LogicChunkIndex, planDistances } from '../workers/logicChunkIndex';
 import { planMultiSelectChunks } from './multiPaint/planner';
+
+it('10万マスの1→100は10万回の送信で990万層分を精算する', () => {
+  const board = createLandBoard(1000);
+  const cells = collectRectAddCells(0, 0, 999, 99, 1000, new Set(), 100_000).cells;
+  for (const { x, y } of cells) setCell(board, 1000, x, y, { factionId: 1, layers: 1, isCore: x === 0 });
+  const plan = planMultiSelectExecution(board, 1000, cells,
+    baseParams({ targetLayers: 100, maxLayers: 100, availableAp: 9_900_000 }), () => 0);
+  expect(plan.totalActionCount).toBe(100_000);
+  expect(plan.totalCostAp).toBe(9_900_000);
+  let sent = 0, cost = 0;
+  for (const step of iterateMultiSelectExecutionSteps(plan.executable, plan.targetLayers)) {
+    sent++;
+    cost += step.stepCostAp;
+  }
+  expect([sent, cost]).toEqual([plan.totalActionCount, plan.totalCostAp]);
+}, 30000);
 
 it('10万マスまで矩形の順序を保ち、隣接する空き地を計画できる', () => {
   const board = createLandBoard(1000);

@@ -24,10 +24,10 @@ describe('multiPaint (alliance & core)', () => {
     );
     expect(plan.executable).toHaveLength(1);
     expect(plan.executable[0]).toMatchObject({
-      x: 9, kind: 'reinforce', supportOwner: 2, actionCount: 2, needsWarConfirm: false,
+      x: 9, kind: 'reinforce', supportOwner: 2, actionCount: 1, needsWarConfirm: false,
     });
     expect(buildMultiSelectExecutionSteps(plan.executable, plan.targetLayers)
-      .map(s => s.stepTargetLayer)).toEqual([2, 3]);
+      .map(s => s.stepTargetLayer)).toEqual([3]);
   });
 
   it.each([1, 2])('中核連結済み10万マスの縁を%dマス取得しても既存領土を再走査しない', (count) => {
@@ -618,7 +618,7 @@ it('共同敵との最後の接触を失うと共同港だけでは内陸に進�
         support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
       (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid));
     const steps = buildMultiSelectExecutionSteps(layered.executable, layered.targetLayers);
-    expect(steps).toHaveLength(contact || ownPort ? 3 : 1);
+    expect(steps).toHaveLength(contact || ownPort ? 2 : 1);
     expect(layered.totalActionCount).toBe(steps.length);
     expect(layered.totalCostAp).toBe(steps.reduce((sum, s) => sum + s.stepCostAp, 0));
     expect(steps.at(-1)?.isFinalStepForCell).toBe(true);
@@ -631,7 +631,7 @@ it('共同敵との最後の接触を失うと共同港だけでは内陸に進�
           support: { allies: { 3: [2] }, invitations: [] }, seaSupplySupport: { '1:3': [2] } }),
         (x, y, fid) => naiveNearestOwnedDist(buf, size, x, y, fid));
       const actions = buildMultiSelectExecutionSteps(opened.executable, opened.targetLayers);
-      expect(actions.filter(s => s.x === 5).map(s => s.stepTargetLayer)).toEqual([1, 2, 3]);
+      expect(actions.filter(s => s.x === 5).map(s => s.stepTargetLayer)).toEqual([1, 3]);
       expect(actions.slice(0, 2).map(s => s.x).sort((a, b) => a - b)).toEqual([5, 10]);
     }
   }

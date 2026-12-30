@@ -86,6 +86,7 @@ interface ActionMsg {
   warScopeVersion?: bigint;
   targetLayers?: number | null;
   reinforceOnly?: boolean;
+  reinforceFrom?: number;
   disableAllianceSupport?: boolean;
   expectedOwner?: number;
   batchId?: number;
@@ -1812,7 +1813,7 @@ if (typeof self !== 'undefined') {
           const actorFaction = msg.expectedFactionId ?? msg.warActorFactionId;
           const condition =
             (typeof msg.targetLayers === 'number' && msg.targetLayers > 0) || msg.reinforceOnly || msg.disableAllianceSupport || msg.expectedOwner
-              ? { expectedOwner: msg.expectedOwner, disableAllianceSupport: msg.disableAllianceSupport, targetLayers: msg.targetLayers, reinforceOnly: Boolean(msg.reinforceOnly) }
+              ? { expectedOwner: msg.expectedOwner, disableAllianceSupport: msg.disableAllianceSupport, targetLayers: msg.targetLayers, reinforceFrom: msg.reinforceFrom, reinforceOnly: Boolean(msg.reinforceOnly) }
               : undefined;
           const warScopeVersion =
             typeof msg.warScopeVersion === 'bigint' ? msg.warScopeVersion : undefined;

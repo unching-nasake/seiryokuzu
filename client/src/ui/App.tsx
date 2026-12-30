@@ -658,6 +658,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     boardSyncConnSeqRef,
     wsGenRef,
     wsConnIdRef,
+    wsSessionIdentityRef,
     sentActionQueueRef,
     nextActionIdRef,
     timelapseModeRef,

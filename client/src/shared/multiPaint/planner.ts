@@ -2194,32 +2194,21 @@ export function* planMultiSelectChunks(
         : undefined;
 
     const firstStepCostAp = costAp;
-    let actionCount = 1;
-    let extraReinforceCount = 0;
-    let itemTargetLayers = Math.min(maxLayers, chosen.startLayers + 1);
-    if ((!ally || chosen.kind === 'reinforce') && effectiveTargetLayers !== null) {
-      if (chosen.kind === 'reinforce') {
-        actionCount = Math.max(1, effectiveTargetLayers - chosen.startLayers);
-        extraReinforceCount = actionCount - 1;
-      } else {
-        extraReinforceCount = Math.max(0, effectiveTargetLayers - 1);
-        actionCount = 1 + extraReinforceCount;
-      }
-      itemTargetLayers = effectiveTargetLayers;
-    }
-    const itemTotalCostAp = firstStepCostAp + extraReinforceCount * cfg.reinforce_cost;
+    const reinforce = chosen.kind === 'reinforce';
+    const itemTargetLayers = (!ally || reinforce) && effectiveTargetLayers !== null
+      ? effectiveTargetLayers
+      : Math.min(maxLayers, chosen.startLayers + 1);
+    // 初回取得後の強化も、既存領土の強化も、残り全層を1回で送る。
+    const extraLayers = Math.max(0, itemTargetLayers - (reinforce ? chosen.startLayers : 0) - 1);
+    const itemTotalCostAp = firstStepCostAp + extraLayers * cfg.reinforce_cost;
+    const actionCount = !reinforce && extraLayers > 0 ? 2 : 1;
 
     totalCostAp += itemTotalCostAp;
     totalActionCount += actionCount;
-    if (chosen.kind === 'claim') {
-      counts.claim += 1;
-      counts.reinforce += extraReinforceCount;
-    } else if (chosen.kind === 'reinforce') {
-      counts.reinforce += actionCount;
-    } else {
-      counts.capture += 1;
-      counts.reinforce += extraReinforceCount;
-    }
+    if (chosen.kind === 'claim') counts.claim++;
+    else if (reinforce) counts.reinforce++;
+    else counts.capture++;
+    counts.reinforce += actionCount - 1;
 
     if (chosen.needsWarConfirm) {
       const prevWar = warMap.get(chosen.targetFactionId);
@@ -2239,7 +2228,7 @@ export function* planMultiSelectChunks(
       ...(ally ? { supportOwner: ally } : {}),
       colorId: chosen.colorId,
       costAp: itemTotalCostAp,
-      firstStepCostAp,
+      firstStepCostAp: reinforce ? itemTotalCostAp : firstStepCostAp,
       baseCostAp: chosen.baseCost,
       actionCount,
       startLayers: chosen.startLayers,

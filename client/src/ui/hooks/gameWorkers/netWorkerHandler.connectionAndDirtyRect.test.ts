@@ -20,6 +20,25 @@ import {
 import { makeDeps } from './netWorkerHandler.testHelpers';
 
 describe('netWorkerHandler (connection & dirtyRect)', () => {
+  it('一括強化の対応は接続ごとに明示的なtrueだけを信頼し、遅れた旧接続通知を無視する', () => {
+    const { deps } = makeDeps({ wsSessionIdentityRef: { current: null } });
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    const ready = (seq: number, flags = {}) => handler({ data: {
+      type: 'serverEvent', wsGen: 3, wsConnSeq: seq,
+      event: { type: 'ws_session_ready', conn_id: seq, user_id: 1, logout_id: 's', ...flags },
+    } } as MessageEvent);
+    const supports = () => deps.params.wsSessionIdentityRef?.current?.bulkReinforce === true;
+    ready(1, { bulk_reinforce: true });
+    expect(supports()).toBe(true);
+    ready(2);
+    ready(1, { bulk_reinforce: true });
+    expect(supports()).toBe(false);
+    ready(3, { bulk_reinforce: 'true' });
+    expect(supports()).toBe(false);
+    ready(4, { bulk_reinforce: true });
+    expect(supports()).toBe(true);
+  });
+
   it.each([
     'alliance_notice',
     'alliance_invited',

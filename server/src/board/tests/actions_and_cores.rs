@@ -299,6 +299,7 @@ fn reinforce_saturates_without_overflow_when_layers_is_max_u8() {
     board.cells[idx].faction_id = 1;
     board.cells[idx].layers = u8::MAX;
     let eval = EvaluatedAction {
+        reinforce_target: None,
         support_owner: None,
         kind: ActionKind::Reinforce,
         cost: 1,

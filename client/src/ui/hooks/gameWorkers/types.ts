@@ -63,6 +63,7 @@ export interface WsAuthIdentity {
 }
 
 export interface WsSessionIdentityState {
+  bulkReinforce?: boolean;
   wsGen: number;
   wsConnSeq: number | null;
   userId: number | null;

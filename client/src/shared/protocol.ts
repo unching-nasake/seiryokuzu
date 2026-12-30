@@ -1523,6 +1523,8 @@ export function packAllCellsToRgba8ui(
 export interface PaintConditionWire {
   targetLayers?: number | null;
   reinforceOnly?: boolean;
+  /** 目標層まで一括強化する場合の送信直前の層数 */
+  reinforceFrom?: number;
   disableAllianceSupport?: boolean;
   expectedOwner?: number;
 }
@@ -1624,13 +1626,22 @@ export function encodeClientBatchAction(
       (typeof actorFaction === 'number' && Number.isFinite(actorFaction) && actorFaction > 0));
   const condBytes = hasCondition && (!confirmWar || hasMaxCost) ? 2 : 0;
   const baseLen = confirmWar ? (hasMaxCost ? 18 : 16) : hasExpectedActor ? 14 : 12;
+  const from = condition?.reinforceFrom;
+  if (from !== undefined && (
+    confirmWar || (mode !== 0 && mode !== 2) || !condition?.reinforceOnly || !owner ||
+    !actorFaction || !Number.isInteger(from) || from < 1 || from >= condTarget
+  )) {
+    throw new Error('一括重ね塗りの条件が不正です');
+  }
   const scopeBytes = hasWarScope ? 8 : 0;
+  const tailBytes = scopeBytes + (from !== undefined ? 1 : 0);
   // AP上限付き一括操作の末尾に見積もり時の領有者（および開戦対象集合の版）を追加する。
   const buf = new ArrayBuffer(
-    baseLen + condBytes + (!confirmWar && hasMaxCost ? 2 : 0) + (owner ? 2 : 0) + scopeBytes
+    baseLen + condBytes + (!confirmWar && hasMaxCost ? 2 : 0) + (owner ? 2 : 0) + tailBytes
   );
   const view = new DataView(buf);
-  if (owner) view.setUint16(buf.byteLength - scopeBytes - 2, owner, true);
+  if (owner) view.setUint16(buf.byteLength - tailBytes - 2, owner, true);
+  if (from !== undefined) view.setUint8(buf.byteLength - 1, from);
   if (hasWarScope) view.setBigUint64(buf.byteLength - 8, warScopeVersion, true);
   if (confirmWar) {
     view.setUint16(12, target ?? 0, true);

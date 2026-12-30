@@ -44,6 +44,115 @@ async fn successive_declarations_share_only_the_first_suzerain_front() {
 
 
 #[tokio::test]
+async fn batch_reinforce_charges_remaining_layers_and_persists_final_cell_once() {
+    use crate::protocol::{ClientBatchActionMsg, OP_CLIENT_BATCH_ACTION};
+    let state = setup_alliance_paint().await;
+    state.cost_config.write().reinforce_cost = 3;
+    let frame = [OP_CLIENT_BATCH_ACTION, 15, 0, 10, 0, 2, 42, 0, 1, 0, 0, 0,
+                 1, 0, 6, 1, 15, 0, 3, 0, 1];
+    let send = |msg| process_cell_action_for_user(&state, "127.0.0.1", 1, msg);
+    // 開始層不足、目標上限超過、支援無効、所属・領有者変更、AP上限不足。
+    for (index, value) in [(20, 2), (14, 101), (15, 0x81), (12, 2), (18, 1), (16, 14)] {
+        let mut bad = frame;
+        bad[index] = value;
+        assert_eq!(send(ClientBatchActionMsg::decode(&bad).unwrap().action).await[1], STATUS_ERROR);
+    }
+    // 旧形式は目標が6層でも1層だけ増える。
+    let legacy = ClientBatchActionMsg::decode(&frame[..20]).unwrap().action;
+    assert_eq!(send(ClientActionMsg { mode: ActionMode::Paint, ..legacy }).await[1], STATUS_OK);
+    {
+        let b = state.board.read();
+        let cell = b.cells[b.idx(15, 10)];
+        assert_eq!((cell.layers, cell.color_id), (2, 3));
+    }
+    let batch = ClientBatchActionMsg::decode(&frame).unwrap();
+    let (reply, log) = process_cell_action_batch_with_discount(
+        &state, "127.0.0.1", 1, batch.action, false, batch.batch_id, &mut None, None,
+    ).await;
+    assert_eq!(reply[1], STATUS_OK, "{}", String::from_utf8_lossy(&reply));
+    assert_eq!(&reply[8..10], &[12, 0]);
+    assert_eq!(&reply[reply.len()-3..], &[3, 0, 6]);
+    let log = log.unwrap();
+    assert_eq!((log.faction_id, log.cost), (3, 12));
+    assert!(log.single_summary.contains("6層 (-12 AP)"));
+    assert_eq!(send(batch.action).await[1], STATUS_ERROR);
+    let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+    assert_eq!(ap, 85);
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT data FROM chunks WHERE season_id=1 AND chunk_id=0")
+        .fetch_one(&state.pool).await.unwrap();
+    let b = state.board.read();
+    let cell = b.cells[b.idx(15, 10)];
+    assert_eq!((cell.faction_id, cell.color_id, cell.layers), (3, 3, 6));
+    assert_eq!(stored, b.extract_chunk_bytes(0));
+}
+
+#[tokio::test]
+async fn batch_reinforce_last_layer_checks_the_sent_start_before_charging() {
+    use crate::protocol::{ClientBatchActionMsg, OP_CLIENT_BATCH_ACTION};
+    for recaptured in [true, false] {
+        let state = setup_alliance_paint().await;
+        let idx = state.board.read().idx(10, 10);
+        assert_eq!(state.board.read().cells[idx].layers, 1);
+        // 1→100の計画後に味方が99まで強化。受信した要求は奪還処理が終わるまで保留する。
+        state.board.write().cells[idx].layers = 99;
+        let frame = [OP_CLIENT_BATCH_ACTION, 10, 0, 10, 0, 2, 42, 0, 1, 0, 0, 0,
+                     1, 0, 100, 1, 1, 0, 1, 0, 99];
+        let action = ClientBatchActionMsg::decode(&frame).unwrap().action;
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let process = async {
+            gate.await.unwrap();
+            process_cell_action_for_user(&state, "127.0.0.1", 1, action).await
+        };
+        let update = async {
+            if recaptured {
+                let mut b = state.board.write();
+                b.cells[idx].faction_id = 2;
+                b.cells[idx].layers = 1;
+                b.cells[idx].faction_id = 1;
+            }
+            release.send(()).unwrap();
+        };
+        let (reply, ()) = tokio::join!(process, update);
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+        let cell = state.board.read().cells[idx];
+        if recaptured {
+            assert_eq!(reply[1], STATUS_ERROR);
+            assert!(String::from_utf8_lossy(&reply).contains("再見積もり"));
+            assert_eq!((ap, cell.layers, cell.color_id), (100, 1, 1));
+        } else {
+            assert_eq!(reply[1], STATUS_OK);
+            assert_eq!((ap, cell.layers, cell.color_id), (99, 100, 42));
+        }
+    }
+}
+
+#[tokio::test]
+async fn batch_reinforce_rejects_cost_overflow_and_insufficient_ap_without_partial_paint() {
+    let state = setup_alliance_paint().await;
+    let msg = ClientActionMsg {
+        x: 10, y: 10, mode: ActionMode::PaintColored, color_id: 42,
+        confirm_war: None, expected_faction_id: Some(1),
+        condition: Some(PaintCondition {
+            reinforce_only: true, expected_owner: Some(1), target_layers: 100,
+            start_layers: Some(1), max_cost_ap: Some(u16::MAX), ..Default::default()
+        }),
+    };
+    for cost in [u16::MAX, 2, 1] {
+        state.cost_config.write().reinforce_cost = cost;
+        let reply = process_cell_action_for_user(&state, "127.0.0.1", 1, msg).await;
+        if cost == u16::MAX {
+            assert!(String::from_utf8_lossy(&reply).contains("消費APが上限"));
+        }
+        let ok = cost == 1;
+        assert_eq!(reply[1], if ok { STATUS_OK } else { STATUS_ERROR });
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+        let b = state.board.read();
+        let cell = b.cells[b.idx(10, 10)];
+        assert_eq!((ap, cell.layers, cell.color_id), if ok { (1, 100, 42) } else { (100, 1, 1) });
+    }
+}
+
+#[tokio::test]
 async fn reinforce_allied_land_preserves_owner_and_color() {
     let state = setup_alliance_paint().await;
     let mut msg = ClientActionMsg {
@@ -450,6 +559,7 @@ async fn conditional_batch_reinforce_respects_target_layers_and_never_turns_into
                 disable_alliance_support: false,
                 max_cost_ap: None,
                 target_layers: 3,
+                start_layers: None,
                 reinforce_only: true,
             }),
         },
@@ -475,6 +585,7 @@ async fn conditional_batch_reinforce_respects_target_layers_and_never_turns_into
                 disable_alliance_support: false,
                 max_cost_ap: None,
                 target_layers: 3,
+                start_layers: None,
                 reinforce_only: true,
             }),
         },
@@ -514,6 +625,7 @@ async fn conditional_batch_reinforce_respects_target_layers_and_never_turns_into
                 disable_alliance_support: false,
                 max_cost_ap: None,
                 target_layers: 3,
+                start_layers: None,
                 reinforce_only: true,
             }),
         },

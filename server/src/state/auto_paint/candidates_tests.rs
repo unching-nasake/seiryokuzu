@@ -32,6 +32,7 @@ fn overseas_minimum_preserves_zero_steps_and_capture_choices() {
     use crate::board::{ActionKind, EvaluatedAction};
     let state = AutoPaintAttackDiscountState::default().preview_step(1, 75).1;
     let mut ev = EvaluatedAction {
+        reinforce_target: None,
         support_owner: None,
         kind: ActionKind::CaptureEnemyNormal, cost: 1, is_enclave: true,
         target_faction: 2, custom_color: None,

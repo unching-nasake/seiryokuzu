@@ -1576,6 +1576,7 @@ if (e && e.type === 'ws_session_ready') {
   }
   const nextIdentity: WsSessionIdentityState | null = parsedIdentity
     ? {
+        ...(e.bulk_reinforce === true ? { bulkReinforce: true } : {}),
         wsGen: msg.wsGen ?? params.wsGenRef.current,
         wsConnSeq: typeof msg.wsConnSeq === 'number' ? msg.wsConnSeq : null,
         userId: parsedIdentity.userId,

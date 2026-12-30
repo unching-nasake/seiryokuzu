@@ -49,10 +49,10 @@ export interface MultiSelectPlannedItem {
   kind: MultiSelectStepKind;
   colorId: number | null;
   costAp: number;
-  /** 初回アクション（claim/capture または初回 reinforce）の消費AP */
+  /** 初回アクション（claim/capture または一括 reinforce）の消費AP */
   firstStepCostAp?: number;
   baseCostAp?: number;
-  /** このマスに対して計画された合計塗り回数（+1モード時は1） */
+  /** このマスに対して計画された合計送信回数（+1モード時は1） */
   actionCount?: number;
   /** 計画時点の自勢力層数（空き地/敵地は0） */
   startLayers?: number;

@@ -27,6 +27,7 @@ import {
   MultiSelectCell,
   MultiSelectPlan,
   MultiSelectPlannedItem,
+  MultiSelectExecutionStep,
   shouldRetryPendingReflectSkip,
 } from '../../shared/multiPaint';
 import {
@@ -72,6 +73,7 @@ export interface MultiSelectBatchRunnerContext {
   boardSyncConnSeqRef?: { current: number | null };
   wsGenRef: { current: number };
   wsConnIdRef?: { current: number | null };
+  wsSessionIdentityRef?: { current: import('../hooks/gameWorkers/types').WsSessionIdentityState | null };
   sentActionQueueRef: { current: SentBatchActionQueueItem[] };
   nextActionIdRef: { current: number };
   nextBatchIdRef: { current: number };
@@ -162,7 +164,7 @@ export function sendBatchSingleAction(
   },
   warActorFactionId?: number,
   warMaxCostAp?: number,
-  condition?: { targetLayers?: number | null; reinforceOnly?: boolean; expectedOwner?: number },
+  condition?: { targetLayers?: number | null; reinforceOnly?: boolean; reinforceFrom?: number; expectedOwner?: number },
   warScopeVersion?: bigint
 ): Promise<BatchActionOutcome> {
   return new Promise<BatchActionOutcome>((resolve) => {
@@ -245,6 +247,7 @@ export function sendBatchSingleAction(
         ? { targetLayers: condition.targetLayers }
         : {}),
       ...(condition?.expectedOwner ? { expectedOwner: condition.expectedOwner } : {}),
+      ...(condition?.reinforceFrom !== undefined ? { reinforceFrom: condition.reinforceFrom } : {}),
       ...(condition?.reinforceOnly ? { reinforceOnly: true } : {}),
       batchId,
       ...(ctx.stateRef?.current?.user
@@ -257,6 +260,12 @@ export function sendBatchSingleAction(
       ...(wsConnSeq !== undefined ? { wsConnSeq } : {}),
     });
   });
+}
+
+// 取得後の強化は1層から。味方が先に補強しても計画時の開始層照合を外さない。
+function needsBulkReinforce(step: MultiSelectExecutionStep): boolean {
+  const start = step.item.kind === 'reinforce' ? (step.item.startLayers ?? 1) : 1;
+  return step.kind === 'reinforce' && step.finalTargetLayer !== null && step.finalTargetLayer > start + 1;
 }
 
 /** 複数選択プランをレート制御・ライブ盤面再検証付きで順次実行する */
@@ -344,9 +353,11 @@ export async function executeMultiSelectBatch(
     stepCount = items.reduce((sum, item) => sum + Math.max(0, target - (item.startLayers ?? 0)), 0);
   } else if (opts.mode === 0) {
     stepCount = 0;
+    let requiresBulk = false;
     const costs = new Map<number, number>();
     let total = 0;
     for (const step of steps()) {
+      requiresBulk ||= needsBulkReinforce(step);
       stepCount++;
       total += step.stepCostAp;
       const cost = (costs.get(step.key) ?? 0) + step.stepCostAp;
@@ -356,6 +367,15 @@ export async function executeMultiSelectBatch(
         return;
       }
       costs.set(step.key, cost);
+    }
+    // 占領を先に確定させない。再接続前の対応情報は引き継がない。
+    if (requiresBulk) {
+      const session = ctx.wsSessionIdentityRef?.current;
+      if (!session?.bulkReinforce || session.wsGen !== ctx.wsGenRef.current ||
+          session.wsConnSeq == null || session.wsConnSeq !== ctx.boardSyncConnSeqRef?.current) {
+        ctx.addToast('この接続では一括重ね塗りの対応を確認できません。ページを再読み込みし、対応版をご利用ください', 'error');
+        return;
+      }
     }
   }
   if (stepCount === 0) {
@@ -455,6 +475,7 @@ export async function executeMultiSelectBatch(
 
   let succeeded = 0;
   let skipped = 0;
+  let reestimateMessage: string | undefined;
   let failed = 0;
   let unknownOutcomeCount = 0;
   let sentStepCount = 0;
@@ -965,7 +986,7 @@ export async function executeMultiSelectBatch(
         const nextExpectedLayer =
           opts.mode === 0
             ? step.kind === 'reinforce'
-              ? Math.min(maxLayersLimit, lastEffectiveLayers + 1)
+              ? step.finalTargetLayer ?? Math.min(maxLayersLimit, lastEffectiveLayers + 1)
               : 1
             : opts.mode === 2
               ? lastEffectiveLayers + 1
@@ -1000,7 +1021,13 @@ export async function executeMultiSelectBatch(
           startFactionId,
           expectedCostAp,
           opts.mode === 0
-            ? { targetLayers: conditionTargetLayers, reinforceOnly, expectedOwner: step.item.supportOwner ?? startFactionId }
+            ? {
+                targetLayers: conditionTargetLayers,
+                reinforceOnly,
+                expectedOwner: step.item.supportOwner ?? startFactionId,
+                ...(needsBulkReinforce(step)
+                  ? { reinforceFrom: lastEffectiveLayers } : {}),
+              }
             : opts.mode === 2
               ? { targetLayers: conditionTargetLayers, reinforceOnly: false }
               : undefined,
@@ -1221,6 +1248,7 @@ export async function executeMultiSelectBatch(
             abortedMessage = outcome.message;
             doneThisCell = true;
           } else if (outcome.message.includes('再見積もり')) {
+            reestimateMessage ??= outcome.message;
             abortedCellKeys.add(step.key);
             skipped += 1;
             doneThisCell = true;
@@ -1396,6 +1424,7 @@ export async function executeMultiSelectBatch(
       if (skipped > 0) parts.push(`スキップ ${skipped}`);
       if (failed > 0) parts.push(`失敗 ${failed}`);
       if (unknownOutcomeCount > 0) parts.push(`結果未確定 ${unknownOutcomeCount}`);
+      if (reestimateMessage) parts.push(reestimateMessage);
       if (abortedMessage) {
         ctx.addToast(`${actionTitle}を停止しました: ${abortedMessage}（${parts.join(' / ')}）`, 'error');
       } else if (wasCanceled) {
@@ -1403,7 +1432,7 @@ export async function executeMultiSelectBatch(
       } else {
         ctx.addToast(
           `${actionTitle}を完了しました（${parts.join(' / ')}）`,
-          failed > 0 ? 'info' : 'success'
+          failed > 0 || reestimateMessage ? 'info' : 'success'
         );
       }
       if (opts.mode === 0 && succeeded > 0) {

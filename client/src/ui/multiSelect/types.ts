@@ -211,6 +211,7 @@ export interface UseMultiSelectControllerDeps {
   boardSyncConnSeqRef?: { current: number | null };
   wsGenRef: { current: number };
   wsConnIdRef?: { current: number | null };
+  wsSessionIdentityRef?: { current: import('../hooks/gameWorkers/types').WsSessionIdentityState | null };
   sentActionQueueRef: { current: SentBatchActionQueueItem[] };
   nextActionIdRef: { current: number };
   timelapseModeRef: { current: boolean };
