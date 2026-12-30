@@ -443,6 +443,7 @@ describe('BoardGLRenderer', () => {
     renderer.overlayMode = 5;
     renderer.showGrid = false;
     renderer.showCoreMarker = true;
+    renderer.showBorders = false;
     renderer.hoverX = 3;
     renderer.hoverY = 4;
     renderer.highlightFactionId = 9;
@@ -455,6 +456,7 @@ describe('BoardGLRenderer', () => {
     expect(gl.uniform1i).toHaveBeenCalledWith('u_exportMap', 1);
     expect(gl.uniform1i).toHaveBeenCalledWith('u_showGrid', 0);
     expect(gl.uniform1i).toHaveBeenCalledWith('u_showCoreMarker', 1);
+    expect(gl.uniform1i).toHaveBeenCalledWith('u_showBorders', 0);
     expect(gl.uniform2i).toHaveBeenCalledWith('u_hoverCell', -1, -1);
     expect(gl.uniform1ui).toHaveBeenCalledWith('u_highlightFaction', 0);
     flushFrames();
@@ -1053,10 +1055,25 @@ describe('BoardGLRenderer', () => {
     flushFrames(baseNow + 620);
     expect(uniform1f.mock.calls.filter((c) => c[0] === 'u_time').length).toBeGreaterThanOrEqual(2);
 
-    renderer.overlayMode = 4;
-    flushFrames(baseNow + 700);
+    // 国境色非表示時は戦争中勢力があっても連続描画を停止し、再表示で再開する
+    renderer.overlayMode = 0;
+    renderer.showBorders = false;
+    flushFrames(baseNow + 900);
+    uniform1i.mockClear();
     uniform1f.mockClear();
-    flushFrames(baseNow + 800);
+    flushFrames(baseNow + 1000);
+    expect(uniform1f).not.toHaveBeenCalled();
+
+    renderer.showBorders = true;
+    flushFrames(baseNow + 1100);
+    flushFrames(baseNow + 1220);
+    expect(uniform1i).toHaveBeenCalledWith('u_showBorders', 1);
+    expect(uniform1f.mock.calls.filter((c) => c[0] === 'u_time').length).toBeGreaterThanOrEqual(2);
+
+    renderer.overlayMode = 4;
+    flushFrames(baseNow + 1300);
+    uniform1f.mockClear();
+    flushFrames(baseNow + 1400);
     expect(uniform1f).not.toHaveBeenCalled();
 
     renderer.dispose();

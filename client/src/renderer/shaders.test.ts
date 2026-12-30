@@ -33,9 +33,10 @@ describe('ズーム時グリッド線シェーダー', () => {
 
     expect(FRAGMENT_SHADER_SRC).toContain('uniform vec2 u_drawingBufferSize;');
     expect(FRAGMENT_SHADER_SRC).toContain('uniform int u_showGrid;');
+    expect(FRAGMENT_SHADER_SRC).toContain('uniform int u_showBorders;');
     expect(FRAGMENT_SHADER_SRC).toContain('vec2 fragToBoardPos(vec2 fragCoord)');
     expect(FRAGMENT_SHADER_SRC).toContain(
-      'if (u_showGrid == 1 && terrain == 1u && !onBorderEdge && u_zoom >= 10.0)'
+      'if (u_showGrid == 1 && terrain == 1u && !(u_showBorders == 1 && onBorderEdge) && u_zoom >= 10.0)'
     );
     expect(FRAGMENT_SHADER_SRC).toContain('ivec2 leftCell = ivec2(floor(fragToBoardPos(pixel + vec2(-1.0, 0.0))));');
     expect(FRAGMENT_SHADER_SRC).toContain('ivec2 upCell   = ivec2(floor(fragToBoardPos(pixel + vec2( 0.0, 1.0))));');
@@ -190,7 +191,7 @@ describe('非標準表示モードでの点滅・ハイライト視認性シェ�
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 6u)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 3u)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (u_overlayMode == 7)');
-    expect(FRAGMENT_SHADER_SRC).toContain('if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7)');
+    expect(FRAGMENT_SHADER_SRC).toContain('if (u_showBorders == 1 && relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7)');
     expect(FRAGMENT_SHADER_SRC).toContain('else if (relation == 4u) {');
     expect(FRAGMENT_SHADER_SRC).toContain('color = vec3(0.92, 0.72, 0.18);');
     expect(FRAGMENT_SHADER_SRC).toContain('bool onInnerFactionBand =');
@@ -310,4 +311,15 @@ it('標準・勢力色の遠景では画面上の隣接点を比較して国境�
   expect(FRAGMENT_SHADER_SRC).toContain('float stepSize = 1.0 / u_zoom');
   expect(FRAGMENT_SHADER_SRC).toContain('east != fid && east != SEA_FACTION_ID');
   expect(FRAGMENT_SHADER_SRC).toContain('south != fid && south != SEA_FACTION_ID');
+});
+
+it('u_showBorders == 0 で国境色と敵対点滅の描画を抑止する', () => {
+  expect(FRAGMENT_SHADER_SRC).toContain('uniform int u_showBorders;');
+  expect(FRAGMENT_SHADER_SRC).toContain(
+    'float warPulse = (u_showBorders == 1 && relation == 2u) ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;'
+  );
+  expect(FRAGMENT_SHADER_SRC).toContain(
+    'if (u_showBorders == 1 && relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7)'
+  );
+  expect(FRAGMENT_SHADER_SRC).toContain('if (u_showBorders == 1) {');
 });

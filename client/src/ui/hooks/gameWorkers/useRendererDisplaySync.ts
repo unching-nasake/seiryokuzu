@@ -133,6 +133,7 @@ export interface UseRendererDisplaySyncParams {
   showFactionNames: boolean;
   effectiveOverlayMode: OverlayMode;
   showCoreMarker: boolean;
+  showBorders: boolean;
   showGrid: boolean;
   showAutoPaintTargets: boolean;
   autoPaintEditActive: boolean;
@@ -189,6 +190,7 @@ export function useRendererDisplaySync({
   showFactionNames,
   effectiveOverlayMode,
   showCoreMarker,
+  showBorders,
   showGrid,
   showAutoPaintTargets,
   autoPaintEditActive,
@@ -379,6 +381,13 @@ export function useRendererDisplaySync({
       rendererRef.current.showCoreMarker = showCoreMarker;
     }
   }, [showCoreMarker, rendererRef]);
+
+  useEffect(() => {
+    saveBoolPref('seiryokuzu_show_borders', showBorders);
+    if (rendererRef.current) {
+      rendererRef.current.showBorders = showBorders;
+    }
+  }, [showBorders, rendererRef]);
 
   useEffect(() => {
     saveBoolPref('seiryokuzu_show_grid', showGrid);

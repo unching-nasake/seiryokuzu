@@ -241,7 +241,7 @@ describe('renderOverlayFrame', () => {
         ...bridge, rendererRef: ref(renderer), netWorkerRef: ref(null), logicWorkerRef: ref(null),
         boardLabelVersionRef: ref(0), inFlightLabelBoardVersionRef: ref(0), labelRecomputeInFlightRef: ref(false),
         labelFailRetryCountRef: ref(0), labelGenRef: ref(0), recomputeTimerRef: ref(null), labelFailRetryTimerRef: ref(null),
-        setPinnedFactionId: vi.fn(), modal: null, showCoreMarker: true, showGrid: false,
+        setPinnedFactionId: vi.fn(), modal: null, showCoreMarker: true, showBorders: true, showGrid: false,
         showAutoPaintTargets: false, autoPaintEditActive: false, autoPaintEditTool: 'pan',
         autoPaintDraft: null, autoPaintSelectedRectIndex: null, highlightedLogArea: null,
         clearScheduledLabelRecompute: vi.fn(), clearLabelFailRetry: vi.fn(), requestTimelapseLabels: vi.fn(),

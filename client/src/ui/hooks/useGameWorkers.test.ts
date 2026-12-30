@@ -194,6 +194,7 @@ describe('useGameWorkers 統合ヘルパ', () => {
       showFactionNames: false,
       showGrid: false,
       showCoreMarker: true,
+      showBorders: true,
       effectiveOverlayMode: 0,
       showAutoPaintTargets: false,
       autoPaintEditActive: false,

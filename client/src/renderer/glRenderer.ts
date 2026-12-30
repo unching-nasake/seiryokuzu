@@ -98,6 +98,7 @@ export class BoardGLRenderer {
   private uTime!: WebGLUniformLocation;
   private uOverlayMode!: WebGLUniformLocation;
   private uShowCoreMarker!: WebGLUniformLocation;
+  private uShowBorders!: WebGLUniformLocation;
   private uExportMap!: WebGLUniformLocation;
   private uShowGrid!: WebGLUniformLocation;
   private uHoverCell!: WebGLUniformLocation;
@@ -132,6 +133,7 @@ export class BoardGLRenderer {
   public cameraVersion = 0;
   private _overlayMode: OverlayMode = 0;
   private _showCoreMarker = true;
+  private _showBorders = true;
   private _showGrid = true;
   private _reducedMotion = false;
   private _hoverX = -1;
@@ -252,6 +254,16 @@ export class BoardGLRenderer {
   public set showCoreMarker(v: boolean) {
     if (this._showCoreMarker !== v) {
       this._showCoreMarker = v;
+      this.requestRender();
+    }
+  }
+
+  public get showBorders(): boolean {
+    return this._showBorders;
+  }
+  public set showBorders(v: boolean) {
+    if (this._showBorders !== v) {
+      this._showBorders = v;
       this.requestRender();
     }
   }
@@ -635,6 +647,7 @@ export class BoardGLRenderer {
       this.uTime = gl.getUniformLocation(program, 'u_time')!;
       this.uOverlayMode = gl.getUniformLocation(program, 'u_overlayMode')!;
       this.uShowCoreMarker = gl.getUniformLocation(program, 'u_showCoreMarker')!;
+      this.uShowBorders = gl.getUniformLocation(program, 'u_showBorders')!;
       this.uExportMap = gl.getUniformLocation(program, 'u_exportMap')!;
       this.uShowGrid = gl.getUniformLocation(program, 'u_showGrid')!;
       this.uHoverCell = gl.getUniformLocation(program, 'u_hoverCell')!;
@@ -1769,7 +1782,7 @@ export class BoardGLRenderer {
     return (
       this.waveA > 0 ||
       (this._overlayMode === 3 && hasOldCore) ||
-      (this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6) ||
+      (this._showBorders && this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6) ||
       this._highlightFactionId > 0 ||
       this.selectedCellVisible()
     );
@@ -1983,6 +1996,7 @@ export class BoardGLRenderer {
     gl.uniform1i(this.uOverlayMode, snapshot?.overlayMode ?? (this._overlayMode === 7 &&
       (this.devRetryState === 'blocked' || developmentInvalidated(this.lastDevCells)) ? -1 : this._overlayMode));
     gl.uniform1i(this.uShowCoreMarker, this._showCoreMarker ? 1 : 0);
+    gl.uniform1i(this.uShowBorders, this._showBorders ? 1 : 0);
     gl.uniform1i(this.uShowGrid, this._showGrid ? 1 : 0);
     if (snapshot) {
       gl.uniform2i(this.uHoverCell, -1, -1);

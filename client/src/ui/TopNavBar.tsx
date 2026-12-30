@@ -61,6 +61,7 @@ export interface TopNavBarProps {
   mapSettingsOpen: boolean;
   overlayMode: OverlayMode;
   showCoreMarker: boolean;
+  showBorders: boolean;
   showFactionNames: boolean;
   showGrid: boolean;
   showMinimap: boolean;
@@ -72,6 +73,7 @@ export interface TopNavBarProps {
   onToggleMapSettings: () => void;
   onSelectOverlayMode: (mode: OverlayMode) => void;
   onToggleShowCoreMarker: (checked: boolean) => void;
+  onToggleShowBorders: (checked: boolean) => void;
   onToggleShowFactionNames: (checked: boolean) => void;
   onToggleShowGrid: (checked: boolean) => void;
   onToggleShowMinimap: (checked: boolean) => void;
@@ -154,6 +156,7 @@ export function TopNavBar(props: TopNavBarProps) {
     mapSettingsOpen,
     overlayMode,
     showCoreMarker,
+    showBorders,
     showFactionNames,
     showGrid,
     showMinimap,
@@ -165,6 +168,7 @@ export function TopNavBar(props: TopNavBarProps) {
     onToggleMapSettings,
     onSelectOverlayMode,
     onToggleShowCoreMarker,
+    onToggleShowBorders,
     onToggleShowFactionNames,
     onToggleShowGrid,
     onToggleShowMinimap,
@@ -378,6 +382,14 @@ export function TopNavBar(props: TopNavBarProps) {
                 ))}
               </div>
               <div class="map-settings-divider" />
+              <label class="map-settings-check" title="国境線と戦争中の敵対点滅を表示します">
+                <input
+                  type="checkbox"
+                  checked={showBorders}
+                  onChange={(e) => onToggleShowBorders((e.target as HTMLInputElement).checked)}
+                />
+                <span>国境色を表示（敵対点滅含む）</span>
+              </label>
               <label class="map-settings-check" title="ズーム時に中核マスの右上へ金色の印を表示します (K)">
                 <input
                   type="checkbox"

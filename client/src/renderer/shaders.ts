@@ -46,6 +46,7 @@ uniform float u_zoom;             // 1盤面セルあたりの画面ピクセル
 uniform float u_time;             // 経過秒数（点滅アニメーション用）
 uniform int u_overlayMode;        // 0:通常, 1:勢力カラー, 2:層数ヒートマップ, 3:中核/同化/旧中核, 4:同盟, 5:外交, 6:保護国, 7:開発度ヒートマップ
 uniform int u_showCoreMarker;     // 1: 中核マスの右上印を表示, 0: 非表示
+uniform int u_showBorders;        // 1: 国境色・敵対点滅を表示, 0: 非表示
 uniform bool u_exportMap; // 保存用は中立視点で上端から読み出す
 uniform int u_showGrid;           // 1: ズーム時に陸マスグリッド線を表示, 0: 非表示
 uniform ivec2 u_hoverCell;        // ホバー中セル座標（範囲外は -1,-1）
@@ -263,10 +264,10 @@ void main() {
       uint fDown  = extractFaction(sampleBoard(cellCoord + ivec2( 0, 1)));
 
       bool isBorderCell = (fLeft != fid) || (fRight != fid) || (fUp != fid) || (fDown != fid);
-      float warPulse = relation == 2u ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;
+      float warPulse = (u_showBorders == 1 && relation == 2u) ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;
 
       // 重ね塗り・同盟・保護国・開発度モードでは色分けを見やすく保つためセル内部の戦争点滅を行わない
-      if (relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7) {
+      if (u_showBorders == 1 && relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7) {
         float redness = clamp(color.r - max(color.g, color.b), 0.0, 1.0);
         float redAdaptive = max(u_overlayMode == 5 ? 1.0 : 0.0, smoothstep(0.25, 0.65, redness));
         vec3 warDark = vec3(0.36, 0.02, 0.06);
@@ -288,49 +289,51 @@ void main() {
         (fUp    != fid && sub.y < edgeThickness) ||
         (fDown  != fid && sub.y > 1.0 - edgeThickness);
 
-      // 重ね塗り・開発度モードでは国境線のすぐ内側に勢力カラーの細帯を描画し、所属勢力を識別可能にする
-      if ((u_overlayMode == 2 || u_overlayMode == 7) && isBorderCell && !onBorderEdge && borderZoomFade > 0.001) {
-        float innerBandEnd = min(0.46, edgeThickness + clamp(1.7 / max(u_zoom, 0.5), 0.08, 0.18));
-        bool onInnerFactionBand =
-          (fLeft  != fid && sub.x < innerBandEnd) ||
-          (fRight != fid && sub.x > 1.0 - innerBandEnd) ||
-          (fUp    != fid && sub.y < innerBandEnd) ||
-          (fDown  != fid && sub.y > 1.0 - innerBandEnd);
-        if (onInnerFactionBand) {
-          vec3 factionCol = samplePalette(factionColorId);
-          color = mix(color, factionCol, 0.82 * borderZoomFade);
-        }
-      }
-
-      if ((u_overlayMode == 2 || u_overlayMode == 7) && relation == 2u) {
-        if (isBorderCell) {
-          vec3 warBorderCol = mix(vec3(0.75, 0.08, 0.12), vec3(1.0, 0.52, 0.42), warPulse);
-          // 高ズームの辺強調と低ズーム俯瞰時の境界セル補完を最大値で滑らかに合成
-          float warEdgeAlpha = onBorderEdge ? (0.78 + 0.18 * warPulse) * borderZoomFade : 0.0;
-          float warLowZoomAlpha = (0.30 + 0.25 * warPulse) * (1.0 - borderZoomFade);
-          float warBorderAlpha = max(warEdgeAlpha, warLowZoomAlpha);
-          if (warBorderAlpha > 0.001) {
-            color = mix(color, warBorderCol, warBorderAlpha);
+      if (u_showBorders == 1) {
+        // 重ね塗り・開発度モードでは国境線のすぐ内側に勢力カラーの細帯を描画し、所属勢力を識別可能にする
+        if ((u_overlayMode == 2 || u_overlayMode == 7) && isBorderCell && !onBorderEdge && borderZoomFade > 0.001) {
+          float innerBandEnd = min(0.46, edgeThickness + clamp(1.7 / max(u_zoom, 0.5), 0.08, 0.18));
+          bool onInnerFactionBand =
+            (fLeft  != fid && sub.x < innerBandEnd) ||
+            (fRight != fid && sub.x > 1.0 - innerBandEnd) ||
+            (fUp    != fid && sub.y < innerBandEnd) ||
+            (fDown  != fid && sub.y > 1.0 - innerBandEnd);
+          if (onInnerFactionBand) {
+            vec3 factionCol = samplePalette(factionColorId);
+            color = mix(color, factionCol, 0.82 * borderZoomFade);
           }
         }
-      } else if (onBorderEdge && borderZoomFade > 0.001) {
-        vec3 borderCol = relation == 2u
-          ? vec3(1.0, 0.25, 0.20)
-          : (relation == 1u ? vec3(0.98, 0.96, 0.72) : vec3(0.08, 0.10, 0.14));
-        color = mix(color, borderCol, 0.78 * borderZoomFade);
-      }
 
-      // セルが画素より小さくても、隣の画面上の点と所有者が異なる場所に輪郭を残す。
-      if (borderZoomFade < 1.0 && u_overlayMode <= 1) {
-        float stepSize = 1.0 / u_zoom;
-        uint east = extractFaction(sampleBoard(ivec2(floor(boardPos + vec2(stepSize, 0.0)))));
-        uint south = extractFaction(sampleBoard(ivec2(floor(boardPos + vec2(0.0, stepSize)))));
-        bool frontier = (east != fid && east != SEA_FACTION_ID) || (south != fid && south != SEA_FACTION_ID);
-        if (frontier) {
-          vec3 ink = relation == 1u ? vec3(1.0, 0.88, 0.45)
-            : relation == 2u ? vec3(1.0, 0.40, 0.20) : vec3(0.05, 0.08, 0.14);
-          float weight = relation == 2u ? 0.62 + 0.25 * warPulse : (relation == 1u ? 0.72 : 0.46);
-          color = mix(color, ink, weight * (1.0 - borderZoomFade));
+        if ((u_overlayMode == 2 || u_overlayMode == 7) && relation == 2u) {
+          if (isBorderCell) {
+            vec3 warBorderCol = mix(vec3(0.75, 0.08, 0.12), vec3(1.0, 0.52, 0.42), warPulse);
+            // 高ズームの辺強調と低ズーム俯瞰時の境界セル補完を最大値で滑らかに合成
+            float warEdgeAlpha = onBorderEdge ? (0.78 + 0.18 * warPulse) * borderZoomFade : 0.0;
+            float warLowZoomAlpha = (0.30 + 0.25 * warPulse) * (1.0 - borderZoomFade);
+            float warBorderAlpha = max(warEdgeAlpha, warLowZoomAlpha);
+            if (warBorderAlpha > 0.001) {
+              color = mix(color, warBorderCol, warBorderAlpha);
+            }
+          }
+        } else if (onBorderEdge && borderZoomFade > 0.001) {
+          vec3 borderCol = relation == 2u
+            ? vec3(1.0, 0.25, 0.20)
+            : (relation == 1u ? vec3(0.98, 0.96, 0.72) : vec3(0.08, 0.10, 0.14));
+          color = mix(color, borderCol, 0.78 * borderZoomFade);
+        }
+
+        // セルが画素より小さくても、隣の画面上の点と所有者が異なる場所に輪郭を残す。
+        if (borderZoomFade < 1.0 && u_overlayMode <= 1) {
+          float stepSize = 1.0 / u_zoom;
+          uint east = extractFaction(sampleBoard(ivec2(floor(boardPos + vec2(stepSize, 0.0)))));
+          uint south = extractFaction(sampleBoard(ivec2(floor(boardPos + vec2(0.0, stepSize)))));
+          bool frontier = (east != fid && east != SEA_FACTION_ID) || (south != fid && south != SEA_FACTION_ID);
+          if (frontier) {
+            vec3 ink = relation == 1u ? vec3(1.0, 0.88, 0.45)
+              : relation == 2u ? vec3(1.0, 0.40, 0.20) : vec3(0.05, 0.08, 0.14);
+            float weight = relation == 2u ? 0.62 + 0.25 * warPulse : (relation == 1u ? 0.72 : 0.46);
+            color = mix(color, ink, weight * (1.0 - borderZoomFade));
+          }
         }
       }
 
@@ -376,8 +379,8 @@ void main() {
     }
   }
 
-  // ズーム時のセルグリッド線描画（陸マスのみ・国境線上は除外・隣接物理ピクセル境界で厳密に1px描画）
-  if (u_showGrid == 1 && terrain == 1u && !onBorderEdge && u_zoom >= 10.0) {
+  // ズーム時のセルグリッド線描画（陸マスのみ・国境線表示中の国境線上は除外・隣接物理ピクセル境界で厳密に1px描画）
+  if (u_showGrid == 1 && terrain == 1u && !(u_showBorders == 1 && onBorderEdge) && u_zoom >= 10.0) {
     ivec2 leftCell = ivec2(floor(fragToBoardPos(pixel + vec2(-1.0, 0.0))));
     ivec2 upCell   = ivec2(floor(fragToBoardPos(pixel + vec2( 0.0, 1.0))));
     if (leftCell.x != cellCoord.x || upCell.y != cellCoord.y) {

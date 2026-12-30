@@ -1275,6 +1275,8 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     setOverlayMode,
     showCoreMarker,
     setShowCoreMarker,
+    showBorders,
+    setShowBorders,
     showFactionNames,
     setShowFactionNames,
     showGrid,
@@ -2219,6 +2221,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         mapSettingsOpen={mapSettingsOpen}
         overlayMode={effectiveOverlayMode}
         showCoreMarker={showCoreMarker}
+        showBorders={showBorders}
         showFactionNames={showFactionNames}
         showGrid={showGrid}
         showMinimap={showMinimap}
@@ -2246,6 +2249,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           setMapSettingsOpen(false);
         }}
         onToggleShowCoreMarker={setShowCoreMarker}
+        onToggleShowBorders={setShowBorders}
         onToggleShowFactionNames={setShowFactionNames}
         onToggleShowGrid={setShowGrid}
         onToggleShowMinimap={handleToggleShowMinimap}

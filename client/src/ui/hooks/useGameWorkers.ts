@@ -205,6 +205,9 @@ export function useGameWorkers(params: UseGameWorkersParams) {
   const [showCoreMarker, setShowCoreMarker] = useState<boolean>(() =>
     loadBoolPref('seiryokuzu_show_core_marker', true)
   );
+  const [showBorders, setShowBorders] = useState<boolean>(() =>
+    loadBoolPref('seiryokuzu_show_borders', true)
+  );
   const [showFactionNames, setShowFactionNames] = useState<boolean>(() =>
     loadBoolPref('seiryokuzu_show_faction_names', true)
   );
@@ -1246,6 +1249,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     showFactionNames,
     effectiveOverlayMode,
     showCoreMarker,
+    showBorders,
     showGrid,
     showAutoPaintTargets,
     autoPaintEditActive,
@@ -1268,6 +1272,8 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     setOverlayMode,
     showCoreMarker,
     setShowCoreMarker,
+    showBorders,
+    setShowBorders,
     showFactionNames,
     setShowFactionNames,
     showFactionNamesRef,
