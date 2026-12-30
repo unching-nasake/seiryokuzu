@@ -103,6 +103,9 @@ function buildStandaloneTimelapseHtmlPrefix(
     initial_settings: {
       overlayMode: initialSettings.overlayMode,
       showFactionNames: Boolean(initialSettings.showFactionNames),
+      ...(initialSettings.showBorders !== undefined
+        ? { showBorders: Boolean(initialSettings.showBorders) }
+        : {}),
       ...(initialSettings.showLeaderboard !== undefined
         ? { showLeaderboard: Boolean(initialSettings.showLeaderboard) }
         : {}),

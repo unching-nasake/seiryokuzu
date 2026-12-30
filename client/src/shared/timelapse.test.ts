@@ -1034,6 +1034,39 @@ describe('timelapse shared helpers', () => {
     expect(embedded.meta.initial_settings.showLeaderboard).toBe(false);
   });
 
+  it.each([false, true, undefined])('buildStandaloneTimelapseHtml は showBorders=%s を initial_settings へ引き継ぐ', async (showBorders) => {
+    const payload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00]);
+    const parsed = parseTimelapseBundle(
+      encodeBundle(
+        {
+          version: 2,
+          season_id: 3,
+          exported_at: '2026-12-30T00:00:00Z',
+          max_layers: 10,
+          assimilation_required_ticks: 10,
+          factions: [],
+          frames: [{ id: 1, tick_number: 0, encoding: 0 as const, board_width: 4, board_height: 4, created_at: 't1', gz_len: payload.length }],
+        },
+        [payload]
+      )
+    );
+    const html = await buildStandaloneTimelapseHtml(parsed, 'console.log(1);', {
+      overlayMode: 0,
+      showFactionNames: true,
+      ...(showBorders !== undefined ? { showBorders } : {}),
+    }).text();
+    const metaMatch = html.match(
+      /<script id="seiryokuzu-timelapse-meta" type="application\/json">([\s\S]*?)<\/script>/
+    );
+    const frameElements = extractStandaloneFrameElements(html);
+    const embedded = parseStandaloneTimelapseEmbedded(metaMatch![1], frameElements);
+    if (showBorders === undefined) {
+      expect('showBorders' in embedded.meta.initial_settings).toBe(false);
+    } else {
+      expect(embedded.meta.initial_settings.showBorders).toBe(showBorders);
+    }
+  });
+
   it('resolveTimelapseLeaderboardState が LRU キャッシュと前フレーム参照を正しく維持する', () => {
     const makeGpu = (fid: number) => {
       const g = new Uint8Array(4);

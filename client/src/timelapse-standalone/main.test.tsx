@@ -4,13 +4,23 @@ import { expect, it, vi } from 'vitest';
 import { FakeDocument } from '../ui/testFakeDom';
 import { uint8ArrayToBase64 } from '../shared/timelapse';
 
-const { upload, dispose } = vi.hoisted(() => ({ upload: vi.fn(), dispose: vi.fn() }));
+const { upload, dispose, createdRenderers } = vi.hoisted(() => ({
+  upload: vi.fn(),
+  dispose: vi.fn(),
+  createdRenderers: [] as Array<{ showBorders?: boolean; showGrid?: boolean; showCoreMarker?: boolean }>,
+}));
 vi.mock('../renderer/glRenderer', () => ({
   subscribeReducedMotion: () => () => {},
   BoardGLRenderer: class {
     camera = { zoom: 1 };
+    showBorders?: boolean;
+    showGrid?: boolean;
+    showCoreMarker?: boolean;
     uploadFullBoard = upload;
     dispose = dispose;
+    constructor() {
+      createdRenderers.push(this);
+    }
     updateFactionMetadata() {}
     requestRender() {}
   },
@@ -151,6 +161,48 @@ it('独立ビューアは 6 で同盟表示に切り替え、ボタンやその�
     // 対照: 背景(body)の Space は再生切替として処理(preventDefault)される
     const bgSpace = dispatchKey(doc.body, ' ');
     expect(bgSpace.defaultPrevented).toBe(true);
+  } finally {
+    act(() => render(null, doc.body as unknown as Element));
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  { label: 'showBorders=false', value: false, expected: false },
+  { label: 'showBorders=true', value: true, expected: true },
+  { label: '旧形式(未指定)', value: undefined, expected: true },
+])('独立ビューアは initial_settings の国境表示設定を復元する（$label）', async ({ value, expected }) => {
+  vi.resetModules();
+  createdRenderers.length = 0;
+  const doc = new FakeDocument();
+  doc.hidden = true;
+  const meta = {
+    version: 2, season_id: 1, max_layers: 10, assimilation_required_ticks: 10, factions: [],
+    initial_settings: {
+      overlayMode: 0,
+      showFactionNames: false,
+      showLeaderboard: false,
+      ...(value !== undefined ? { showBorders: value } : {}),
+    },
+    frames: [{ id: 1, tick_number: 0, board_width: 4, board_height: 2, created_at: '2026-12-16T00:00:00Z', encoding: 0 }],
+  };
+  const data = new Blob([new Uint8Array(4 * 2 * 8)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const valid = uint8ArrayToBase64(new Uint8Array(await new Response(data).arrayBuffer()));
+  Object.assign(doc, {
+    getElementById(id: string) {
+      if (id === 'app') return doc.body;
+      if (id === 'seiryokuzu-timelapse-meta') return { textContent: JSON.stringify(meta) };
+      if (id === 'seiryokuzu-timelapse-standalone-style') return {};
+      return null;
+    },
+    querySelectorAll: () => [{ textContent: valid }],
+  });
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 1200, innerHeight: 800 }));
+  try {
+    await act(async () => { await import('./main'); });
+    await vi.waitFor(() => expect(createdRenderers).toHaveLength(1));
+    expect(createdRenderers[0].showBorders).toBe(expected);
   } finally {
     act(() => render(null, doc.body as unknown as Element));
     vi.unstubAllGlobals();

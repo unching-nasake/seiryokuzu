@@ -315,6 +315,7 @@ function StandaloneTimelapseApp({
     renderer.showGrid = false;
     renderer.overlayMode = overlayMode;
     renderer.showCoreMarker = false;
+    renderer.showBorders = meta.initial_settings?.showBorders ?? true;
     renderer.maxLayers = meta.max_layers;
     renderer.assimilationRequiredTicks = meta.assimilation_required_ticks;
     const initialFrameId = meta.frames[0]?.id ?? null;

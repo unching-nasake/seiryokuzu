@@ -2497,6 +2497,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             void downloadTimelapseHtml({
               overlayMode: effectiveOverlayMode,
               showFactionNames,
+              showBorders,
               showLeaderboard: showTimelapseLeaderboard,
               showWarLines: showTimelapseWarLines,
             }),

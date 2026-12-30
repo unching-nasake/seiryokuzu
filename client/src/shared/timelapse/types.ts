@@ -47,6 +47,7 @@ export interface ParsedTimelapseBundle {
 export interface StandaloneTimelapseInitialSettings {
   overlayMode: StandaloneOverlayMode;
   showFactionNames: boolean;
+  showBorders?: boolean;
   showLeaderboard?: boolean;
   showWarLines?: boolean;
   gameTitle?: string;
