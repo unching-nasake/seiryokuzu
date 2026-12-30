@@ -199,6 +199,11 @@ export function resolveCessionAcceptBlockReason(
   return null;
 }
 
+function cessionReadError(err: unknown): string {
+  const reason = err instanceof Error ? err.message : '通信エラー';
+  return `割譲内容を確認できませんでした（${reason}）。一覧を確認し、再度操作してください`;
+}
+
 type CessionViewer = Pick<UserProfile, 'id' | 'logout_id' | 'faction_id'>;
 
 function cessionOwner({ id, faction_id, logout_id }: UserProfile): CessionViewer {
@@ -373,6 +378,23 @@ export function useCessionController({
   diplomacyRef.current = diplomacy;
   const prevProposalIdsRef = useRef<Set<number> | null>(null);
 
+  const [feedback, setFeedback] = useState<{
+    owner: CessionViewer;
+    modal: typeof modal;
+    proposalId: number;
+    message: string;
+  } | null>(null);
+  const feedbackEpoch = useRef(0);
+  const reportCession = useCallback((proposalId: number, message: string, level: 'error' | 'info') => {
+    const viewer = stateRef.current.user;
+    if (!viewer || unmountedRef.current) return;
+    setFeedback({ owner: cessionOwner(viewer), modal: display.current.modal, proposalId, message });
+    addToast(message, level);
+  }, [addToast, stateRef, unmountedRef]);
+  const cessionFeedback = feedback && sameCessionViewer(feedback.owner, user) && feedback.modal === modal &&
+    (modal || !cessionPreview || cessionPreview.id === feedback.proposalId)
+    ? feedback.message : null;
+
   const stopRead = useCallback((expired: boolean) => {
     const read = pendingRead.current;
     if (!read) return;
@@ -383,15 +405,25 @@ export function useCessionController({
       if (!unmountedRef.current) setCessionResponseId(null);
     }
     if (expired && !unmountedRef.current && sameCessionViewer(read.owner, stateRef.current.user)) {
-      addToast('割譲の状況が変わりました。一覧を確認してください', 'info');
+      reportCession(read.id, '割譲の状況が変わりました。一覧を確認してください', 'info');
     }
-  }, [addToast, stateRef, unmountedRef]);
+  }, [reportCession, stateRef, unmountedRef]);
 
   // マップ確認と回答確認は同じ画面を更新するため、画面離脱時は両方の取得を失効させる。
   const cancelPendingCessionPreview = useCallback(() => {
+    feedbackEpoch.current++;
+    setFeedback(null);
     stopRead(false);
     cessionFetchGuardRef.current.invalidateAll();
   }, [stopRead]);
+
+  useEffect(() => {
+    if (feedback && (!sameCessionViewer(feedback.owner, user) || feedback.modal !== modal)) {
+      setFeedback(null);
+    }
+    const read = pendingRead.current;
+    if (read && !sameCessionViewer(read.owner, user)) cancelPendingCessionPreview();
+  }, [feedback, modal, user, cancelPendingCessionPreview]);
 
   const invalidateCessionProposal = useCallback((proposalId: number, extinctFactionId?: number) => {
     if (proposalId > 0) {
@@ -931,7 +963,7 @@ export function useCessionController({
         ) {
           return;
         }
-        addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
+        reportCession(proposalId, cessionReadError(err), 'error');
         void forceRefreshMetadataRef.current();
       } finally {
         if (pendingRead.current?.controller === controller) pendingRead.current = null;
@@ -939,6 +971,7 @@ export function useCessionController({
     },
     [
       cancelPendingCessionPreview,
+      reportCession,
       addToast,
       autoPaintEditActiveRef,
       closeModal,
@@ -960,6 +993,11 @@ export function useCessionController({
   const handleRespondCessionDirect = useCallback(
     async (proposal: CessionProposalSummary, accept: boolean) => {
       if (cessionBusyRef.current) return;
+      cancelPendingCessionPreview();
+      const epoch = feedbackEpoch.current;
+      const report = (message: string, level: 'info' | 'error') => {
+        if (epoch === feedbackEpoch.current) reportCession(proposal.id, message, level);
+      };
       const curUser = stateRef.current.user;
       const dir = normalizeCessionDirection(proposal.direction);
       const currentOfficer = () => {
@@ -976,7 +1014,7 @@ export function useCessionController({
           Boolean(curUser?.permissions.is_vice_leader)
         )
       ) {
-        addToast('全領土の割譲（併合）要求を承認できるのは勢力主のみです', 'error');
+        report('全領土の割譲（併合）要求を承認できるのは勢力主のみです', 'error');
         return;
       }
       if (
@@ -985,11 +1023,9 @@ export function useCessionController({
           curUser.faction_id <= 0 ||
           (!curUser.permissions.is_leader && !curUser.permissions.is_vice_leader))
       ) {
-        addToast('割譲の却下は勢力主または副主のみ実行できます', 'error');
+        report('割譲の却下は勢力主または副主のみ実行できます', 'error');
         return;
       }
-      // 先に開いたマップの遅延応答で、この後の確認画面が閉じないようにする。
-      cancelPendingCessionPreview();
       const fetchGen = cessionFetchGuardRef.current.begin(proposal.id, [
         proposal.from_faction_id,
         proposal.to_faction_id,
@@ -1005,13 +1041,13 @@ export function useCessionController({
         const latest = currentOfficer();
         if (!latest) {
           if (sameCessionViewer(curUser, stateRef.current.user)) {
-            addToast('割譲の操作権限が変更されました', 'error');
+            report('割譲の操作権限が変更されました。勢力主または副主に確認してください', 'error');
           }
           return null;
         }
         if (!cessionFetchGuardRef.current.isCurrent(proposal.id, fetchGen,
           detail && [detail.from_faction_id, detail.to_faction_id])) {
-          addToast('割譲の状況が変わりました。一覧を確認してください', 'info');
+          report('割譲の状況が変わりました。一覧を確認してください', 'info');
           return null;
         }
         return latest;
@@ -1033,7 +1069,7 @@ export function useCessionController({
               Boolean(latest.permissions.is_vice_leader)
             )
           ) {
-            addToast('全領土の割譲（併合）要求を承認できるのは勢力主のみです', 'error');
+            report('全領土の割譲（併合）要求を承認できるのは勢力主のみです', 'error');
             return;
           }
           const preview = cessionPreviewRef.current;
@@ -1046,7 +1082,7 @@ export function useCessionController({
             const res = await api.respondCession(proposal.id, { accept: false, expire_if_empty: true }, latest);
             if (!currentOfficer()) return;
             if (res.expired) {
-              addToast(
+              report(
                 detailIsReq
                   ? '要求対象の領土がすべて失われているため要求を取り消しました'
                   : '割譲対象の領土がすべて失われているため提案を取り消しました',
@@ -1063,16 +1099,16 @@ export function useCessionController({
           }
           const blockReason = resolveCessionAcceptBlockReason(detail, detailDir);
           if (blockReason) {
-            addToast(blockReason, 'error');
+            report(blockReason, 'error');
             void forceRefreshMetadataRef.current();
             return;
           }
           if (!detail.confirmation_token) {
-            addToast('割譲の確認情報を取得できませんでした。再読み込みしてください', 'error');
+            report('割譲の確認情報を取得できませんでした。再読み込みしてください', 'error');
             return;
           }
           if (preview?.id === proposal.id && preview.confirmation_token !== detail.confirmation_token) {
-            addToast('対象が変わったため表示を更新しました。内容を確認して再度承認してください', 'info');
+            report('割譲対象が変わったため表示を更新しました。範囲と内容を確認して再度承認してください', 'info');
             return;
           }
           setCessionConfirm({
@@ -1117,7 +1153,7 @@ export function useCessionController({
         });
       } catch (err) {
         if (!checkResponse()) return;
-        addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
+        report(cessionReadError(err), 'error');
         void forceRefreshMetadataRef.current();
       } finally {
         if (pendingRead.current?.controller === controller) pendingRead.current = null;
@@ -1127,7 +1163,7 @@ export function useCessionController({
         }
       }
     },
-    [addToast, cancelPendingCessionPreview, factionMapRef, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
+    [reportCession, cancelPendingCessionPreview, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
   );
 
   const handleCancelCession = useCallback(
@@ -1547,7 +1583,10 @@ export function useCessionController({
     setCessionPreview,
     cessionPreviewRef,
     cessionBusy,
-    cessionResponseId,
+    cessionResponseId: pendingRead.current && !sameCessionViewer(pendingRead.current.owner, user)
+      ? null : cessionResponseId,
+    cessionFeedback,
+    mapCessionFeedback: modal ? null : cessionFeedback,
     cessionBusyRef,
     cessionConfirm: checking ? { ...cessionConfirm, checking } : cessionConfirm,
     openCessionProposeConfirm: (draft: Omit<Extract<CessionConfirmState, { kind: 'propose' }>, 'owner'>) => {

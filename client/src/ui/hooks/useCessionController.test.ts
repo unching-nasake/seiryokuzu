@@ -346,6 +346,26 @@ it('対象ゼロの失効処理 POST 中は提案が消えても送信ロック�
   }
 });
 
+it('トーストが表示されなくても取得失敗と再確認の理由が残り、離脱で消える', async () => {
+  const { ctrl } = setupCessionController();
+  const get = vi.spyOn(api, 'getCessionProposal')
+    .mockRejectedValueOnce(new Error('HTTP 500'))
+    .mockResolvedValueOnce({ ...detail, active_spans: [[0, 1, 1]], confirmation_token: 'changed' });
+  try {
+    await ctrl.handleRespondCessionDirect(proposal, true);
+    expect(setupCessionController(true).ctrl.cessionFeedback).toMatch(/500.*再度/);
+    ctrl.cessionPreviewRef.current = detail;
+    await ctrl.handleRespondCessionDirect(proposal, true);
+    expect(ctrl.setCessionConfirm).not.toHaveBeenCalled();
+    expect(ctrl.cessionPreviewRef.current?.active_spans).toEqual([[0, 1, 1]]);
+    expect(setupCessionController(true).ctrl.cessionFeedback).toContain('再度承認');
+    ctrl.cancelPendingCessionPreview();
+    expect(setupCessionController(true).ctrl.cessionFeedback).toBeNull();
+  } finally {
+    get.mockRestore();
+  }
+});
+
 it('承認の詳細取得中は再送せず、提案失効を通知して再操作できる', async () => {
   const { ctrl, addToast } = setupCessionController();
   const get = vi.spyOn(api, 'getCessionProposal').mockResolvedValue(detail);

@@ -481,6 +481,7 @@ export interface FactionCessionTabProps {
   timelapseMode?: boolean;
   cessionBusy?: boolean;
   cessionResponseId?: number | null;
+  cessionFeedback?: string | null;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -502,6 +503,7 @@ export function FactionCessionTab({
   timelapseMode = false,
   cessionBusy = false,
   cessionResponseId,
+  cessionFeedback,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -588,6 +590,7 @@ export function FactionCessionTab({
         </div>
       </div>
 
+      {cessionFeedback && <div role="alert">{cessionFeedback}</div>}
       <div class="section-title">自勢力宛ての割譲提案・要求</div>
       {incomingCessions.length === 0 ? (
         <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>

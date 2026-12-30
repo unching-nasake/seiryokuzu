@@ -131,6 +131,7 @@ export interface BottomHudHostProps {
     cessionSummary: CessionSelectionSummary;
     cessionSelectedSpansRef: RefBox<CessionSpan[]>;
     cessionBusy: boolean;
+    cessionFeedback?: string | null;
     cessionPreview: CessionProposalDetail | null;
     ceasefirePickMode?: import('./CessionControls').CeasefirePickModeProps | null;
     onChangeCessionTargetFaction: (fid: number) => void;
@@ -392,6 +393,7 @@ export function BottomHudHost(props: BottomHudHostProps) {
     return (
       <CessionPreviewBar
         detail={preview}
+        feedback={cession.cessionFeedback}
         myFactionId={props.user?.faction_id ?? 0}
         isLeader={Boolean(props.user?.permissions.is_leader)}
         isViceLeader={Boolean(props.user?.permissions.is_vice_leader)}
@@ -411,6 +413,16 @@ export function BottomHudHost(props: BottomHudHostProps) {
         onBackToFaction={cession.onBackToFactionCessionTab}
         onClose={cession.onResetCessionState}
       />
+    );
+  }
+
+  if (cession.cessionFeedback) {
+    return (
+      <aside class="auto-paint-editor-bar cession-preview-bar">
+        <div role="alert">{cession.cessionFeedback}</div>
+        <button type="button" class="btn btn-sm" onClick={cession.onBackToFactionCessionTab}>割譲一覧へ</button>
+        <button type="button" class="btn btn-sm" onClick={cession.onResetCessionState}>閉じる</button>
+      </aside>
     );
   }
 

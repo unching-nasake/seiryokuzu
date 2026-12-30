@@ -66,6 +66,7 @@ export function buildCessionHud(
     cessionSummary: editor.cessionSummary,
     cessionSelectedSpansRef: editor.cessionSelectedSpansRef,
     cessionBusy: editor.cessionBusy,
+    cessionFeedback: editor.mapCessionFeedback,
     cessionPreview: editor.cessionPreview,
     ceasefirePickMode: editor.ceasefirePick
       ? {

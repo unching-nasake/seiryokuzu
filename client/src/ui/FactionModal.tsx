@@ -96,6 +96,7 @@ export interface FactionModalProps {
   onStartAbandonEdit?: () => void;
   cessionBusy?: boolean;
   cessionResponseId?: number | null;
+  cessionFeedback?: string | null;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -160,6 +161,7 @@ export function FactionModal({
   onStartAbandonEdit,
   cessionBusy = false,
   cessionResponseId,
+  cessionFeedback,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -493,6 +495,8 @@ export function FactionModal({
     }
   }, [initialTab]);
 
+  const [lostCessionAccess, setLostCessionAccess] = useState<string | null>(null);
+  const viewerKey = user ? JSON.stringify([user.id, user.logout_id, user.faction_id]) : null;
   // 役職・権限を失った場合に権限限定タブが開かれたまま空表示にならないよう戻す
   useEffect(() => {
     if (
@@ -500,9 +504,12 @@ export function FactionModal({
       (factionTab === 'war' && !canManageWar) ||
       (factionTab === 'cession' && !canManageCession)
     ) {
+      if (factionTab === 'cession' && cessionResponseId != null) setLostCessionAccess(viewerKey);
       setFactionTab('policy');
+    } else if (canManageCession || factionTab !== 'policy' || lostCessionAccess !== viewerKey) {
+      setLostCessionAccess(null);
     }
-  }, [isLeader, canManageWar, canManageCession, factionTab]);
+  }, [isLeader, canManageWar, canManageCession, factionTab, cessionResponseId, viewerKey, lostCessionAccess]);
 
   const fMap = new Map(factions.map((f) => [f.id, f]));
   const myFactionSummary = fMap.get(myFactionId) ?? null;
@@ -557,6 +564,9 @@ export function FactionModal({
           </button>
         </div>
 
+        {lostCessionAccess && lostCessionAccess === viewerKey && (
+          <div role="alert">割譲の操作権限が変更されました。勢力主または副主に確認してください。</div>
+        )}
         {isPhaseLocked && (
           <div
             style={{
@@ -1080,6 +1090,7 @@ export function FactionModal({
                 timelapseMode={timelapseMode}
                 cessionBusy={cessionBusy}
                 cessionResponseId={cessionResponseId}
+                cessionFeedback={cessionFeedback}
                 onInspectCession={onInspectCession}
                 onCancelCessionPreview={onCancelCessionPreview}
                 onRequestRespondCession={onRequestRespondCession}

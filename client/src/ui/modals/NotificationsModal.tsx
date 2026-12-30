@@ -78,6 +78,7 @@ export interface NotificationsModalProps {
   onOpenPoints?: () => void;
   cessionBusy?: boolean;
   cessionResponseId?: number | null;
+  cessionFeedback?: string | null;
   onInspectCession?: (proposalId: number) => void;
   onCancelCessionPreview?: () => void;
   onRequestRespondCession?: (proposal: CessionProposalSummary, accept: boolean) => void;
@@ -125,6 +126,7 @@ export function NotificationsModal({
   onOpenPoints,
   cessionBusy = false,
   cessionResponseId,
+  cessionFeedback,
   onInspectCession,
   onCancelCessionPreview,
   onRequestRespondCession,
@@ -529,6 +531,7 @@ export function NotificationsModal({
             閉じる
           </button>
         </div>
+        {cessionFeedback && <div role="alert">{cessionFeedback}</div>}
         <div class="modal-body">
           {isPhaseLocked && (
             <div
