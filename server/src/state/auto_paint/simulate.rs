@@ -1467,6 +1467,7 @@ pub(super) mod connectivity_scheduling_tests {
                 target_faction: 0,
                 is_enclave: false,
                 custom_color: None,
+                reinforce_target: None,
                 support_owner: Some(2),
             };
             world

@@ -200,7 +200,8 @@ pub(super) async fn apply_paint_in_tx<'a>(
     }
 
     // ログ文言や core_count 増減のため、適用後のセル状態を事前算出する
-    let next_layers_preview = prev_cell.layers.saturating_add(1).min(rules_cfg.max_layers);
+    let next_layers_preview = eval.reinforce_target
+        .unwrap_or_else(|| prev_cell.layers.saturating_add(1).min(rules_cfg.max_layers));
     let next_is_core_preview = predict_next_is_core(
         eval.kind,
         prev_cell,

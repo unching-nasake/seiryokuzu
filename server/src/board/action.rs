@@ -43,6 +43,8 @@ pub enum ActionKind {
 pub struct EvaluatedAction {
     /// 陸路または最寄りの港を提供した領有勢力
     pub support_owner: Option<u16>,
+    /// 一括重ね塗りで費用計算済みの到達層。通常の重ね塗りは1層ずつ増やす。
+    pub reinforce_target: Option<u8>,
     pub kind: ActionKind,
     pub cost: u16,
     pub is_enclave: bool,
@@ -57,6 +59,8 @@ pub enum ActionError {
     OutOfBounds,
     SeaTile,
     MaxLayersReached,
+    LayersDecreased,
+    ReinforceCostOverflow,
     NotOwnedForRecolor,
     SameColor,
     EnemyRequiresAdjacency,
@@ -820,6 +824,7 @@ impl Board {
             return Err(ActionError::MaxLayersReached);
         }
         Ok(EvaluatedAction {
+            reinforce_target: None,
             support_owner: None,
             kind: ActionKind::Reinforce,
             cost: cfg.reinforce_cost,
@@ -1236,6 +1241,7 @@ impl Board {
                     return Err(ActionError::SameColor);
                 }
                 Ok(EvaluatedAction {
+                    reinforce_target: None,
                     support_owner: None,
                     kind: ActionKind::Recolor,
                     cost: 0,
@@ -1263,6 +1269,7 @@ impl Board {
                     }
                 }
                 Ok(EvaluatedAction {
+                    reinforce_target: None,
                     support_owner: None,
                     kind: ActionKind::Develop,
                     cost: cfg.develop_ap_cost(cur_dev),
@@ -1317,6 +1324,7 @@ impl Board {
                     let is_enclave = !is_adjacent && has_territory;
                     let cost = self.compute_action_cost(x, y, ids, cfg.claim_cost, cfg);
                     Ok(EvaluatedAction {
+                        reinforce_target: None,
                         support_owner: None,
                         kind: ActionKind::ClaimNeutral,
                         cost,
@@ -1335,7 +1343,23 @@ impl Board {
                     ) {
                         return Err(ActionError::RequiresSupply);
                     }
-                    Self::evaluate_supplied_reinforce(cell, faction_id, custom_color, cfg, rules)
+                    let mut eval = Self::evaluate_supplied_reinforce(cell, faction_id, custom_color, cfg, rules)?;
+                    if let Some(cond) = condition {
+                        if let Some(start) = cond.start_layers {
+                            if cell.layers < start {
+                                return Err(ActionError::LayersDecreased);
+                            }
+                            if cond.target_layers > rules.max_layers {
+                                return Err(ActionError::MaxLayersReached);
+                            }
+                            // 到達済みは上で除外済み。同時に増えた分は請求しない。
+                            let added = cond.target_layers - cell.layers;
+                            eval.cost = cfg.reinforce_cost.checked_mul(u16::from(added))
+                                .ok_or(ActionError::ReinforceCostOverflow)?;
+                            eval.reinforce_target = Some(cond.target_layers);
+                        }
+                    }
+                    Ok(eval)
                 } else {
                     // 他勢力マスを奪う（補給済みの自勢力マスとの8近傍隣接、または発進港と同じ海域の沿岸同士が必要）
                     let priority = |id: &u16| (*id != faction_id, *id);
@@ -1398,6 +1422,7 @@ impl Board {
                         self.compute_action_cost(x, y, ids, base_cost, cfg)
                     };
                     Ok(EvaluatedAction {
+                        reinforce_target: None,
                         support_owner: (owner != faction_id).then_some(owner),
                         kind,
                         cost,
@@ -1478,7 +1503,7 @@ impl Board {
             }
             ActionKind::Reinforce => {
                 // 破損データ等で layers == 255 の場合でもパニック・ラップアラウンドしないよう飽和加算
-                next.layers = old.layers.saturating_add(1).min(rules.max_layers);
+                next.layers = eval.reinforce_target.unwrap_or_else(|| old.layers.saturating_add(1)).min(rules.max_layers);
                 if let Some(cid) = eval.custom_color {
                     next.color_id = cid;
                 }

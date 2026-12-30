@@ -975,6 +975,7 @@ fn diagnostic_auto_discount_checks_each_port_once() {
             board.support.insert((4, 1), (4..=14).collect());
             let mut eval = EvaluatedAction {
                 kind: ActionKind::CaptureEnemyNormal, cost: 10, target_faction: 4,
+                reinforce_target: None,
                 is_enclave: false, custom_color: None, support_owner: None,
             };
             let mut rules = GameRulesConfig::default();

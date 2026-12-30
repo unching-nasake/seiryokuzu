@@ -66,6 +66,8 @@ pub struct PaintCondition {
     pub target_layers: u8,
     /// true の場合、自勢力マスへの重ね塗り (Reinforce) のみ許可し、奪取・獲得に化けないようにする
     pub reinforce_only: bool,
+    /// 21バイトの一括重ね塗りのみ。見積もり時の開始層を下回ったら拒否する。
+    pub start_layers: Option<u8>,
     /// 開戦確認なしの一括操作で許容する割引・端数精算後のAP
     pub max_cost_ap: Option<u16>,
 }
@@ -97,6 +99,7 @@ fn decode_paint_condition(target_layers: u8, flags: u8) -> Option<PaintCondition
         disable_alliance_support: flags & 0x80 != 0,
         target_layers,
         max_cost_ap: None,
+        start_layers: None,
         reinforce_only: (flags & 1) != 0,
     })
 }
@@ -229,6 +232,12 @@ impl ClientBatchActionMsg {
         let y = u16::from_le_bytes([data[3], data[4]]);
         let mode = ActionMode::from_u8(data[5])?;
         let color_id = data[6];
+        // 非開戦の領有者付き20バイト形式に開始層を追加した場合だけ複数層を許可する。
+        let (data, start_layers) = if data[7] == 0 && data.len() == 21 {
+            (&data[..20], Some(data[20]))
+        } else {
+            (data, None)
+        };
         // AP上限・条件付きの旧形式に領有者ID（および開戦対象集合の版）を付加した場合に取り出す。
         let (frame, owner, batch_scope) = match (data[7], data.len()) {
             (0, 20) | (1, 22) => {
@@ -250,6 +259,17 @@ impl ClientBatchActionMsg {
         let (mut confirm_war, expected_faction_id, mut condition) = decode_action_tail(frame, 12)?;
         if let Some(id) = owner {
             condition.as_mut()?.expected_owner = Some(id);
+        }
+        if let Some(start) = start_layers {
+            let cond = condition.as_mut()?;
+            if !matches!(mode, ActionMode::Paint | ActionMode::PaintColored)
+                || expected_faction_id? == 0 || cond.expected_owner.is_none()
+                || cond.max_cost_ap.is_none() || !cond.reinforce_only
+                || start == 0 || start >= cond.target_layers
+            {
+                return None;
+            }
+            cond.start_layers = Some(start);
         }
         if let Some(scope) = batch_scope {
             if let Some(wc) = confirm_war.as_mut() {
@@ -617,6 +637,7 @@ mod tests {
                 expected_owner: None,
                 disable_alliance_support: false,
                 target_layers: 5,
+                start_layers: None,
                 reinforce_only: true,
                 max_cost_ap: None,
             })
@@ -624,6 +645,20 @@ mod tests {
         let guarded = [normal_batch_with_actor.as_slice(), &[1, 0, 10, 0, 3, 0]].concat();
         let cond = ClientBatchActionMsg::decode(&guarded).unwrap().action.condition.unwrap();
         assert_eq!((cond.max_cost_ap, cond.expected_owner), (Some(10), Some(3)));
+        let mut multi = [normal_batch_with_actor.as_slice(), &[255, 0x81, 10, 0, 3, 0, 254]].concat();
+        for mode in [ActionMode::Paint, ActionMode::PaintColored] {
+            multi[5] = mode as u8;
+            let cond = ClientBatchActionMsg::decode(&multi).unwrap().action.condition.unwrap();
+            assert_eq!((cond.start_layers, cond.target_layers), (Some(254), 255));
+            assert!(cond.disable_alliance_support && cond.reinforce_only);
+        }
+        for (index, value) in [(5, 1), (5, 3), (7, 1), (12, 0), (14, 254), (15, 0), (18, 0), (20, 0), (20, 255)] {
+            let mut bad = multi.clone();
+            bad[index] = value;
+            assert!(ClientBatchActionMsg::decode(&bad).is_none(), "{index}={value}");
+        }
+        multi.push(0);
+        assert!(ClientBatchActionMsg::decode(&multi).is_none());
         let off = [normal_batch_with_actor.as_slice(), &[5, 0x81]].concat();
         let condition = ClientBatchActionMsg::decode(&off).unwrap().action.condition.unwrap();
         assert!(condition.disable_alliance_support && condition.reinforce_only);

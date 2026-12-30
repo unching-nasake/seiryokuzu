@@ -97,6 +97,7 @@ pub async fn create_faction(
     let initial_core_flag = i64::from(will_consume_initial_core);
     let protection_ticks = rules_cfg.faction_protection_ticks as i64;
     let eval = crate::board::EvaluatedAction {
+        reinforce_target: None,
         support_owner: None,
         kind: crate::board::ActionKind::ClaimNeutral,
         cost: claim_cost,

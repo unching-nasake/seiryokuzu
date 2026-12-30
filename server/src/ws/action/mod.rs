@@ -832,6 +832,8 @@ pub(super) fn action_error_text(err: &ActionError, max_layers: u8) -> String {
     match err {
         ActionError::OutOfBounds => "盤面範囲外です".to_string(),
         ActionError::SeaTile => "海マスは塗れません".to_string(),
+        ActionError::LayersDecreased => "層数が減りました。再見積もりしてください".to_string(),
+        ActionError::ReinforceCostOverflow => "一括重ね塗りの消費APが上限を超えています".to_string(),
         ActionError::MaxLayersReached => format!("重ね塗りは最大{}層までです", max_layers),
         ActionError::NotOwnedForRecolor => "自勢力のマスのみ色変更できます".to_string(),
         ActionError::SameColor => "現在と同じ色です".to_string(),
