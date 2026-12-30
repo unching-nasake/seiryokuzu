@@ -2474,7 +2474,8 @@ describe('logic.worker patchSabDirty', () => {
   });
 });
 
-it('分割見積中の取消と新規要求は旧世代の継続を破棄する', async () => {
+it.each(['timer', 'channel', 'constructorError', 'sendError'])(
+  '分割見積中の取消・新規要求・再初期化は旧世代の継続を破棄する %s', async mode => {
   vi.useFakeTimers();
   try {
     const raw = new Uint8Array(100 * 100 * CELL_BYTES);
@@ -2485,22 +2486,67 @@ it('分割見積中の取消と新規要求は旧世代の継続を破棄する'
     }
     setBoardCell(raw,100,0,50,{ factionId:1, isCore:true, layers:1 });
     const { mockSelf } = await setupLogicWorker(100,raw);
+    const pending: Array<() => void> = [];
+    const close = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let created = 0;
+    if (mode !== 'timer') {
+      Object.assign(mockSelf, { MessageChannel: class {
+        port1 = { close, onmessage: null as (() => void) | null };
+        port2 = { close, postMessage: () => {
+          pending.push(this.port1.onmessage!);
+          if (mode === 'sendError') throw Error('send');
+        } };
+        constructor() {
+          created++;
+          if (mode === 'constructorError') throw Error('constructor');
+        }
+      } });
+    }
     const send = (data:object) => mockSelf.onmessage!({ data } as MessageEvent);
     const request = { type:'planMultiSelect', cells, mode:0, myFactionId:1, isLoggedIn:true,
       phase:'active', selectedColorId:1, warFactionIds:[], availableAp:0, canDeclareWar:true };
+    if (mode.endsWith('Error')) {
+      send({ ...request, requestId:0 });
+      vi.runAllTimers();
+      expect(mockSelf.postMessage).toHaveBeenCalledTimes(1);
+      expect(mockSelf.postMessage.mock.calls[0][0]).toMatchObject({
+        type:'multiSelectPlanResult', requestId:0, plan:{ executable:expect.any(Array) },
+      });
+      expect(mockSelf.postMessage.mock.calls[0][0].plan.executable).toHaveLength(5000);
+      mockSelf.postMessage.mockClear();
+    }
     send({ ...request, requestId:1 });
     vi.advanceTimersToNextTimer();
-    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    if (mode === 'channel') {
+      expect(pending).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } else expect(vi.getTimerCount()).toBeGreaterThan(0);
     send({ type:'cancelMultiSelectPlan' });
     vi.runAllTimers();
     send({ ...request, requestId:2 });
     vi.advanceTimersToNextTimer();
     send({ ...request, requestId:3 });
+    vi.advanceTimersToNextTimer();
+    send({ type:'init', boardWidth:100, boardHeight:100, rawCellsBuffer:raw.buffer, skipInitialLabels:true });
+    send({ ...request, requestId:4 });
     vi.runAllTimers();
+    // 古いポートの通知も順に取り出し、新計画だけが継続することを確認する。
+    if (mode === 'channel') {
+      expect(pending).toHaveLength(4);
+      pending.splice(0, 3).forEach(deliver => deliver());
+      expect(pending).toHaveLength(1);
+    }
+    for (let i = 0; pending.length && i < 100; i++) pending.shift()!();
+    expect(pending).toHaveLength(0);
+    expect(created).toBe(mode === 'channel' ? 4 : mode === 'timer' ? 0 : 1);
+    expect(close).toHaveBeenCalledTimes(mode === 'channel' ? 8 : mode === 'sendError' ? 2 : 0);
+    expect(warn).toHaveBeenCalledTimes(mode.endsWith('Error') ? 1 : 0);
     const results = mockSelf.postMessage.mock.calls.map(c => c[0]).filter(m => m.type === 'multiSelectPlanResult');
-    expect(results.map(r => r.requestId)).toEqual([3]);
+    expect(results.map(r => r.requestId)).toEqual([4]);
     expect(results[0].plan.executable).toHaveLength(5000);
   } finally {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }

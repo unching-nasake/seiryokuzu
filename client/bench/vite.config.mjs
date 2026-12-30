@@ -18,15 +18,8 @@ function probe(cancel) {
         replace('field = new Uint16Array(width * height);', 'const started = performance.now(); field = new Uint16Array(width * height);')
         replace('field[k] = best;\n        }\n      }', '$& self.stats.field += performance.now()-started; self.stats.fields++;')
       } else if (id.endsWith('/logic.worker.ts')) {
-        source = `import { createResumeQueue } from '../../bench/resume.js'
-          const queue = createResumeQueue()
-          ` + source
-        replace('function clearMultiPlanRetry(): void {', '$& queue.clear();')
-        replace('multiPlanRetryTimer = setTimeout(resume, 0) as unknown as number;', `
-          if (self.name === 'channel') queue.enqueue(resume);
-          else { $& }
-        `)
-        replace("} else if (next.value.status === 'ok') {", '$& queue.clear();')
+        // 通常版と同じ実装を使い、比較対象だけタイマーに固定する。
+        replace('let planChannelDisabled = false;', "let planChannelDisabled = self.name === 'timer';")
         replace('const readable = acquireReadableCells(rawCells, expectedBytes);',
           'const a = performance.now(); $& self.stats.acquire = performance.now()-a;')
         replace('const scanCells = split ? readable.slice() : readable;',
@@ -43,7 +36,7 @@ function probe(cancel) {
           replace("case 'cancelMultiSelectPlan':\n      clearMultiPlanRetry();",
             "$& self.postMessage({ type:'cancelled' });")
         }
-        replace('if (!next.done) {\n      // 新要求', `
+        replace('if (!next.done) {\n      schedulePlanResume(resume);', `
           const elapsed = performance.now()-start;
           s.active += elapsed;
           s.longest = Math.max(s.longest, elapsed);

@@ -1325,7 +1325,42 @@ function clearInspectRetry(slot?: InspectSlot): void {
   }
 }
 
+// 分割ごとに別タスクへ制御を返す。初回の要求集約と SeqLock の再試行はタイマーのまま。
+let planChannel: MessageChannel | null = null;
+let planChannelDisabled = false;
+
+function closePlanChannel(): void {
+  if (!planChannel) return;
+  planChannel.port1.onmessage = null;
+  planChannel.port1.close();
+  planChannel.port2.close();
+  planChannel = null;
+}
+
+function schedulePlanResume(resume: () => void): void {
+  if (!planChannelDisabled && typeof self.MessageChannel === 'function') {
+    try {
+      if (!planChannel) {
+        const channel = new self.MessageChannel();
+        planChannel = channel;
+        channel.port1.onmessage = () => {
+          // 取消前に取り出された通知で旧計画や次の計画を進めない。
+          if (planChannel === channel) resume();
+        };
+      }
+      planChannel.port2.postMessage(null);
+      return;
+    } catch (error) {
+      closePlanChannel();
+      planChannelDisabled = true;
+      console.warn('分割見積もりをタイマーで再開します', error);
+    }
+  }
+  multiPlanRetryTimer = setTimeout(resume, 0) as unknown as number;
+}
+
 function clearMultiPlanRetry(): void {
+  closePlanChannel();
   if (multiPlanRetryTimer !== null) {
     clearTimeout(multiPlanRetryTimer);
     multiPlanRetryTimer = null;
@@ -1461,9 +1496,9 @@ function runPlan(msg: PlanMultiSelectMsg, attempt: number) {
       while (!next.done) next = job.next();
     }
     if (!next.done) {
-      // 新要求・取消・再初期化はいずれもこの継続タイマーを破棄する。
-      multiPlanRetryTimer = setTimeout(resume, 0) as unknown as number;
+      schedulePlanResume(resume);
     } else if (next.value.status === 'ok') {
+      closePlanChannel();
       self.postMessage({ type: 'multiSelectPlanResult', requestId: msg.requestId, plan: next.value.plan });
     } else {
       scheduleMultiPlanRetry(msg, attempt + 1);
