@@ -1220,11 +1220,11 @@ describe('timelapse shared helpers', () => {
     expect(resolveTimelapseKeyAction(keyEvent('5'), { standaloneMode: false })).toBeNull();
     expect(resolveTimelapseKeyAction(keyEvent('6'), { standaloneMode: false })).toEqual({
       type: 'selectOverlayMode',
-      mode: 5,
+      mode: 4,
     });
     expect(resolveTimelapseKeyAction(keyEvent('6'), { standaloneMode: true })).toEqual({
       type: 'selectOverlayMode',
-      mode: 5,
+      mode: 4,
     });
 
     // Ctrl / Meta / Alt 併用は無視

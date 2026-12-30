@@ -663,6 +663,7 @@ describe('network.worker snapshot & cell diff sync', () => {
     const msgSplit = posted.find((m) => (m as { type?: string }).type === 'dirtyRectFallback') as
       | { dirtyRects?: Array<{ minX: number; minY: number; maxX: number; maxY: number }> }
       | undefined;
+    expect(msgSplit).toMatchObject({ colorLayersOnly: false });
     expect(msgSplit).not.toHaveProperty('ownerRects');
     expect(msgSplit).not.toHaveProperty('layerRects');
     expect(msgSplit?.dirtyRects).toEqual([
@@ -703,7 +704,7 @@ describe('network.worker snapshot & cell diff sync', () => {
     expect(nine.gpuDirtyRects).toEqual([]);
     expect(new Uint8Array(nine.patchBytes)[7]).toBe(9 << 4);
     expect(ttlDiff(6n, 1, true).gpuDirtyRects).toEqual([{ minX: 7, minY: 5, maxX: 7, maxY: 5 }]);
-    expect(ttlDiff(7n, 0).gpuDirtyRects).toHaveLength(1);
+    expect(ttlDiff(7n, 0)).toMatchObject({ colorLayersOnly: false, gpuDirtyRects: [expect.anything()] });
     const layersDiff = (v: bigint, layers: number) => {
       getSocket()!.onmessage!({ data: buildCellDiffFrame(v, [{ x: 5, y: 5, colorId: 2, factionId: 1, layers }]) } as MessageEvent);
       return posted.at(-1) as { gpuDirtyRects: unknown[]; patchBytes: ArrayBuffer };
@@ -715,6 +716,7 @@ describe('network.worker snapshot & cell diff sync', () => {
     expect(new Uint8Array(layersDiff(8n, 3).patchBytes)[13] & 15).toBe(3);
     setLimit(32);
     const changed = layersDiff(9n, 4);
+    expect(changed).toMatchObject({ colorLayersOnly: true, recolorOnly: false });
     expect(changed.gpuDirtyRects).toHaveLength(1);
     expect(new Uint8Array(changed.patchBytes)[13] & 15).toBe(3);
     expect(layersDiff(10n, 5).gpuDirtyRects).toEqual([]);

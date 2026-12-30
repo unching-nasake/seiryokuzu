@@ -75,19 +75,24 @@ it('分離沿岸の同点と距離を従来計画と照合し、AP不足の10万
     setCell(board, width, x, y, {});
     return { x,y };
   });
-  const run = (n:number, indexed:boolean) => {
+  const run = (n:number, indexed:boolean, mixed = false) => {
     const start = performance.now();
     const d = planDistances(board,width,height,new LogicChunkIndex(),n);
     const stats = { evaluations:0 };
-    const job = planMultiSelectChunks(board,width,cells.slice(0,n),
+    const selection = cells.slice(0,n);
+    if (mixed) selection[n-1] = { x:0, y:0 };
+    const job = planMultiSelectChunks(board,width,selection,
       baseParams({ availableAp:0, initialCoreRemaining:0 }),d.owned,d.core,height,indexed,stats);
     let res = job.next();
     while (!res.done) res = job.next();
     console.log('coast', n, indexed, stats.evaluations, performance.now()-start);
-    expect(stats.evaluations).toBe(indexed ? 2*n : n*(n+1)/2);
+    const claims = mixed ? n-1 : n;
+    expect(stats.evaluations).toBe(indexed ? 2*claims : claims*(claims+1)/2);
     expect(res.value.executable.length).toBe(n);
     return res.value;
   };
+  expect(run(1000,true,true)).toEqual(run(1000,false,true));
+  expect(run(100000,true,true).insufficientAp).toBe(true);
   expect(run(1000,true)).toEqual(run(1000,false));
   for (const n of [10000,50000,100000]) expect(run(n,true).insufficientAp).toBe(true);
 }, 60000);
@@ -115,4 +120,115 @@ it.each([false, true])('別海域への開港・旧中核・同費用の選択�
   const actual = run(true);
   expect(actual).toEqual(run(false));
   expect(actual.executable.some(c => c.y > 40)).toBe(restore);
+});
+
+it('支援国が距離場の上限を超えても北側10万件で生セルを繰り返し読まない', () => {
+  const board = createLandBoard(1000).subarray(0, 500000 * 8);
+  const sources = [[0,100], [0,499], [1,499], [2,499], [999,499]];
+  sources.forEach(([x,y],i) => setCell(board,1000,x,y,{ factionId:i+1, layers:1, isCore:true }));
+  const cells = collectRectAddCells(0,0,999,99,1000,new Set()).cells;
+  const params = baseParams({ initialCoreRemaining:0, availableAp:0,
+    support:{ allies:{ 0:[2,3,4,5] }, invitations:[] } });
+  const index = new LogicChunkIndex();
+  index.ensure(board,1000,500);
+  const d = planDistances(board,1000,500,index,cells.length);
+  const start = performance.now();
+  const plan = planMultiSelectExecution(board,1000,cells,params,d.owned,d.core,500);
+  console.log('overflow', d.scannedCells, performance.now()-start);
+  expect(d.scannedCells).toBeLessThanOrEqual(2002500);
+  const exact = (x:number,y:number,fid:number) =>
+    Math.max(Math.abs(x-sources[fid-1][0]), Math.abs(y-sources[fid-1][1]));
+  const reference = planMultiSelectExecution(board,1000,cells,params,exact,exact,500);
+  expect(plan.totalCostAp).toBe(reference.totalCostAp);
+  expect(plan.executable.length).toBe(100000);
+  expect(plan.executable.every((c,i) => {
+    const r = reference.executable[i];
+    return c.key === r.key && c.coreDistance === r.coreDistance && c.costAp === r.costAp &&
+      c.supportOwner === r.supportOwner;
+  })).toBe(true);
+}, 30000);
+
+it('距離場の上限を超えた勢力の領土と中核を区別し、同盟変更・差分・盤面交換を反映する', () => {
+  const width = 80;
+  const board = createLandBoard(width);
+  for (let fid = 1; fid <= 6; fid++) {
+    setCell(board,width,fid,0,{ factionId:fid, isCore:true });
+    setCell(board,width,70,fid,{ factionId:fid });
+  }
+  setCell(board,width,79,79,{ factionId:6, isCore:true });
+  for (let y = 1; y <= 79; y++) setCell(board,width,Math.min(y,77),y,{ factionId:1, layers:1 });
+  const index = new LogicChunkIndex();
+  const run = (cells:Uint8Array, allies:number[]) => {
+    const d = planDistances(cells,width,width,index,100000);
+    const ref = planDistances(cells,width,width,index,0);
+    for (let fid = 1; fid <= 6; fid++) {
+      for (const [x,y] of [[78,79],[70,fid],[0,0],[49,50],[79,79]]) {
+        expect(d.core(x,y,fid)).toBe(ref.core(x,y,fid));
+        expect(d.owned(x,y,fid)).toBe(ref.owned(x,y,fid));
+      }
+    }
+    const params = baseParams({ initialCoreRemaining:0,
+      costConfig:{ ...baseParams().costConfig!, core_distance_threshold:0 },
+      support:{ allies:{ 0:allies }, invitations:[] } });
+    const plan = planMultiSelectExecution(cells,width,[{ x:78, y:79 }],params,d.owned,d.core);
+    expect(plan).toEqual(planMultiSelectExecution(cells,width,[{ x:78, y:79 }],params,ref.owned,ref.core));
+    return plan.executable[0].coreDistance;
+  };
+  expect(run(board,[2,3,4,5,6])).toBe(1);
+  expect(run(board,[2,3,4,5])).toBe(79);
+  const off = (79*width+79)*8;
+  const patch = board.slice(off,off+8);
+  patch[3] = 0;
+  index.applyCellDelta(79,79,2,board,off,patch,0);
+  board.set(patch,off);
+  expect(run(board,[2,3,4,5,6])).toBe(79);
+  const next = board.slice();
+  setCell(next,width,75,79,{ factionId:5, isCore:true });
+  index.invalidate();
+  expect(run(next,[2,3,4,5,6])).toBe(3);
+});
+
+it('南端に密集する4番目の勢力の中核は北側10万件から座標を総当たりしない', () => {
+  const board = createLandBoard(1000).subarray(0, 500000 * 8);
+  for (let fid = 1; fid <= 3; fid++) {
+    setCell(board,1000,fid-1,100,{ factionId:fid, layers:1, isCore:true });
+  }
+  for (let y = 451; y < 500; y++) {
+    for (let x = 0; x < 1000; x++) setCell(board,1000,x,y,{ factionId:4, layers:1, isCore:true });
+  }
+  const index = new LogicChunkIndex();
+  index.ensure(board,1000,500);
+  const d = planDistances(board,1000,500,index,100000);
+  const start = performance.now();
+  for (let fid = 1; fid <= 3; fid++) d.core(0,0,fid);
+  let errors = 0;
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 1000; x++) {
+      if (d.core(x,y,4) !== 451-y) errors++;
+    }
+  }
+  console.log('dense', d.scannedCells, d.positionComparisons, performance.now()-start);
+  expect(errors).toBe(0);
+  expect(d.scannedCells).toBeLessThanOrEqual(1550000);
+  expect(d.positionComparisons).toBeLessThan(1000000);
+}, 120000);
+
+it('密集地の外接矩形に穴があり、中核と領土の範囲が異なっても距離が一致する', () => {
+  const board = createLandBoard(80);
+  for (let fid = 1; fid <= 3; fid++) setCell(board,80,fid,0,{ factionId:fid, isCore:true });
+  for (let y = 25; y < 80; y++) {
+    for (let x = 5; x < 80; x++) {
+      if ((x+y)%7) setCell(board,80,x,y,{ factionId:4, isCore:y >= 30 && x%3 !== 0 });
+    }
+  }
+  const index = new LogicChunkIndex();
+  const d = planDistances(board,80,80,index,100000);
+  const ref = planDistances(board,80,80,index,0);
+  for (let fid = 1; fid <= 3; fid++) d.core(0,0,fid);
+  for (let y = 0; y < 80; y += 3) {
+    for (let x = 0; x < 80; x += 3) {
+      expect(d.owned(x,y,4)).toBe(ref.owned(x,y,4));
+      expect(d.core(x,y,4)).toBe(ref.core(x,y,4));
+    }
+  }
 });

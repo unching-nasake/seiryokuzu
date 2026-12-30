@@ -1101,6 +1101,8 @@ function handleBinaryMessage(
       // 適用前の8バイトを照合できた連続差分だけ。種別不明・欠落時は通常通り更新する。
       let recolorOnly = baseVer !== null && count > 0 &&
         bytes.length === CELL_DIFF_HEADER_BYTES + count * 12;
+      // 通常塗りは選択外の色・層に依存しない。旧中核の所属・TTL など他の全バイトは比較する。
+      let colorLayersOnly = recolorOnly;
       let geographyChanged = false;
       sabBeginWrite(ctrl);
       try {
@@ -1117,11 +1119,15 @@ function handleBinaryMessage(
           const rawOff = cellIdx * CELL_BYTES;
 
           // 勢力名ラベル再計算が不要な色変更・重ね塗り・同化更新をスキップできるよう、地形/所有勢力の変化を検出する
-          if (recolorOnly) {
-            recolorOnly = rawCells[rawOff + 1] !== bytes[cellOffset + 5];
-            for (let j = 0; recolorOnly && j < CELL_BYTES; j++) {
-              if (j !== 1 && rawCells[rawOff + j] !== bytes[cellOffset + 4 + j]) recolorOnly = false;
+          if (colorLayersOnly) {
+            for (let j = 0; j < CELL_BYTES; j++) {
+              if (j !== 1 && j !== 2 && rawCells[rawOff + j] !== bytes[cellOffset + 4 + j]) {
+                colorLayersOnly = false;
+                break;
+              }
             }
+            recolorOnly = recolorOnly && colorLayersOnly &&
+              rawCells[rawOff + 1] !== bytes[cellOffset + 5] && rawCells[rawOff + 2] === bytes[cellOffset + 6];
           }
           const oldLand = rawCells[rawOff] & 1;
           const newLand = bytes[cellOffset + 4] & 1;
@@ -1306,6 +1312,7 @@ function handleBinaryMessage(
               geographyChanged: geographyChanged || baseVer === null || appliedCount !== count ||
                 bytes.length !== CELL_DIFF_HEADER_BYTES + count * 12,
               recolorOnly: recolorOnly && appliedCount === count,
+                colorLayersOnly: colorLayersOnly && appliedCount === count,
                 changedFactionIds,
                 coreQuotaFactionIds,
                 encirclementInvalidatedCells,
@@ -1333,6 +1340,7 @@ function handleBinaryMessage(
               geographyChanged: geographyChanged || baseVer === null || appliedCount !== count ||
                 bytes.length !== CELL_DIFF_HEADER_BYTES + count * 12,
               recolorOnly: recolorOnly && appliedCount === count,
+              colorLayersOnly: colorLayersOnly && appliedCount === count,
               changedFactionIds,
               coreQuotaFactionIds,
               writtenSeq,
@@ -1367,6 +1375,7 @@ function handleBinaryMessage(
               geographyChanged: geographyChanged || baseVer === null || appliedCount !== count ||
                 bytes.length !== CELL_DIFF_HEADER_BYTES + count * 12,
               recolorOnly: recolorOnly && appliedCount === count,
+              colorLayersOnly: colorLayersOnly && appliedCount === count,
               changedFactionIds,
               coreQuotaFactionIds,
               encirclementInvalidatedCells,

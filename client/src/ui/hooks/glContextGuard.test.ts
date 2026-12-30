@@ -143,7 +143,7 @@ describe('WebGL コンテキスト喪失・復元失敗時の操作ガード', (
       const multiSelectRunningRef = { current: false };
       const multiSelectCellsRef = { current: new Map([[1, { x: 1, y: 1 }]]) };
 
-      useKeyboardShortcuts({
+      const params = {
         rendererRef: { current: null },
         glContextStatusRef,
         reducedMotionRef: { current: false },
@@ -249,7 +249,8 @@ describe('WebGL コンテキスト喪失・復元失敗時の操作ガード', (
         clearCessionSelection: vi.fn(),
         resetCessionState: vi.fn(),
         addToast: vi.fn(),
-      } as unknown as UseKeyboardShortcutsParams);
+      } as unknown as UseKeyboardShortcutsParams;
+      useKeyboardShortcuts(params);
 
       expect(keydownListeners.length).toBeGreaterThan(0);
       const onKeyDown = keydownListeners[keydownListeners.length - 1];
@@ -287,6 +288,13 @@ describe('WebGL コンテキスト喪失・復元失敗時の操作ガード', (
       onKeyDown(enterSingleOk.event);
       expect(executeSelectedCell).toHaveBeenCalledWith(4, 5);
       expect(enterSingleOk.preventDefault).toHaveBeenCalledTimes(1);
+
+      // 復旧後にタイムラプスへ移ると、6 キーで同盟表示に切り替わる
+      const setOverlayMode = vi.fn();
+      useKeyboardShortcuts({ ...params, timelapseMode: true, setOverlayMode });
+      keydownListeners[keydownListeners.length - 1](makeKeyboardEvent('6').event);
+      expect(setOverlayMode).toHaveBeenCalledOnce();
+      expect(setOverlayMode.mock.calls[0][0](0)).toBe(4);
     } finally {
       for (const cleanup of effectCleanups.splice(0)) cleanup();
       (globalThis as unknown as { window: unknown }).window = origWindow;

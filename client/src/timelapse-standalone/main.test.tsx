@@ -80,7 +80,7 @@ it('独立ビューアの失敗時は表示位置を保持し、再試行・前�
   expect(dispose).toHaveBeenCalledOnce();
 });
 
-it('独立ビューアでボタンやその内部要素にフォーカスしたまま Space を押しても再生切替へ横取りしない', async () => {
+it('独立ビューアは 6 で同盟表示に切り替え、ボタンやその内部要素の Space を横取りしない', async () => {
   vi.resetModules();
   const doc = new FakeDocument();
   doc.hidden = true;
@@ -126,6 +126,13 @@ it('独立ビューアでボタンやその内部要素にフォーカスした�
     await act(async () => { await import('./main'); });
     const tick = () => doc.body.findAll(el => el.tagName === 'SPAN' && el.textContent.startsWith('Tick #'))[0]?.textContent;
     await vi.waitFor(() => expect(tick()).toBe('Tick #0'));
+
+    const allianceLegend = () => doc.body.findAll(el => el.getAttribute('aria-label') === '同盟凡例');
+    expect(allianceLegend()).toHaveLength(0);
+    act(() => { dispatchKey(doc.body, '6'); });
+    expect(allianceLegend()).toHaveLength(1);
+    act(() => { dispatchKey(doc.body, '1'); });
+    expect(allianceLegend()).toHaveLength(0);
 
     const btn = doc.body.findButtons()[0]!;
     Object.assign(btn, {

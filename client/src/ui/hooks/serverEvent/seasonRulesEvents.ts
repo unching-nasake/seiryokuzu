@@ -82,9 +82,9 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         }
       }
     }
-    // 停戦残り Tick と設立後保護期間を確定 Tick 基準に沿って減算する（二重減算・別シーズン/盤面への誤減算を防ぐ）
+    // 外交の残り Tick と設立後保護期間を確定 Tick 基準に沿って減算する（二重減算・別シーズン/盤面への誤減算を防ぐ）
     const incomingClock = extractDiplomacyClock(e);
-    const applyTruceTick = (prev: typeof deps.stateRef.current.diplomacy) => {
+    const applyDiplomacyTick = (prev: typeof deps.stateRef.current.diplomacy) => {
       const prevTruces = prev.truces ?? [];
       if (!incomingClock) {
         if (prevTruces.length === 0) return prev;
@@ -126,15 +126,22 @@ export function handleSeasonRulesServerEvent(e: any, deps: ServerEventDeps): boo
         ...prev,
         clock_ticks: incomingClock.clockTicks,
         truces: nextTruces,
+        // 自動購入だけのTickでは外交を再取得しないため、自勢力の待機も同じ時計で進める。
+        ...(prev.alliance_rejoin_remaining_ticks != null ? {
+          alliance_rejoin_remaining_ticks: Math.max(0, prev.alliance_rejoin_remaining_ticks - delta),
+        } : {}),
+        ...(prev.protectorate_rejoin_remaining_ticks != null ? {
+          protectorate_rejoin_remaining_ticks: Math.max(0, prev.protectorate_rejoin_remaining_ticks - delta),
+        } : {}),
       };
     };
-    const nextDiplomacy = applyTruceTick(deps.stateRef.current.diplomacy);
+    const nextDiplomacy = applyDiplomacyTick(deps.stateRef.current.diplomacy);
     if (nextDiplomacy !== deps.stateRef.current.diplomacy) {
       deps.stateRef.current = {
         ...deps.stateRef.current,
         diplomacy: nextDiplomacy,
       };
-      deps.setDiplomacy(applyTruceTick);
+      deps.setDiplomacy(applyDiplomacyTick);
     }
     const applyFactionsTick = (list: FactionSummary[]): FactionSummary[] => {
       let changed = false;

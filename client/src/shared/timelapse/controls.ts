@@ -187,7 +187,7 @@ export function resolveTimelapseKeyAction(
     return { type: 'selectOverlayMode', mode };
   }
   if (e.key === '6') {
-    return { type: 'selectOverlayMode', mode: 5 };
+    return { type: 'selectOverlayMode', mode: 4 };
   }
 
   return null;
