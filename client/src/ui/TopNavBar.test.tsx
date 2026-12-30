@@ -490,8 +490,8 @@ describe('TopNavBar 勢力ポイント非表示', () => {
     { label: 'PC', isMobile: false },
     { label: 'スマホ', isMobile: true },
   ])('$label の設定メニューで国境色・敵対点滅の表示切替が配線されている', ({ isMobile }) => {
-    const findBorderToggle = (node: unknown): VNode | null => {
-      const vnode = asVNode(node);
+    const findBorderToggle = (node: unknown): ReturnType<typeof asVNode> => {
+      const vnode = asVNode(node as Parameters<typeof asVNode>[0]);
       if (!vnode) return null;
       if (vnode.type === 'label' && textOf(vnode).includes('国境色を表示（敵対点滅含む）')) {
         return childrenOf(vnode).map(asVNode).find((child) => child?.type === 'input') ?? null;
@@ -515,17 +515,21 @@ describe('TopNavBar 勢力ポイント非表示', () => {
       onToggleShowGrid,
     };
 
-    const onInput = findBorderToggle(TopNavBar({ ...base, showBorders: true }));
-    expect(onInput?.props?.checked).toBe(true);
-    (onInput?.props?.onChange as ((e: Event) => void))({ target: { checked: false } } as unknown as Event);
+    const onInput = findBorderToggle(TopNavBar({ ...base, showBorders: true }))?.props as
+      | { checked?: boolean; onChange?: (e: Event) => void }
+      | undefined;
+    expect(onInput?.checked).toBe(true);
+    onInput?.onChange?.({ target: { checked: false } } as unknown as Event);
     expect(onToggleShowBorders).toHaveBeenCalledWith(false);
     expect(onToggleShowCoreMarker).not.toHaveBeenCalled();
     expect(onToggleShowGrid).not.toHaveBeenCalled();
 
     onToggleShowBorders.mockClear();
-    const offInput = findBorderToggle(TopNavBar({ ...base, showBorders: false }));
-    expect(offInput?.props?.checked).toBe(false);
-    (offInput?.props?.onChange as ((e: Event) => void))({ target: { checked: true } } as unknown as Event);
+    const offInput = findBorderToggle(TopNavBar({ ...base, showBorders: false }))?.props as
+      | { checked?: boolean; onChange?: (e: Event) => void }
+      | undefined;
+    expect(offInput?.checked).toBe(false);
+    offInput?.onChange?.({ target: { checked: true } } as unknown as Event);
     expect(onToggleShowBorders).toHaveBeenCalledWith(true);
   });
 });
