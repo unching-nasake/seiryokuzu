@@ -317,6 +317,7 @@ async fn tactics_respects_reserve_floor_for_non_urgent_and_allows_urgent_actions
     board.cells[core2].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name, pts, ap) in [(1i64, "黒字A", 50_000i64, 150i64), (2i64, "黒字B", 50_000i64, 0i64)] {
         sqlx::query(
@@ -591,6 +592,7 @@ async fn defense_reserve_protects_defensive_or_threatened_and_releases_on_war() 
     board.cells[core3].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "防衛A"), (2, "強敵B"), (3, "孤立C")] {
         sqlx::query(
@@ -1007,6 +1009,7 @@ async fn setup_small_adjacent_factions(factions: &[(i64, &str, i64, i64)]) -> Ap
     }
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for &(fid, name, pts, ap) in factions {
         sqlx::query(
@@ -1234,8 +1237,13 @@ async fn stale_step_aborts_on_concurrent_config_change() {
         run_step_checked_inner(&state_bg, &DebugBotStepRequest::default(), Some(&hook_bg)).await
     });
 
-    // 旧 step が tx.commit() 直前に到達するのを確実に待つ
-    hook.before_commit_entered.notified().await;
+    // 旧 step が tx.commit() 直前に到達するのを待つ（早期終了時のデッドロック防止）
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        hook.before_commit_entered.notified(),
+    )
+    .await
+    .expect("step task did not reach before_commit hook");
 
     // 並行で configure を実行し、計画を消去する
     update_config(
@@ -1914,6 +1922,7 @@ async fn peace_auto_paint_uses_lower_reserve_when_economy_has_headroom_and_uncla
     }
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name, pts) in [(1i64, "黒字拡張A", 10_000i64), (2i64, "赤字抑制B", -50i64), (3i64, "孤島黒字C", 10_000i64)] {
         sqlx::query(

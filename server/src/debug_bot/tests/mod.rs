@@ -36,7 +36,9 @@ async fn setup_test_state() -> AppState {
             }
         }
     }
-    AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1)
+    let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
+    state
 }
 
 async fn setup_multi_faction_state() -> AppState {
@@ -70,6 +72,7 @@ async fn setup_multi_faction_state() -> AppState {
     board.cells[75 * 100 + 75].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "王国A"), (2, "帝国B"), (3, "覇権C"), (4, "共和国D")] {
         sqlx::query(
@@ -121,6 +124,7 @@ async fn setup_n_faction_state(n: i64) -> AppState {
     }
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for fid in 1..=n {
         sqlx::query(

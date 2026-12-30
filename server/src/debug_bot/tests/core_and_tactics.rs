@@ -685,6 +685,7 @@ async fn debug_bot_tactics_protectorate_defense_port_capture_and_reinforce() {
     board.cells[10 * w + 25].set_old_core_ttl(10);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "宗主A"), (2i64, "保護B"), (3i64, "敵C"), (4i64, "小敵D")] {
         sqlx::query(
@@ -820,6 +821,7 @@ async fn debug_bot_frontline_reinforce_preserves_painter_and_capture_updates() {
     board.cells[3 * w + 14].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     {
         let guard = state.board.read();
@@ -958,6 +960,7 @@ async fn debug_bot_aggressive_switches_target_rect_to_new_protectorate_enemy() {
     board.cells[25 * w + 20].color_id = 0;
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "宗主A"), (2, "保護B"), (3, "旧敵C"), (4, "新敵D")] {
         sqlx::query(
@@ -1182,6 +1185,7 @@ async fn unrunnable_human_candidates_do_not_exhaust_tactical_candidate_cap() {
     board.cells[409].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "人間A"), (2, "人間B"), (3, "BotC"), (4, "BotD")] {
         sqlx::query(

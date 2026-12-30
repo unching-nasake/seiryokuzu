@@ -979,6 +979,7 @@ async fn debug_bot_alliance_transfer_and_kick_respects_situation_and_rules() {
     board.cells[5 * w + 35].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "盟主A"), (2i64, "強国B"), (3i64, "孤立C"), (4i64, "敵D")] {
         sqlx::query(
@@ -1095,6 +1096,7 @@ async fn debug_bot_ceasefire_proposal_can_be_rejected_by_dominant_aggressor() {
     board.cells[90 * w + 10].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "覇権A"), (2i64, "小国B")] {
         sqlx::query(
@@ -1385,6 +1387,7 @@ async fn debug_bot_ceasefire_respects_reject_cooldown_and_allows_after_expiry() 
     board.cells[10 * w + 10].set_core(true);
     board.cells[90 * w + 10].set_core(true);
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "覇権A"), (2i64, "小国B")] {
         sqlx::query(
@@ -1480,6 +1483,7 @@ async fn debug_bot_alliance_transfer_and_kick_emit_user_notifications() {
     board.cells[85 * w + 85].set_core(true);
 
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name) in [(1i64, "盟主A"), (2, "強国B"), (3, "孤立C")] {
         sqlx::query(

@@ -21,6 +21,7 @@ async fn debug_bot_develops_core_without_cell_diffs_and_updates_dev_version() {
         }
     }
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
 
     sqlx::query(
@@ -393,6 +394,7 @@ async fn debug_bot_unaffordable_dev_cores_do_not_starve_eastern_frontline() {
         }
     }
     let state = AppState::new(cfg, pool, board, MapGenParams::default_with_seed(1), 1);
+    *state.phase_override.write() = Some(crate::season::SeasonPhase::Active);
     let season_id = state.current_season_id();
     for (fid, name, pts, ap) in [
         (1i64, "西国A", -100i64, 49i64),  // 開発費(50 AP)未満
