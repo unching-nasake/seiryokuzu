@@ -27,6 +27,7 @@ import {
   MultiSelectCell,
   MultiSelectPlan,
   MultiSelectPlannedItem,
+  MultiSelectExecutionStep,
   shouldRetryPendingReflectSkip,
 } from '../../shared/multiPaint';
 import {
@@ -260,6 +261,12 @@ export function sendBatchSingleAction(
   });
 }
 
+// 取得後の強化は1層から。味方が先に補強しても計画時の開始層照合を外さない。
+function needsBulkReinforce(step: MultiSelectExecutionStep): boolean {
+  const start = step.item.kind === 'reinforce' ? (step.item.startLayers ?? 1) : 1;
+  return step.kind === 'reinforce' && step.finalTargetLayer !== null && step.finalTargetLayer > start + 1;
+}
+
 /** 複数選択プランをレート制御・ライブ盤面再検証付きで順次実行する */
 export async function executeMultiSelectBatch(
   ctx: MultiSelectBatchRunnerContext,
@@ -456,6 +463,7 @@ export async function executeMultiSelectBatch(
 
   let succeeded = 0;
   let skipped = 0;
+  let reestimateMessage: string | undefined;
   let failed = 0;
   let unknownOutcomeCount = 0;
   let sentStepCount = 0;
@@ -1005,7 +1013,7 @@ export async function executeMultiSelectBatch(
                 targetLayers: conditionTargetLayers,
                 reinforceOnly,
                 expectedOwner: step.item.supportOwner ?? startFactionId,
-                ...(reinforceOnly && step.finalTargetLayer !== null && step.finalTargetLayer > lastEffectiveLayers + 1
+                ...(needsBulkReinforce(step)
                   ? { reinforceFrom: lastEffectiveLayers } : {}),
               }
             : opts.mode === 2
@@ -1228,6 +1236,7 @@ export async function executeMultiSelectBatch(
             abortedMessage = outcome.message;
             doneThisCell = true;
           } else if (outcome.message.includes('再見積もり')) {
+            reestimateMessage ??= outcome.message;
             abortedCellKeys.add(step.key);
             skipped += 1;
             doneThisCell = true;
@@ -1403,6 +1412,7 @@ export async function executeMultiSelectBatch(
       if (skipped > 0) parts.push(`スキップ ${skipped}`);
       if (failed > 0) parts.push(`失敗 ${failed}`);
       if (unknownOutcomeCount > 0) parts.push(`結果未確定 ${unknownOutcomeCount}`);
+      if (reestimateMessage) parts.push(reestimateMessage);
       if (abortedMessage) {
         ctx.addToast(`${actionTitle}を停止しました: ${abortedMessage}（${parts.join(' / ')}）`, 'error');
       } else if (wasCanceled) {
@@ -1410,7 +1420,7 @@ export async function executeMultiSelectBatch(
       } else {
         ctx.addToast(
           `${actionTitle}を完了しました（${parts.join(' / ')}）`,
-          failed > 0 ? 'info' : 'success'
+          failed > 0 || reestimateMessage ? 'info' : 'success'
         );
       }
       if (opts.mode === 0 && succeeded > 0) {

@@ -87,6 +87,46 @@ async fn batch_reinforce_charges_remaining_layers_and_persists_final_cell_once()
 }
 
 #[tokio::test]
+async fn batch_reinforce_last_layer_checks_the_sent_start_before_charging() {
+    use crate::protocol::{ClientBatchActionMsg, OP_CLIENT_BATCH_ACTION};
+    for recaptured in [true, false] {
+        let state = setup_alliance_paint().await;
+        let idx = state.board.read().idx(10, 10);
+        assert_eq!(state.board.read().cells[idx].layers, 1);
+        // 1→100の計画後に味方が99まで強化。受信した要求は奪還処理が終わるまで保留する。
+        state.board.write().cells[idx].layers = 99;
+        let frame = [OP_CLIENT_BATCH_ACTION, 10, 0, 10, 0, 2, 42, 0, 1, 0, 0, 0,
+                     1, 0, 100, 1, 1, 0, 1, 0, 99];
+        let action = ClientBatchActionMsg::decode(&frame).unwrap().action;
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let process = async {
+            gate.await.unwrap();
+            process_cell_action_for_user(&state, "127.0.0.1", 1, action).await
+        };
+        let update = async {
+            if recaptured {
+                let mut b = state.board.write();
+                b.cells[idx].faction_id = 2;
+                b.cells[idx].layers = 1;
+                b.cells[idx].faction_id = 1;
+            }
+            release.send(()).unwrap();
+        };
+        let (reply, ()) = tokio::join!(process, update);
+        let ap: i64 = sqlx::query_scalar("SELECT ap FROM users WHERE id=1").fetch_one(&state.pool).await.unwrap();
+        let cell = state.board.read().cells[idx];
+        if recaptured {
+            assert_eq!(reply[1], STATUS_ERROR);
+            assert!(String::from_utf8_lossy(&reply).contains("再見積もり"));
+            assert_eq!((ap, cell.layers, cell.color_id), (100, 1, 1));
+        } else {
+            assert_eq!(reply[1], STATUS_OK);
+            assert_eq!((ap, cell.layers, cell.color_id), (99, 100, 42));
+        }
+    }
+}
+
+#[tokio::test]
 async fn batch_reinforce_rejects_cost_overflow_and_insufficient_ap_without_partial_paint() {
     let state = setup_alliance_paint().await;
     let msg = ClientActionMsg {

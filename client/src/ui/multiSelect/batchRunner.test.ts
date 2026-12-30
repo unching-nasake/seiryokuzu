@@ -1973,8 +1973,12 @@ describe('batchRunner helpers', () => {
     { start: 2, target: 3, appliedLayers: 2, expectRemoved: false, label: '確定直前に1層へ落ち補強後2層' },
     { start: 2, target: 3, appliedLayers: 3, expectRemoved: true, label: '対照：補強後3層で目標到達' },
     { start: 1, target: 100, appliedLayers: 100, expectRemoved: true, label: '1→100の一括強化' },
-  ])('タイムアウトなし・目標層の補強（$label）', async ({ start, target, appliedLayers, expectRemoved }) => {
+    { start: 1, live: 99, target: 100, appliedLayers: 100, expectRemoved: true, label: '味方が99層まで強化' },
+    { start: 1, live: 99, target: 100, appliedLayers: 1, expectRemoved: false, lost: true, label: '送信後に奪取・奪還' },
+    { start: 99, target: 100, appliedLayers: 100, expectRemoved: true, label: '当初から残り1層' },
+  ])('タイムアウトなし・目標層の補強（$label）', async ({ start, target, appliedLayers, expectRemoved, live = start, lost = false }) => {
     const cost = target - start;
+    const charge = target - live;
     const buf = createBoardBuffers(6, 6);
     const cellIdx = 1 * 6 + 2;
     buf.rawCells[cellIdx * CELL_BYTES + 0] = 1; // 陸地
@@ -1990,11 +1994,18 @@ describe('batchRunner helpers', () => {
           const waiter = batchWaitersRef.current.get(msg.actionId);
           if (waiter) {
             batchWaitersRef.current.delete(msg.actionId);
+            if (lost) {
+              buf.rawCells[cellIdx * CELL_BYTES + 4] = 2;
+              buf.rawCells[cellIdx * CELL_BYTES + 2] = 1;
+              buf.rawCells[cellIdx * CELL_BYTES + 4] = 1;
+              waiter({ kind: 'error', ap: 100, message: '層数が減りました。再見積もりしてください' });
+              return;
+            }
             // 確定直前に層数が変化した結果を通常の成功応答として返す
             waiter({
               kind: 'ok',
-              ap: 100 - cost,
-              costAp: cost,
+              ap: 100 - charge,
+              costAp: charge,
               boardVersion: 20,
               appliedOwner: 1,
               appliedLayers,
@@ -2085,6 +2096,8 @@ describe('batchRunner helpers', () => {
       reorderedForAdjacency: false,
     };
 
+    // 見積もり確定後、送信前に味方が補強する。奪取・奪還はpostMessage受信後だけ許可。
+    buf.rawCells[cellIdx * CELL_BYTES + 2] = live;
     const runPromise = executeMultiSelectBatch(ctx, plan, {
       mode: 0,
       colorId: 1,
@@ -2097,8 +2110,12 @@ describe('batchRunner helpers', () => {
       (c) => (c[0] as { type?: string })?.type === 'sendAction'
     );
     expect(sendCalls).toHaveLength(1);
-    expect(sendCalls[0][0]).toMatchObject({ targetLayers: target, warMaxCostAp: cost, reinforceOnly: true });
-    expect(sendCalls[0][0].reinforceFrom).toBe(cost > 1 ? start : undefined);
+    expect(sendCalls[0][0]).toMatchObject({ targetLayers: target, warMaxCostAp: charge, reinforceOnly: true });
+    expect(sendCalls[0][0].reinforceFrom).toBe(cost > 1 ? live : undefined);
+    if (lost) {
+      expect(ctx.addToast).toHaveBeenCalledWith(expect.stringContaining('再見積もり'), 'info');
+      expect(ctx.scheduleMultiSelectPlan).toHaveBeenCalled();
+    }
     if (expectRemoved) {
       expect(removeMultiSelectCells).toHaveBeenCalledWith([{ x: 2, y: 1 }]);
     } else {
