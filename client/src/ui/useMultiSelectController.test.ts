@@ -2286,6 +2286,36 @@ it('独立で勢力がAからBに変わった後、旧確認(A)からの一括�
   await batchPromise;
 });
 
+it.each(['海', '上限到達後の陸'])('%s から移動せずピンチしても確定済みの見積を保持する', target => {
+  withLargeBoard(false, ({ current, buffers, pointer, requests }) => {
+    if (target !== '海') {
+      for (let k = 0; k <= 100_000; k++) buffers.rawCells[k * CELL_BYTES] = 1;
+      const cells = Array.from({ length: 100_000 }, (_, k) => ({ x: k % 1000, y: Math.floor(k / 1000) }));
+      act(() => { current().addMultiSelectCells(cells); });
+      vi.runAllTimers();
+      act(() => {
+        expect(current().applyMultiSelectPlanResult(requests.at(-1)!, current().multiSelectPlan!)).toBe(true);
+      });
+      expect(current().multiSelectCells.size).toBe(100_000);
+    }
+    const plan = current().multiSelectPlanRef.current;
+    const generation = current().multiSelectSelectionGenRef.current;
+    const count = requests.length;
+    pointer.multiSelectToolRef.current = 'cell';
+    const touch = { pointerId: 1, pointerType: 'touch', clientX: 0, clientY: 100 } as PointerEvent;
+    act(() => {
+      expect(handleMultiSelectPointerDown(pointer, touch, false)).toBe(true);
+      interruptMultiSelectForPinch(pointer);
+    });
+    vi.runAllTimers();
+    expect(current().multiSelectCellStrokeRef.current).toBeNull();
+    expect(current().multiSelectPlanPending).toBe(false);
+    expect(current().multiSelectPlanRef.current).toBe(plan);
+    expect(current().multiSelectSelectionGenRef.current).toBe(generation);
+    expect(requests).toHaveLength(count);
+  });
+});
+
 it('10万マスから100回なぞって解除しても全選択の複製はストローク単位', () => {
   withLargeBoard(false, ({ current, buffers, pointer, requests }) => {
     for (let i = 0; i < 100_000; i++) buffers.rawCells[i * CELL_BYTES] = 1;

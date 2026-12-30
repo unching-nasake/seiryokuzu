@@ -118,6 +118,8 @@ export function interruptMultiSelectForPinch(deps: MultiSelectPointerDeps): void
   if (
     stroke &&
     sameGen && sameBoard(deps, stroke) &&
+    // 海や上限到達で選択が変わらなかった場合は、確定済みの見積を失効させない。
+    deps.multiSelectCellsRef.current !== stroke.snapshotBefore &&
     shouldRollbackMultiSelectStrokeOnPinch(stroke.movedCell, stroke.startedAt, performance.now())
   ) {
     deps.multiSelectCellsRef.current = stroke.snapshotBefore;
