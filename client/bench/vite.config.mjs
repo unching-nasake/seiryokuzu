@@ -19,22 +19,57 @@ function probe(cancel) {
         replace('field[k] = best;\n        }\n      }', '$& self.stats.field += performance.now()-started; self.stats.fields++;')
       } else if (id.endsWith('/logic.worker.ts')) {
         // 通常版と同じ実装を使い、比較対象だけタイマーに固定する。
-        replace('let planChannelDisabled = false;', "let planChannelDisabled = self.name === 'timer';")
+        replace('let planChannelDisabled = false;', `
+          let planChannelDisabled = self.name === 'timer';
+          let disabledReason = null;
+          if (self.name === 'missing') self.MessageChannel = undefined;
+          if (self.name === 'constructorError') self.MessageChannel = class {
+            constructor() { throw Error('constructorError'); }
+          };
+        `)
+        replace('planChannel.port2.postMessage(null);', `
+          $&
+          self.stats.channelPosts++;
+        `)
+        replace('planChannelDisabled = true;', `
+          $&
+          disabledReason = self.stats.created ? 'postMessage' : 'constructor';
+        `)
+        replace('planChannel = channel;', `
+          $&
+          self.stats.created = true;
+          if (self.name === 'sendError') {
+            const post = channel.port2.postMessage.bind(channel.port2);
+            channel.port2.postMessage = value => {
+              if (self.stats.channelPosts === 2) throw Error('sendError');
+              post(value);
+            };
+          }
+        `)
+        replace('multiPlanRetryTimer = setTimeout(resume, 0) as unknown as number;', `
+          $&
+          self.stats.timerPosts++;
+          if (self.name !== 'timer' && !self.stats.reason) {
+            self.stats.reason = disabledReason ?? 'unavailable';
+            self.stats.fallbacks++;
+          }
+        `)
         replace('const readable = acquireReadableCells(rawCells, expectedBytes);',
           'const a = performance.now(); $& self.stats.acquire = performance.now()-a;')
         replace('const scanCells = split ? readable.slice() : readable;',
           'const b = performance.now(); $& self.stats.copy = performance.now()-b;')
         replace('const job = executePlanMultiSelect(msg);', `
           const s = self.stats = { index:0, field:0, fields:0, active:0, slices:0, longest:0,
+            requestId:msg.requestId, channelPosts:0, timerPosts:0, fallbacks:0, reason:null,
             begin: performance.now() };
           $&`)
         const notify = cancel
-          ? "if (s.slices === msg.switchAfter) self.postMessage({ type:'switchSelection' });"
+          ? "if (s.slices === msg.switchAfter) self.postMessage({ type:'switchSelection', requestId:msg.requestId });"
           : ''
         replace('let next = job.next();', notify + 'const start = performance.now(); $&')
         if (cancel) {
           replace("case 'cancelMultiSelectPlan':\n      clearMultiPlanRetry();",
-            "$& self.postMessage({ type:'cancelled' });")
+            "$& self.postMessage({ type:'cancelled', stats:self.stats });")
         }
         replace('if (!next.done) {\n      schedulePlanResume(resume);', `
           const elapsed = performance.now()-start;

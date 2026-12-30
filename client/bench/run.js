@@ -1,3 +1,4 @@
+import { schedulerStats, groupName } from './scheduler.js'
 import { h, render } from 'preact'
 import { useMultiSelectController } from '../src/ui/useMultiSelectController'
 import { MultiSelectBar } from '../src/ui/MultiSelectControls'
@@ -44,7 +45,7 @@ function mount(name, method, switchAfter) {
   worker.postMessage({ type:'init', boardWidth:1000, boardHeight:500, skipInitialLabels:true,
     rawCellsBuffer:buffers.rawCellsBuffer, ctrlBuffer:buffers.ctrlBuffer })
   let controller, sent, receive, reject
-  let switched, cancelled
+  let switched, cancelled, oldId, oldStats
   const deps = {
     user:state.user, actionMode:0, seasonPhase:'active', stateRef:ref(state),
     logicWorkerRef:ref({ postMessage(msg, transfer) {
@@ -75,12 +76,14 @@ function mount(name, method, switchAfter) {
     const arrival = now()
     const { type, requestId, plan, stats } = e.data
     if (cancel && type === 'switchSelection') {
+      oldId = requestId
       switched = now()
       controller.clearMultiSelectCells()
       controller.addMultiSelectCells(name === 'coast' ? cells.slice(0,16) : cells.slice(99000,99016))
       return
     }
-    if (cancel && type === 'cancelled' && switched !== undefined) {
+    if (cancel && type === 'cancelled' && switched !== undefined && stats?.requestId === oldId) {
+      oldStats = stats
       cancelled = arrival-switched
       return
     }
@@ -91,7 +94,7 @@ function mount(name, method, switchAfter) {
     receive({ arrival, received, stats, plan })
   }
   return Object.assign(async (compare) => {
-    switched = cancelled = undefined
+    switched = cancelled = oldId = oldStats = undefined
     const result = new Promise((resolve, fail) => { receive = resolve; reject = fail })
     // 同じ内容の新世代でスナップショットのヒットを除く。
     sabBeginWrite(buffers.ctrl)
@@ -106,7 +109,7 @@ function mount(name, method, switchAfter) {
     const visible = now()
     if (cancel) {
       if (cancelled === undefined || plan.executable.length !== 16) throw Error('cancel')
-      return { plan:compare ? plan : null, cancelled, switchToDisplay:visible-switched }
+      return { ...schedulerStats(oldStats, method), plan:compare ? plan : null, cancelled, switchToDisplay:visible-switched }
     }
     if (plan.executable.length !== count || !plan.insufficientAp) throw Error(name)
     const wall = s.end - s.begin
@@ -116,7 +119,7 @@ function mount(name, method, switchAfter) {
       pack:sent-window.packStart,
       acquire:s.acquire, copy:s.copy, index:s.index, fields:s.fields, field:s.field,
       rest:s.active-s.acquire-s.copy-s.index-s.field, active:s.active, wall,
-      wait:wall-s.active, slices:s.slices, longest:s.longest,
+      wait:wall-s.active, ...schedulerStats(s, method), longest:s.longest,
       transport:arrival-sent-wall, decode:received-arrival, ui:visible-received,
     }
   }, { close() {
@@ -126,14 +129,15 @@ function mount(name, method, switchAfter) {
   } })
 }
 
-window.run = async (n = 30) => {
+async function run(n, fault) {
   const rows = []
   const cancel = import.meta.env.MODE === 'cancel'
   const cases = cancel
     ? [['core',24], ['core',110], ['coast',24]]
     : [['core'], ['coast'], ['allies'], ['small']]
   for (const [name, switchAfter] of cases) {
-    const methods = ['timer','channel']
+    if (fault && (name !== 'core' || switchAfter === 110)) continue
+    const methods = ['timer', fault || 'channel']
     const samples = methods.map(method => mount(name, method, switchAfter))
     try {
       for (let i = 0; i <= n; i++) {
@@ -144,13 +148,13 @@ window.run = async (n = 30) => {
           results[j] = result
         }
         const [a,b] = results
-        if (a.slices !== b.slices || a.ap !== b.ap ||
+        if ((!cancel && a.slices !== b.slices) || a.ap !== b.ap ||
             (i === 0 && JSON.stringify(a.plan) !== JSON.stringify(b.plan))) {
           throw Error('結果不一致 ' + name)
         }
         for (const [j, result] of results.entries()) {
           delete result.plan
-          rows.push({ i, name:[name, switchAfter, methods[j]].filter(Boolean).join('-'), ...result })
+          rows.push({ i, name:groupName([name, switchAfter].filter(Boolean).join('-'), result), ...result })
         }
       }
     } finally {
@@ -158,4 +162,24 @@ window.run = async (n = 30) => {
     }
   }
   return rows
+}
+
+window.run = (n = 30) => run(n)
+
+// 通常・取消の両ビルドで実 Worker を通し、初回の計画も timer と照合する。
+window.checkFallbacks = async () => {
+  const samples = []
+  for (const [fault, reason] of [['missing','unavailable'], ['constructorError','constructor'], ['sendError','postMessage']]) {
+    const rows = await run(1, fault)
+    const attempts = rows.filter(r => r.requested === 'channel')
+    for (const row of attempts) {
+      const mixed = fault === 'sendError' && row.i === 0
+      if (row.reason !== reason || row.actual !== (mixed ? 'mixed' : 'timer') ||
+          row.channelPosts !== (mixed ? 2 : 0) || !row.timerPosts || !row.name.includes('-fallback-')) {
+        throw Error('フォールバック区分不一致 ' + JSON.stringify(row))
+      }
+    }
+    samples.push(...attempts)
+  }
+  return samples
 }
