@@ -945,6 +945,7 @@ pub async fn respond_ceasefire(
         if let Some(msg) = rej_msg {
             let event = serde_json::json!({
                 "type": "ceasefire_rejected",
+                "proposal_id": proposal_id,
                 "from_faction_id": from_fid,
                 "to_faction_id": to_fid,
                 "from_faction_name": from_faction_name,

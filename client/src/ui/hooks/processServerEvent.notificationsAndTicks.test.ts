@@ -296,6 +296,26 @@ describe('processServerEvent (notifications & ticks)', () => {
     expect(anonDeps.addToast).not.toHaveBeenCalled();
   });
 
+  it.each(['ceasefire_cancelled', 'ceasefire_rejected'])('%s の遅延配信では旧案だけを終了する', type => {
+    const cancelPendingDetail = vi.fn();
+    const closeCeasefirePreview = vi.fn();
+    const preview = { id: 2, from_faction_id: 2, to_faction_id: 1 };
+    const deps = createMockDeps({ cancelPendingDetail, closeCeasefirePreview,
+      ceasefirePreviewRef: { current: preview as never } });
+    const event = { type, from_faction_id: 2, to_faction_id: 1 };
+    processServerEvent(event, deps);
+    expect(deps.scheduleDiplomacyRefreshNow).toHaveBeenCalled();
+    expect(cancelPendingDetail).not.toHaveBeenCalled();
+    expect(deps.markActionNotificationsRead).not.toHaveBeenCalled();
+    processServerEvent({ ...event, proposal_id: 1 }, deps);
+    expect(cancelPendingDetail).toHaveBeenCalledWith(1);
+    expect(deps.markActionNotificationsRead).toHaveBeenCalledWith('ceasefire_offer', 2, 1);
+    expect(closeCeasefirePreview).not.toHaveBeenCalled();
+    preview.id = 1;
+    processServerEvent({ ...event, proposal_id: 1 }, deps);
+    expect(closeCeasefirePreview).toHaveBeenCalledTimes(1);
+  });
+
   it('ceasefire_cancelled 受信時に宛先勢力のアクション通知を既読化し、操作者以外の当事者へ通知して外交情報を更新する', () => {
     const targetDeps = createMockDeps();
     targetDeps.stateRef.current.user = createMockUser({ id: 20, faction_id: 2 });
@@ -311,7 +331,7 @@ describe('processServerEvent (notifications & ticks)', () => {
       },
       targetDeps
     );
-    expect(targetDeps.markActionNotificationsRead).toHaveBeenCalledWith('ceasefire_offer', 1);
+    expect(targetDeps.markActionNotificationsRead).toHaveBeenCalledWith('ceasefire_offer', 1, 55);
     expect(targetDeps.pushNotification).toHaveBeenCalledWith(
       'ceasefire',
       '停戦提案取り下げ',

@@ -748,13 +748,15 @@ export function reconcileCeasefireItems(
   permSeqAtStart: number = diplomacySeqAtStart
 ): NotificationItem[] {
   const canAct = myFactionId > 0 && canCeasefire;
-  const activeFromIds = canAct
-    ? new Set(
-        diplomacy.ceasefire_proposals
-          .filter((p) => p.to_faction_id === myFactionId)
-          .map((p) => p.from_faction_id)
-      )
-    : null;
+  const activeFromIds = new Set<number>();
+  const activeIds = new Set<number>();
+  if (canAct) {
+    for (const p of diplomacy.ceasefire_proposals) {
+      if (p.to_faction_id !== myFactionId) continue;
+      activeFromIds.add(p.from_faction_id);
+      activeIds.add(p.id);
+    }
+  }
   let changed = false;
   const next = prev.map((n) => {
     if (n.read || n.actionKind !== 'ceasefire_offer') return n;
@@ -768,7 +770,9 @@ export function reconcileCeasefireItems(
       diplomacySeqAtStart >= 0 &&
       nSeq <= diplomacySeqAtStart &&
       n.actionTargetId !== undefined &&
-      !activeFromIds!.has(n.actionTargetId)
+      (n.ceasefireProposalId === undefined
+        ? !activeFromIds.has(n.actionTargetId)
+        : !activeIds.has(n.ceasefireProposalId))
     ) {
       changed = true;
       return { ...n, read: true };

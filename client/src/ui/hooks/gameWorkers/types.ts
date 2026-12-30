@@ -299,7 +299,8 @@ export interface UseGameWorkersParams {
   pushNotification: PushNotificationFn;
   markActionNotificationsRead: (
     actionKind: NonNullable<NotificationItem['actionKind']>,
-    targetId?: number
+    targetId?: number,
+    proposalId?: number
   ) => void;
   reconcileJoinRequestNotifications: (me: UserProfile, seqAtStart: number) => void;
   closeActiveBrowserNotifs: (opts?: { includeTest?: boolean }) => void;
