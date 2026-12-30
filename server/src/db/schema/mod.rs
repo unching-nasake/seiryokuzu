@@ -1,5 +1,6 @@
 mod migrations;
 mod preflight;
+mod war_roster;
 
 use super::begin_immediate;
 use migrations::{
@@ -58,7 +59,7 @@ pub(self) const INVALIDATE_WAR_OFFERS_TRIGGER: &str = "CREATE TRIGGER invalidate
 // v38: 復旧後の生存席から実交戦・待機双方の署名範囲を解決する。
 // v39: 自動塗りを温存方式に統一し、割合設定を100 AP温存へ移行する。
 // v40: 要対応通知に提案ごとの識別子を保存する。旧通知の識別子は推測しない。
-// v41: 参戦要請の最終送信時刻を戦役名簿に保存する。
+// v41 は参戦要請の最終送信時刻と宗主国加盟席の二系列。v42 から両方を必須とする。
 // v42: 途中加盟による保護国防衛の任意参戦席だけ、招待元の宗主国加盟席を固定する。
 // v43: 一括停戦提案に条件を保存する。従来の提案は無条件。
 // v44 は加入禁止と講和会議の二系列が存在する。v45 で両方を必須化する。
@@ -160,7 +161,7 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
                 .execute(&mut *conn).await?;
         }
     }
-    if version < 41 {
+    if version < 42 {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('war_members') WHERE name='join_requested_at_ms')",
         ).fetch_one(&mut *conn).await?;
@@ -168,8 +169,6 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
             sqlx::query("ALTER TABLE war_members ADD COLUMN join_requested_at_ms INTEGER")
                 .execute(&mut *conn).await?;
         }
-    }
-    if version < 42 {
         migrations::migrate_schema_v41(conn).await?;
     }
     if version < 43 {
@@ -217,6 +216,7 @@ async fn migrate_schema(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> 
         }
     }
     if version < SCHEMA_VERSION {
+        preflight::validate_existing_db_structure(conn, SCHEMA_VERSION).await?;
         sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {SCHEMA_VERSION}")))
             .execute(conn)
             .await?;
