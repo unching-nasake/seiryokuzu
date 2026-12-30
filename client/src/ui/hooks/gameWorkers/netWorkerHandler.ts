@@ -421,6 +421,7 @@ function finalizeDirtyRectUpdate(
   buf: SharedBoardBuffers,
   msg: {
     recolorOnly?: boolean;
+    colorLayersOnly?: boolean;
     bufferGen?: number;
     boardVersion?: number;
     boardWidth?: number;
@@ -589,22 +590,22 @@ function finalizeDirtyRectUpdate(
   deps.scheduleActiveInspectRefresh();
   // 通常塗りの指定色は選択側にあり、現盤面の色バイトは料金・受益国・順序に影響しない。
   // Worker が全セルを照合した現世代の連続差分だけを除外する。
-  const keepPaintPlan =
-    params.stateRef.current.actionMode === 0 && msg.recolorOnly === true &&
+  const localPaintDiff =
+    params.stateRef.current.actionMode === 0 && (msg.recolorOnly === true || msg.colorLayersOnly === true) &&
     !msg.repackOnly && params.boardSyncedRef?.current === true &&
     Number.isSafeInteger(msg.bufferGen) && msg.bufferGen === params.bufferGenRef.current &&
     Number.isSafeInteger(msg.boardVersion) &&
     msg.boardWidth === buf.boardWidth && msg.boardHeight === buf.boardHeight;
-  if (!keepPaintPlan) {
-    const diffRectsForPlan =
-      msg.dirtyRects && msg.dirtyRects.length > 0
-        ? msg.dirtyRects
-        : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
-    (
-      params.scheduleMultiSelectPlanRef.current as (
-        dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
-      ) => void
-    )(diffRectsForPlan);
+  const diffRectsForPlan = msg.dirtyRects?.length ? msg.dirtyRects
+    : [{ minX: msg.minX, minY: msg.minY, maxX: msg.maxX, maxY: msg.maxY }];
+  const schedule = params.scheduleMultiSelectPlanRef.current as (
+    dirtyRects: typeof diffRectsForPlan, local?: { revision: number; recolorOnly: boolean }
+  ) => void;
+  const revision = buf.ctrl ? msg.writtenSeq : buf.fallbackRev;
+  if (localPaintDiff && revision !== undefined && Number.isSafeInteger(revision)) {
+    schedule(diffRectsForPlan, { revision, recolorOnly: msg.recolorOnly === true });
+  } else {
+    schedule(diffRectsForPlan);
   }
   if (params.cessionEditActiveRef.current) {
     params.scheduleAutoPaintSummaryRefreshRef.current();

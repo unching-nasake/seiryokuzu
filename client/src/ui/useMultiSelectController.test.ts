@@ -588,6 +588,7 @@ describe('computeMultiSelectPlanDelayMs', () => {
 
 function withLargeBoard(sab: boolean, check: (ctx: {
   pointer: MultiSelectPointerDeps;
+  forwardPlans: (send: (msg: object) => void) => void;
   current: () => ReturnType<typeof useMultiSelectController>;
   buffers: ReturnType<typeof createBoardBuffers>;
   requests: number[];
@@ -602,9 +603,11 @@ function withLargeBoard(sab: boolean, check: (ctx: {
   vi.stubGlobal('window', { setTimeout, clearTimeout });
   const host = doc.body as unknown as Element;
   const requests: number[] = [];
+  let forward: ((msg: object) => void) | undefined;
   const worker = {
     postMessage(msg: { type: string; requestId: number }) {
       if (msg.type === 'planMultiSelect') requests.push(msg.requestId);
+      forward?.(msg);
     },
   };
   const user = { id: 7, logout_id: 'a', faction_id: 1, ap: 20, permissions: { can_recolor: true } };
@@ -651,6 +654,7 @@ function withLargeBoard(sab: boolean, check: (ctx: {
     expect(buffers.sabEnabled).toBe(sab);
     check({
       current: () => controller, buffers, requests, addToast: deps.addToast,
+      forwardPlans(send) { forward = send; },
       pointer: { ...deps, ...controller, rendererRef: { current: {
         screenToBoard: (x: number, y: number) => ({ x, y }),
       } } } as unknown as MultiSelectPointerDeps,
@@ -2335,5 +2339,78 @@ it('10万マスから100回なぞって解除しても全選択の複製はス�
       handleMultiSelectPointerUp(pointer, touch(6));
     });
     expect(current().multiSelectCells.size).toBe(99_904);
+  });
+});
+
+it.each([false, true])('分割見積の各継続前に遠隔重ね塗りが届いても初回の結果を使う SAB=%s', async sab => {
+  const scope = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: vi.fn() };
+  vi.stubGlobal('self', scope);
+  vi.resetModules();
+  await import('../workers/logic.worker');
+  withLargeBoard(sab, ({ current, buffers, requests, forwardPlans }) => {
+    vi.stubGlobal('self', scope);
+    const send = (data: object) => scope.onmessage!({ data } as MessageEvent);
+    const cells = Array.from({ length: 5000 }, (_, k) => ({ x: k % 1000, y: Math.floor(k / 1000) }));
+    for (const { x, y } of cells) {
+      setBoardCell(buffers.rawCells, 1000, x, y, { terrain: 1, factionId: 1, layers: 1, isCore: true });
+    }
+    setBoardCell(buffers.rawCells, 1000, 0, 99, { terrain: 1, factionId: 2, layers: 1 });
+    send({ type: 'init', boardWidth: 1000, boardHeight: 500, skipInitialLabels: true,
+      rawCellsBuffer: sab ? buffers.rawCellsBuffer : buffers.rawCellsBuffer.slice(0),
+      ctrlBuffer: buffers.ctrlBuffer });
+    forwardPlans(send);
+    const { deps, logicPostMessage } = makeDeps({
+      buffersRef: { current: buffers }, boardSyncedRef: { current: true },
+      scheduleMultiSelectPlanRef: current().scheduleMultiSelectPlanRef,
+    });
+    logicPostMessage.mockImplementation(send);
+    const handler = createNetWorkerMessageHandler(deps, vi.fn());
+    let version = 0;
+    const patch = (y: number) => {
+      version++;
+      const bytes = new Uint8Array(FALLBACK_PATCH_STRIDE);
+      bytes.set([0, 0, y, 0, 1, 1, 2 + version % 5, y === 0 ? 1 : 0, y === 0 ? 1 : 2]);
+      if (buffers.ctrl) {
+        buffers.rawCells.set(bytes.subarray(4, 12), y * 1000 * CELL_BYTES);
+        Atomics.add(buffers.ctrl, 0, 2);
+      }
+      handler({ data: {
+        type: sab ? 'dirtyRect' : 'dirtyRectFallback', boardVersion: version, bufferGen: 1,
+        boardWidth: 1000, boardHeight: 500, minX: 0, minY: y, maxX: 0, maxY: y,
+        writtenSeq: version * 2, count: 1, encirclementInvalidatedCells: [],
+        geographyChanged: false, colorLayersOnly: true, recolorOnly: false,
+        dirtyCells: bytes.slice(0, 12).buffer, patchBytes: bytes.buffer,
+      }} as MessageEvent);
+    };
+    act(() => { current().addMultiSelectCells(cells); });
+    const scans = vi.spyOn(current().multiSelectCellsRef.current, 'values');
+    const results = () => scope.postMessage.mock.calls.map(c => c[0]).filter(m => m.type === 'multiSelectPlanResult');
+    vi.advanceTimersToNextTimer();
+    while (!results().length && version < 100) {
+      vi.advanceTimersToNextTimer();
+      if (!results().length) patch(99);
+    }
+    expect(version).toBeGreaterThan(1);
+    const first = results()[0];
+    expect(first.plan.executable).toHaveLength(5000);
+    act(() => { expect(current().applyMultiSelectPlanResult(first.requestId, first.plan)).toBe(true); });
+    vi.runAllTimers();
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(current().multiSelectPlanPending).toBe(false);
+    expect(requests).toHaveLength(2);
+    act(() => patch(0));
+    vi.runAllTimers();
+    expect(requests).toHaveLength(3);
+    const second = results()[1];
+    expect(second.plan.executable.find((c: { key: number }) => c.key === 0).startLayers).toBeGreaterThan(1);
+    // 未通知の更新を、次に届く無関係な差分で有効扱いに戻さない。
+    if (buffers.ctrl) Atomics.add(buffers.ctrl, 0, 2);
+    else buffers.fallbackRev!++;
+    version++;
+    patch(99);
+    act(() => { expect(current().applyMultiSelectPlanResult(second.requestId, second.plan)).toBe(false); });
+    vi.runAllTimers();
+    expect(requests).toHaveLength(4);
+    scans.mockRestore();
   });
 });

@@ -351,9 +351,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   // 表示用の pending と、全選択の検証が完了した世代を分ける。
   const validatedRequestRef = useRef(-1);
   const pendingStartRef = useRef<((latest: MultiSelectPlan) => void) | null>(null);
+  // 同じ要求に対して連続した無関係差分だけを反映する。旧要求や実行保留の版は進めない。
+  const requestedBoard = useRef<{ board: typeof buffersRef.current; seq: number | undefined } | null>(null);
   const captureGeneration = useCallback((checkPlanInputs = true) => {
     const board = buffersRef.current;
-    const seq = board?.ctrl ? sabLoadSeq(board.ctrl) : board?.fallbackRev;
+    const captured = { board, seq: board?.ctrl ? sabLoadSeq(board.ctrl) : board?.fallbackRev };
+    if (checkPlanInputs) requestedBoard.current = captured;
     const wsGen = wsGenRef?.current;
     const conn = wsConnIdRef?.current;
     const sync = boardSyncConnSeqRef?.current;
@@ -362,6 +365,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     const rules = planRulesKey(cur.season);
     return () => {
       const now = stateRef.current;
+      const { seq } = captured;
       return board === buffersRef.current &&
         (board?.ctrl ? (seq! & 1) === 0 && seq === sabLoadSeq(board.ctrl) : seq === board?.fallbackRev) &&
         wsGen === wsGenRef?.current && conn === wsConnIdRef?.current && sync === boardSyncConnSeqRef?.current &&
@@ -797,10 +801,24 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     (boardSyncedRef?.current && developmentSynced(buffersRef.current?.devCells, wsGenRef.current, boardSyncConnSeqRef?.current));
 
   const scheduleMultiSelectPlan = useCallback((
-    dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null
+    dirtyRects?: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }> | null,
+    local?: { revision: number; recolorOnly: boolean }
   ) => {
     // 色変更(1)・開発(2)モードでは差分矩形と選択マスが交差しない場合、既存の見積・待機中リクエストを保持する
     const curMode = stateRef.current.actionMode;
+    // 領有・中核・補給などの変化は遠隔でも失効。色は全域、層は選択外だけ無関係。
+    if (curMode === 0 && local && dirtyRects && (local.recolorOnly || !selectionIntersects(
+      multiSelectCellsRef.current, stateRef.current.boardWidth, dirtyRects,
+      multiSelectActiveRef.current, multiSelectRunningRef.current
+    ))) {
+      const tracked = requestedBoard.current;
+      const board = buffersRef.current;
+      if (board && tracked?.board === board && tracked.seq !== undefined) {
+        const expected = board.ctrl ? (tracked.seq + 2) | 0 : tracked.seq + 1;
+        if (local.revision === expected) tracked.seq = expected;
+      }
+      return;
+    }
     if (dirtyRects && (curMode === 1 || curMode === 2) && !selectionIntersects(
       multiSelectCellsRef.current, stateRef.current.boardWidth, dirtyRects,
       multiSelectActiveRef.current, multiSelectRunningRef.current
@@ -965,7 +983,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         discountDebtKnown: debtState.known,
       }, packed ? [packed.buffer] : []);
     }, delayMs);
-  }, [captureGeneration, logicWorkerRef, requestOverlayRedraw, stateRef]);
+  }, [buffersRef, captureGeneration, logicWorkerRef, requestOverlayRedraw, stateRef]);
   scheduleMultiSelectPlanRef.current = scheduleMultiSelectPlan;
 
   const applyMultiSelectPlanResult = useCallback(
