@@ -6,7 +6,7 @@ import * as sound from '../../shared/sound';
 import { syncSeaSupplySupport } from './gameWorkers/encirclementSync';
 import { buildEncirclementTicksMap } from '../../shared/encirclement';
 import { resolveTimelapseFactionsForFrame } from '../../shared/timelapse';
-import { USER_DEPENDENT_EVENT_TYPES } from '../appHelpers';
+import { loadBoolPref, USER_DEPENDENT_EVENT_TYPES } from '../appHelpers';
 import { BoardViewportOverlays } from '../BoardViewportOverlays';
 import { FakeDocument } from '../testFakeDom';
 import { useRendererDisplaySync, type UseRendererDisplaySyncParams } from './gameWorkers/useRendererDisplaySync';
@@ -884,6 +884,107 @@ describe('useGameWorkers Worker 起動失敗と解放', () => {
     } finally {
       vi.stubGlobal('SharedArrayBuffer', origSab);
       vi.stubGlobal('ArrayBuffer', origAb);
+      render(null, container);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('showBorders の変更を保存しレンダラーへ反映しつつ他設定と独立して復元する', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value); },
+    });
+    vi.stubGlobal('document', new FakeDocument());
+    const container = document.createElement('div');
+    const renderer = {
+      overlayMode: 0,
+      showCoreMarker: true,
+      showBorders: true,
+      showGrid: true,
+      maxLayers: 10,
+      maxDevelopment: 5,
+      assimilationRequiredTicks: 10,
+      requestRender: vi.fn(),
+      updateFactionMetadata: vi.fn(),
+    };
+    const makeParams = (overrides: Partial<UseRendererDisplaySyncParams> = {}): UseRendererDisplaySyncParams => ({
+      rendererRef: { current: renderer as unknown as UseRendererDisplaySyncParams['rendererRef']['current'] },
+      buffersRef: { current: null },
+      netWorkerRef: { current: null },
+      logicWorkerRef: { current: null },
+      boardLabelVersionRef: { current: 0 },
+      inFlightLabelBoardVersionRef: { current: 0 },
+      labelRecomputeInFlightRef: { current: false },
+      labelFailRetryCountRef: { current: 0 },
+      labelGenRef: { current: 0 },
+      recomputeTimerRef: { current: null },
+      labelFailRetryTimerRef: { current: null },
+      labelsStaleRef: { current: false },
+      labelDirtyRef: { current: false },
+      factionLabelsRef: { current: [] },
+      timelapseModeRef: { current: false },
+      timelapseCacheRef: { current: new Map() },
+      lastTimelapseFrameIdRef: { current: null },
+      lastTimelapseGpuRef: { current: null },
+      effectiveFactionsForRender: [],
+      factions: [],
+      timelapseMode: false,
+      user: null,
+      myWarSet: new Set(),
+      alliances: [],
+      pinnedFactionId: 0,
+      setPinnedFactionId: vi.fn(),
+      modal: null,
+      showFactionNames: false,
+      showGrid: true,
+      showCoreMarker: true,
+      showBorders: true,
+      effectiveOverlayMode: 0,
+      showAutoPaintTargets: false,
+      autoPaintEditActive: false,
+      autoPaintEditTool: 'pan',
+      autoPaintDraft: null,
+      autoPaintSelectedRectIndex: null,
+      highlightedLogArea: null,
+      seasonMaxLayers: 10,
+      seasonAssimilationRequiredTicks: 10,
+      clearScheduledLabelRecompute: vi.fn(),
+      clearLabelFailRetry: vi.fn(),
+      requestTimelapseLabels: vi.fn(),
+      requestOverlayRedraw: vi.fn(),
+      ...overrides,
+    });
+    function Harness(props: { showBorders: boolean; showGrid?: boolean; showCoreMarker?: boolean }) {
+      useRendererDisplaySync(makeParams(props));
+      return null;
+    }
+
+    try {
+      // 未保存・破損時の既定ONを確認
+      expect(loadBoolPref('seiryokuzu_show_borders', true)).toBe(true);
+      store.set('seiryokuzu_show_borders', 'corrupt');
+      expect(loadBoolPref('seiryokuzu_show_borders', true)).toBe(true);
+      store.delete('seiryokuzu_show_borders');
+
+      act(() => render(h(Harness, { showBorders: false, showGrid: true, showCoreMarker: true }), container));
+      expect(store.get('seiryokuzu_show_borders')).toBe('0');
+      expect(renderer.showBorders).toBe(false);
+      expect(renderer.showGrid).toBe(true);
+      expect(renderer.showCoreMarker).toBe(true);
+
+      // 再マウント時に保存値から false を復元する
+      act(() => render(null, container));
+      const restoredOff = loadBoolPref('seiryokuzu_show_borders', true);
+      expect(restoredOff).toBe(false);
+
+      act(() => render(h(Harness, { showBorders: true, showGrid: false, showCoreMarker: false }), container));
+      expect(store.get('seiryokuzu_show_borders')).toBe('1');
+      expect(renderer.showBorders).toBe(true);
+      expect(renderer.showGrid).toBe(false);
+      expect(renderer.showCoreMarker).toBe(false);
+      expect(loadBoolPref('seiryokuzu_show_borders', true)).toBe(true);
+    } finally {
       render(null, container);
       vi.unstubAllGlobals();
     }
