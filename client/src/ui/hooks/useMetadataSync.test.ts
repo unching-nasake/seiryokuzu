@@ -1516,3 +1516,53 @@ it('支払要求の一覧更新をまとめ、503後に同じ本人の外交だ�
     vi.unstubAllGlobals();
   }
 });
+
+it('非交戦の外交画面で他勢力だけが自動購入しても待機が満了し、重複Tickや遅着GETで戻らない', async () => {
+  const { createMockDeps } = await import('./processServerEvent.testHelpers');
+  const { processServerEvent } = await import('./processServerEvent');
+  const deps = createMockDeps({ modalRef: { current: 'diplomacy' } });
+  const before = {
+    ...deps.stateRef.current.diplomacy, season_id: 2, map_generation: 1, clock_ticks: 10,
+    alliance_rejoin_remaining_ticks: 1, protectorate_rejoin_remaining_ticks: 3,
+  };
+  deps.stateRef.current.diplomacy = before;
+  let displayed: DiplomacyState = before;
+  deps.setDiplomacy = update => {
+    displayed = typeof update === 'function' ? update(displayed) : update;
+  };
+  let deliver!: (value: DiplomacyState) => void;
+  const request = vi.spyOn(api, 'getDiplomacy').mockReturnValueOnce(new Promise(resolve => { deliver = resolve; }));
+  try {
+    const sync = useMetadataSync({
+      ...deps, modal: 'diplomacy', diplomacyWarsCount: 0,
+      resetPrivateStateOnAuthLossRef: {}, forceRefreshMetadataRef: {}, notifSeqRef: { current: 0 },
+    } as unknown as Parameters<typeof useMetadataSync>[0]);
+    const pending = sync.refreshDiplomacyNow();
+    const tick = {
+      type: 'hourly_tick', settled: false, auto_ap_charge_only: true,
+      season_id: 2, map_generation: 1, clock_ticks: 11, tick_number: 6,
+    };
+    processServerEvent(tick, deps);
+    processServerEvent({ type: 'faction_points_updated', faction_id: 2, affected_faction_ids: [2] }, deps);
+    processServerEvent(tick, deps);
+    deliver(before);
+    await pending;
+    expect(displayed).toMatchObject({
+      alliance_rejoin_remaining_ticks: 0, protectorate_rejoin_remaining_ticks: 2, clock_ticks: 11,
+    });
+    expect(deps.stateRef.current.diplomacy).toEqual(displayed);
+    processServerEvent({ ...tick, clock_ticks: 12, tick_number: 7 }, deps);
+    expect(displayed.protectorate_rejoin_remaining_ticks).toBe(1);
+    processServerEvent({ ...tick, clock_ticks: 14, tick_number: 9 }, deps);
+    expect(displayed).toMatchObject({
+      alliance_rejoin_remaining_ticks: 0, protectorate_rejoin_remaining_ticks: 0, clock_ticks: 14,
+    });
+    expect(deps.stateRef.current.diplomacy).toEqual(displayed);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(deps.scheduleJitteredMetadataRefresh).mock.calls).toEqual([[true], [true], [true], [true]]);
+    expect(deps.scheduleJitteredDiplomacyRefresh).not.toHaveBeenCalled();
+    expect(deps.setFactionRefreshSeq).not.toHaveBeenCalled();
+  } finally {
+    request.mockRestore();
+  }
+});
