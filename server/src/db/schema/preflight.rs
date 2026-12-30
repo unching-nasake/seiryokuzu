@@ -76,7 +76,7 @@ async fn validate_split_schema(conn: &mut SqliteConnection, version: i64) -> Res
     Ok(())
 }
 
-async fn validate_existing_db_structure(
+pub(super) async fn validate_existing_db_structure(
     conn: &mut SqliteConnection,
     version: i64,
 ) -> Result<(), sqlx::Error> {
@@ -374,8 +374,11 @@ async fn validate_existing_db_structure(
             ("war_members", "defense_suzerain_fid"),
         ]);
     }
+    if version >= 40 {
+        required_columns.push(("user_notifications", "proposal_id"));
+    }
     if version >= 41 {
-        required_columns.push(("war_members", "defense_suzerain_seat"));
+        super::war_roster::validate_war_roster(conn, version).await?;
     }
     if version >= 43 {
         validate_split_schema(conn, version).await?;
