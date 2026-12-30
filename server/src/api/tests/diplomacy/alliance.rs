@@ -1845,6 +1845,73 @@ async fn alliance_individual_ceasefire_only_ends_its_pair_and_first_approval_win
 }
 
 #[tokio::test]
+async fn competing_ceasefire_details_follow_signed_fronts() {
+    use crate::db::ceasefire_terms::CeasefireTermInput;
+    async fn body(response: Response) -> serde_json::Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 8192).await.unwrap()).unwrap()
+    }
+
+    for joint_first in [false, true] {
+        let (state, addr, _) = alliance_fixture().await;
+        let pool = &state.pool;
+        sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,3)")
+            .execute(pool).await.unwrap();
+        let war = crate::db::wars::declare(&mut *pool.acquire().await.unwrap(), 1, 1, 2, "2026").await.unwrap();
+        let run = |token: &str, action| change_campaign(
+            ConnectInfo(addr), State(state.clone()), auth_headers(token), Path(war), Json(action),
+        );
+        assert_eq!(run("tok_x", WarAction::ProposeTo { recipient: 2, terms: vec![
+            CeasefireTermInput::PointTransfer { from_faction_id: 1, to_faction_id: 2, amount: 7 },
+        ] }).await.status(), StatusCode::OK);
+        let propose = |token: &str, started_at| propose_ceasefire(
+            ConnectInfo(addr), State(state.clone()), auth_headers(token),
+            Json(CeasefireProposePayload { expected_war: Some((Some(war), started_at)), target_faction_id: 2,
+                terms: vec![], terms_display_version: None, counter_proposal_id: None }),
+        );
+        assert_eq!(propose("tok_x", "2026".into()).await.status(), StatusCode::OK);
+        let joint = || get_joint_ceasefire(ConnectInfo(addr), State(state.clone()),
+            auth_headers("tok_y"), Path((war, "offer".into(), 1)));
+        let single = |id| get_ceasefire_proposal(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"), Path(id));
+        let offer = body(joint().await).await;
+        assert_eq!(offer["can_accept"], true);
+        assert_eq!(body(single(1).await).await["can_accept"], true);
+        let answer_joint = |accept| run("tok_y", WarAction::Respond { offer_id: 1, accept,
+            expected_terms_version: Some(offer["terms_version"].as_str().unwrap().into()) });
+        let answer = |id, accept| respond_ceasefire(ConnectInfo(addr), State(state.clone()), auth_headers("tok_y"),
+            Path(id), Json(CeasefireRespondPayload { accept, expected_proposal_id: None,
+                expected_terms_version: None, terms_display_version: None }));
+        if joint_first {
+            assert_eq!(answer_joint(true).await.status(), StatusCode::OK);
+            let blocked = body(single(1).await).await;
+            assert_eq!(blocked["can_accept"], false);
+            assert_eq!(blocked["accept_block_reasons"][0], "この戦線は一括停戦の発効待ちです");
+            assert_eq!(answer(1, true).await.status(), StatusCode::CONFLICT);
+            assert_eq!(answer(1, false).await.status(), StatusCode::OK);
+            // 署名後の参戦は一括予約の対象外。同じ戦争でも個別に承認できる。
+            assert_eq!(run("tok_z", WarAction::Join { expected_immediate: Some(vec![2]),
+                expected_waiting: Some(vec![]) }).await.status(), StatusCode::OK);
+            let start = sqlx::query_scalar("SELECT started_at FROM diplomacy_wars WHERE faction_a=2 AND faction_b=3")
+                .fetch_one(pool).await.unwrap();
+            assert_eq!(propose("tok_z", start).await.status(), StatusCode::OK);
+            let id = sqlx::query_scalar("SELECT id FROM ceasefire_proposals WHERE from_faction_id=3")
+                .fetch_one(pool).await.unwrap();
+            assert_eq!(body(single(id).await).await["can_accept"], true);
+            assert_eq!(answer(id, true).await.status(), StatusCode::OK);
+        } else {
+            assert_eq!(answer(1, true).await.status(), StatusCode::OK);
+            let blocked = body(joint().await).await;
+            assert_eq!(blocked["can_accept"], false);
+            assert_eq!(blocked["accept_block_reasons"][0], "対象戦線に個別停戦の発効待ちがあります");
+            assert_eq!(answer_joint(true).await.status(), StatusCode::CONFLICT);
+            assert_eq!(answer_joint(false).await.status(), StatusCode::OK);
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ceasefire_schedules").fetch_one(pool).await.unwrap();
+        assert_eq!(count, if joint_first { 2 } else { 1 });
+    }
+}
+
+#[tokio::test]
 async fn joint_terms_apply_once_or_leave_both_fronts_at_war() {
     use crate::db::ceasefire_terms::CeasefireTermInput;
     for (amount, transfer) in [(7, false), (100_000, false), (7, true)] {

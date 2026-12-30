@@ -343,12 +343,17 @@ export function useCeasefireTermsController({
   }, [closeCeasefirePreview, diplomacy.campaigns, diplomacy.ceasefire_proposals, diplomacy.ceasefire_schedules, diplomacy.wars]);
 
   // 表示中の詳細を盤面や外交状態に合わせて再取得し、古い応答で上書きしない
+  // 個別予約は公開戦線、一括予約は該当戦争の署名範囲の変化で再評価する。
+  const previewWarId = ceasefirePreview?.jointWarId ?? (ceasefirePreview && diplomacy.wars.find(w =>
+    w.faction_a === Math.min(ceasefirePreview.from_faction_id, ceasefirePreview.to_faction_id) &&
+    w.faction_b === Math.max(ceasefirePreview.from_faction_id, ceasefirePreview.to_faction_id)
+  )?.war_id);
   const previewRefreshKey = ceasefirePreview
     ? JSON.stringify([
-        ceasefirePreview.jointWarId && ceasefirePreview.is_scheduled
-          ? diplomacy.campaigns?.find(c => c.id === ceasefirePreview.jointWarId)?.schedules
-          : null,
-        boardSyncSeq, diplomacy.clock_ticks, diplomacy.wars.map(w => [w.faction_a, w.faction_b]),
+        previewWarId ? diplomacy.campaigns?.find(c => c.id === previewWarId)?.schedules : null,
+        boardSyncSeq, diplomacy.clock_ticks, diplomacy.wars.map(w => [
+          w.faction_a, w.faction_b, w.war_id, w.war_id === previewWarId && w.effective_in != null,
+        ]),
         diplomacy.protectorates?.map(p => [p.id, p.suzerain_faction_id, p.protectorate_faction_id]),
         diplomacy.alliances?.map(a => [a.id, a.members]),
         diplomacy.protectorate_max_subjects, diplomacy.protectorate_rejoin_cooldown_ticks,

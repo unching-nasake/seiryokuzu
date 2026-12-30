@@ -243,6 +243,30 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['陣営分裂']);
   });
 
+  it.each([true, false])('同一Tickで別形式の予約が増減すると再評価する（一括提案 %s）', async joint => {
+    const user = makeUser();
+    const snapshot = (scheduled: boolean) => makeDiplomacy({
+      wars: [{ faction_a: 1, faction_b: 2, started_at: '2026', war_id: 77,
+        effective_in: joint && scheduled ? 20 : null }],
+      campaigns: [{ id: 77, offers: [{ id: 10, from: 2, to: 1 }],
+        schedules: !joint && scheduled ? [{ from: 2, to: 1, effective_in: 20 }] : [] }] as DiplomacyState['campaigns'],
+    });
+    const h = renderHook(user, snapshot(false), 1);
+    const ok = makeDetail({ jointWarId: joint ? 77 : undefined });
+    const apiCall = joint ? apiMock.getJointCeasefire : apiMock.getCeasefireProposal;
+    apiCall.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...ok, can_accept: false,
+      accept_block_reasons: ['予約競合'] }).mockResolvedValueOnce(ok);
+    if (joint) await h.inspectJointCeasefire(77, 2, 10);
+    else await h.inspectCeasefireProposal(10, 2);
+    renderHook(user, snapshot(false), 1);
+    renderHook(user, snapshot(true), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['予約競合']);
+    renderHook(user, snapshot(false), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+  });
+
   it('同一Tickの上限変更を双方向に反映し、409再照会の旧応答を無視する', async () => {
     const user = makeUser();
     const snapshot = (max: number) => makeDiplomacy({

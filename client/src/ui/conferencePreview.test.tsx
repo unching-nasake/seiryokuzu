@@ -29,3 +29,30 @@ it('3か国の割譲をすべて描画して範囲確認後に承認できる', 
     expect(actions).toEqual(['focus','accept']);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it.each([undefined, 8])('予約競合は理由を表示して承認だけを無効にする（戦争 %s）', jointWarId => {
+  const reason = jointWarId ? '対象戦線に個別停戦の発効待ちがあります' : 'この戦線は一括停戦の発効待ちです';
+  const detail = { id: 1, jointWarId, from_faction_id: 1, to_faction_id: 2, can_accept: false,
+    expires_in: 10, effective_in: 20, created_at: '2026',
+    terms: [], is_scheduled: false, accept_block_reasons: [reason] } satisfies CeasefireProposalDetail;
+  const doc = new FakeDocument();
+  vi.stubGlobal('document', doc);
+  try {
+    const onAccept = vi.fn(), onReject = vi.fn(), onCancel = vi.fn();
+    const show = (myFactionId: number) => render(
+      <CeasefirePreviewBar detail={detail} myFactionId={myFactionId} canCeasefire isPhaseLocked={false}
+        factionMap={new Map()} busy={false} onFocusRange={vi.fn()} onAccept={onAccept} onCounter={vi.fn()}
+        onReject={onReject} onCancel={onCancel} onBackToFaction={vi.fn()} onClose={vi.fn()} />,
+      doc.body as unknown as Element);
+    const button = (label: string) => doc.body.findButtons().find(b => b.textContent === label)!;
+    show(2);
+    expect(doc.body.textContent).toContain(reason);
+    expect(button('承認').disabled).toBe(true);
+    button('却下').click();
+    expect(onReject).toHaveBeenCalledOnce();
+    show(1);
+    button('取り下げ').click();
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onAccept).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});
