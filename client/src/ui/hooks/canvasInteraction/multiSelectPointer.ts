@@ -23,6 +23,12 @@ import {
 } from '../../useMultiSelectController';
 import { AddToastFn, RefBox } from '../useNotificationController';
 
+const strokeBoards = new WeakMap<MultiSelectCellStrokeState, SharedBoardBuffers | null>();
+
+function sameBoard(deps: MultiSelectPointerDeps, stroke: MultiSelectCellStrokeState) {
+  return !strokeBoards.has(stroke) || strokeBoards.get(stroke) === deps.buffersRef.current;
+}
+
 export interface MultiSelectPointerDeps {
   buffersRef: RefBox<SharedBoardBuffers | null>;
   rendererRef: RefBox<BoardGLRenderer | null>;
@@ -111,7 +117,7 @@ export function interruptMultiSelectForPinch(deps: MultiSelectPointerDeps): void
     stroke.selectionGen === deps.multiSelectSelectionGenRef.current;
   if (
     stroke &&
-    sameGen &&
+    sameGen && sameBoard(deps, stroke) &&
     shouldRollbackMultiSelectStrokeOnPinch(stroke.movedCell, stroke.startedAt, performance.now())
   ) {
     deps.multiSelectCellsRef.current = stroke.snapshotBefore;
@@ -268,13 +274,14 @@ export function handleMultiSelectPointerDown(
         cameraVersion: renderer.cameraVersion,
         lastX: rawPos.x,
         lastY: rawPos.y,
-        snapshotBefore: new Map(deps.multiSelectCellsRef.current),
+        snapshotBefore: deps.multiSelectCellsRef.current,
         startedAt: performance.now(),
         movedCell: false,
         lastSoundAt: 0,
         limitNotified: false,
         selectionGen: deps.multiSelectSelectionGenRef?.current,
       };
+      strokeBoards.set(stroke, deps.buffersRef.current);
       deps.multiSelectCellStrokeRef.current = stroke;
       let changed = false;
       if (strokeMode === 'add') {
@@ -361,7 +368,7 @@ export function handleMultiSelectPointerMove(
 function extendCellStroke(deps: MultiSelectPointerDeps, e: PointerEvent, renderer: BoardGLRenderer): boolean {
   const multiStroke = deps.multiSelectCellStrokeRef.current;
   if (multiStroke && multiStroke.active && multiStroke.pointerId === e.pointerId) {
-    if (deps.multiSelectToolRef.current !== 'cell' || deps.multiSelectSpacePanRef.current) {
+    if (!sameBoard(deps, multiStroke) || deps.multiSelectToolRef.current !== 'cell' || deps.multiSelectSpacePanRef.current) {
       deps.multiSelectCellStrokeRef.current = null;
       return true;
     }

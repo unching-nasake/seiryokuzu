@@ -320,7 +320,12 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     () => new Map()
   );
   const multiSelectCellsRef = useRef<Map<number, MultiSelectCell>>(multiSelectCells);
-  multiSelectCellsRef.current = multiSelectCells;
+  // ドラッグ中の作業用 Map は描画時にも確定済みの選択で上書きしない。
+  const strokeFrame = useRef<number | null>(null);
+  const [strokeRevision, setStrokeRevision] = useState(0);
+  useEffect(() => () => {
+    if (strokeFrame.current !== null) cancelAnimationFrame(strokeFrame.current);
+  }, []);
   const [pricedPlan, setMultiSelectPlan] = useState<MultiSelectPlan | null>(null);
   // AP は候補や料金に影響しない。応答待ちに残高が変わっても最新値で判定する。
   const availableAp = user?.ap ?? 0;
@@ -461,7 +466,23 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   );
   const multiSelectPlanQueuedAtRef = useRef<number | null>(null);
   const multiSelectRectDragRef = useRef<MultiSelectRectDragState | null>(null);
-  const multiSelectCellStrokeRef = useRef<MultiSelectCellStrokeState | null>(null);
+  // pointerup 以外にもピンチ、ツール切替、入力取消で ref がクリアされる。
+  const strokeChanged = useRef(false);
+  const multiSelectCellStrokeRef = useMemo(() => {
+    let stroke: MultiSelectCellStrokeState | null = null;
+    return {
+      get current() { return stroke; },
+      set current(value: MultiSelectCellStrokeState | null) {
+        stroke = value;
+        if (!value && strokeChanged.current) {
+          strokeChanged.current = false;
+          setMultiSelectCells(multiSelectCellsRef.current);
+          // ピンチ取消では元と同じ Map に戻るが見積は失効済み。
+          setStrokeRevision(n => n + 1);
+        }
+      },
+    };
+  }, []);
   const [multiSelectSpacePan, setSpacePanState] = useState<boolean>(false);
   const multiSelectSpacePanRef = useRef<boolean>(false);
   multiSelectSpacePanRef.current = multiSelectSpacePan;
@@ -788,7 +809,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       window.clearTimeout(multiSelectPlanTimerRef.current);
       multiSelectPlanTimerRef.current = null;
     }
-    if (!multiSelectActiveRef.current || multiSelectRunningRef.current) {
+    if (!multiSelectActiveRef.current || multiSelectRunningRef.current || strokeChanged.current) {
       multiSelectPlanQueuedAtRef.current = null;
       return;
     }
@@ -847,7 +868,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     multiSelectPlanTimerRef.current = window.setTimeout(() => {
       multiSelectPlanTimerRef.current = null;
       multiSelectPlanQueuedAtRef.current = null;
-      if (!readyForPlan(stateRef.current.actionMode)) return;
+      if (strokeChanged.current || !readyForPlan(stateRef.current.actionMode)) return;
       const worker = logicWorkerRef.current;
       if (!worker || !multiSelectActiveRef.current || multiSelectRunningRef.current) {
         pendingStartRef.current = null;
@@ -1000,6 +1021,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
   }, [
     multiSelectActive,
     multiSelectCells,
+    strokeRevision,
     actionMode,
     selectedColorId,
     multiSelectTargetLayers,
@@ -1025,6 +1047,29 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     initialCoreQuota,
     scheduleMultiSelectPlan,
   ]);
+
+  // 開始前の Map はピンチ取消用にそのまま保持し、同じストローク内だけ作業用を再利用する。
+  const editableSelection = useCallback((prev: Map<number, MultiSelectCell>) => {
+    const stroke = multiSelectCellStrokeRef.current;
+    return stroke && stroke.snapshotBefore !== prev &&
+      stroke.selectionGen === multiSelectSelectionGenRef.current ? prev : new Map(prev);
+  }, []);
+
+  const publishSelection = useCallback((next: Map<number, MultiSelectCell>) => {
+    multiSelectCellsRef.current = next;
+    invalidateMultiSelectPlan();
+    if (!multiSelectCellStrokeRef.current) {
+      setMultiSelectCells(next);
+      requestOverlayRedraw();
+      return;
+    }
+    strokeChanged.current = true;
+    if (strokeFrame.current !== null) return;
+    strokeFrame.current = requestAnimationFrame(() => {
+      strokeFrame.current = null;
+      requestOverlayRedraw();
+    });
+  }, [invalidateMultiSelectPlan, requestOverlayRedraw]);
 
   const addMultiSelectCells = useCallback(
     (cells: MultiSelectCell[], notifyLimit = true): number => {
@@ -1066,7 +1111,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         if (existing) {
           const prevColor = typeof existing.colorId === 'number' ? existing.colorId : null;
           if (allowColorUpdate && prevColor !== normColor) {
-            if (!next) next = new Map(prev);
+            if (!next) next = editableSelection(prev);
             next.set(k, { x: c.x, y: c.y, colorId: normColor });
             changed += 1;
           }
@@ -1076,22 +1121,19 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           hitLimit = true;
           break;
         }
-        if (!next) next = new Map(prev);
+        if (!next) next = editableSelection(prev);
         next.set(k, { x: c.x, y: c.y, colorId: normColor });
         changed += 1;
       }
       if (next) {
-        multiSelectCellsRef.current = next;
-        invalidateMultiSelectPlan();
-        setMultiSelectCells(next);
-        requestOverlayRedraw();
+        publishSelection(next);
       }
       if (hitLimit && notifyLimit) {
         addToast(`複数選択は最大 ${maxCells} マスまでです`, 'info');
       }
       return changed;
     },
-    [addToast, buffersRef, invalidateMultiSelectPlan, requestOverlayRedraw, stateRef]
+    [addToast, buffersRef, editableSelection, publishSelection, stateRef]
   );
 
   const runningRemoval = useRef<ReturnType<typeof batchRemoval> | null>(null);
@@ -1112,19 +1154,16 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
         if (c.x < 0 || c.y < 0 || c.x >= bw || c.y >= bh) continue;
         const k = cellKey(c.x, c.y, bw);
         if (!(next ?? prev).has(k)) continue;
-        if (!next) next = new Map(prev);
+        if (!next) next = editableSelection(prev);
         next.delete(k);
         removed += 1;
       }
       if (next) {
-        multiSelectCellsRef.current = next;
-        invalidateMultiSelectPlan();
-        setMultiSelectCells(next);
-        requestOverlayRedraw();
+        publishSelection(next);
       }
       return removed;
     },
-    [invalidateMultiSelectPlan, requestOverlayRedraw, stateRef]
+    [editableSelection, publishSelection, stateRef]
   );
   removeMultiSelectCellsRef.current = removeMultiSelectCells;
 

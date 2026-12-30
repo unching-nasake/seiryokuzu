@@ -189,6 +189,17 @@ describe('複数選択のマスを指でなぞる', () => {
     });
   }
 
+  it.each([true, false])('盤面交換後は旧ストロークの追記もピンチ巻き戻しもしない pinch=%s', pinch => {
+    const { deps, renderer } = setupStroke();
+    handleMultiSelectPointerDown(deps, touch(0), false);
+    deps.buffersRef.current = createBoardBuffers(5, 1);
+    deps.multiSelectCellsRef.current = new Map([[3, { x: 3, y: 0 }]]);
+    if (pinch) interruptMultiSelectForPinch(deps);
+    else handleMultiSelectPointerUp(deps, touch(4));
+    expect([...deps.multiSelectCellsRef.current.keys()]).toEqual([3]);
+    expect(handleMultiSelectPointerMove(deps, touch(2), renderer)).toBe(false);
+  });
+
   it('別操作で世代が変わったら以降のマスを選択しない', () => {
     const { deps, gen, cells, renderer } = setupStroke();
     handleMultiSelectPointerDown(deps, touch(0), false);

@@ -1,3 +1,7 @@
+import {
+  cancelMultiSelectPointer, handleMultiSelectPointerDown, handleMultiSelectPointerMove, handleMultiSelectPointerUp,
+  interruptMultiSelectForPinch, type MultiSelectPointerDeps,
+} from './hooks/canvasInteraction/multiSelectPointer';
 import { makeDeps } from './hooks/gameWorkers/netWorkerHandler.testHelpers';
 import { createNetWorkerMessageHandler } from './hooks/gameWorkers/netWorkerHandler';
 import { h, render } from 'preact';
@@ -583,6 +587,7 @@ describe('computeMultiSelectPlanDelayMs', () => {
 });
 
 function withLargeBoard(sab: boolean, check: (ctx: {
+  pointer: MultiSelectPointerDeps;
   current: () => ReturnType<typeof useMultiSelectController>;
   buffers: ReturnType<typeof createBoardBuffers>;
   requests: number[];
@@ -646,6 +651,9 @@ function withLargeBoard(sab: boolean, check: (ctx: {
     expect(buffers.sabEnabled).toBe(sab);
     check({
       current: () => controller, buffers, requests, addToast: deps.addToast,
+      pointer: { ...deps, ...controller, rendererRef: { current: {
+        screenToBoard: (x: number, y: number) => ({ x, y }),
+      } } } as unknown as MultiSelectPointerDeps,
       connect() {
         deps.wsConnectedRef.current = true;
         return {
@@ -2272,4 +2280,60 @@ it('独立で勢力がAからBに変わった後、旧確認(A)からの一括�
     | undefined;
   waiter?.({ kind: 'error', message: 'test done' });
   await batchPromise;
+});
+
+it('10万マスから100回なぞって解除しても全選択の複製はストローク単位', () => {
+  withLargeBoard(false, ({ current, buffers, pointer, requests }) => {
+    for (let i = 0; i < 100_000; i++) buffers.rawCells[i * CELL_BYTES] = 1;
+    const touch = (x: number, y = 0) => ({
+      pointerId: 1, pointerType: 'touch', clientX: x, clientY: y, button: 0, buttons: 0,
+    }) as PointerEvent;
+    let frame!: FrameRequestCallback;
+    const raf = vi.fn((cb: FrameRequestCallback) => { frame = cb; return 1; });
+    vi.stubGlobal('requestAnimationFrame', raf);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    pointer.stateRef.current.paintColorId = null;
+    pointer.multiSelectToolRef.current = 'rect';
+    act(() => {
+      handleMultiSelectPointerDown(pointer, touch(0), false);
+      handleMultiSelectPointerUp(pointer, touch(999, 99));
+    });
+    expect(current().multiSelectCells.size).toBe(100_000);
+    pointer.multiSelectToolRef.current = 'cell';
+    const iter = vi.spyOn(Map.prototype, Symbol.iterator);
+    try {
+      act(() => {
+        handleMultiSelectPointerDown(pointer, touch(0), false);
+        for (let x = 1; x < 100; x++) {
+          handleMultiSelectPointerMove(pointer, touch(x), pointer.rendererRef.current!);
+        }
+        handleMultiSelectPointerUp(pointer, touch(99));
+        frame(0);
+      });
+      const scans = iter.mock.contexts.filter(m => m instanceof Map && m.size >= 99_900).length;
+      expect(scans).toBeLessThanOrEqual(1);
+    } finally {
+      iter.mockRestore();
+    }
+    act(() => { vi.runAllTimers(); });
+    expect(raf).toHaveBeenCalledTimes(1);
+    expect(current().multiSelectCells.size).toBe(99_900);
+    expect([...current().multiSelectCells.keys()].every(k => k >= 100)).toBe(true);
+    expect(requests).toHaveLength(2);
+    act(() => {
+      handleMultiSelectPointerDown(pointer, touch(100), false);
+      interruptMultiSelectForPinch(pointer);
+    });
+    expect(current().multiSelectCells.has(100)).toBe(true);
+    expect(current().multiSelectCells.keys().next().value).toBe(1001);
+    act(() => { vi.runAllTimers(); });
+    expect(requests).toHaveLength(3);
+    act(() => {
+      handleMultiSelectPointerDown(pointer, touch(0), false);
+      handleMultiSelectPointerMove(pointer, touch(3), pointer.rendererRef.current!);
+      cancelMultiSelectPointer(pointer, 1);
+      handleMultiSelectPointerUp(pointer, touch(6));
+    });
+    expect(current().multiSelectCells.size).toBe(99_904);
+  });
 });
