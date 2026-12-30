@@ -180,3 +180,63 @@ async fn split_v41_rolls_back_if_final_schema_is_incomplete() {
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(row, (41, 0, 10));
 }
+
+#[tokio::test]
+async fn split_v41_rejects_inconsistent_invitation_source() {
+    for damage in [
+        "UPDATE war_members SET defense_suzerain_seat=11 WHERE fid=3",
+        "UPDATE war_members SET defense_protectorate_id=9 WHERE fid=3",
+        "UPDATE war_members SET defense_suzerain_fid=2 WHERE fid=3",
+        "UPDATE war_members SET joined=0 WHERE fid=1",
+        "UPDATE war_members SET attacking=1 WHERE fid=1",
+        "DELETE FROM war_members WHERE fid=1",
+        "UPDATE war_members SET war_id=2 WHERE fid=1",
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        legacy(&pool, false).await;
+        sqlx::query(damage).execute(&pool).await.unwrap();
+        let error = create_schema(&pool).await.expect_err(damage);
+        assert!(
+            error.to_string().contains("defense_suzerain_seat"),
+            "{error}"
+        );
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 41);
+    }
+}
+
+#[tokio::test]
+async fn split_v41_preserves_expired_invitation_history() {
+    for change in [
+        "DELETE FROM protectorates WHERE id=8",
+        "DELETE FROM alliance_members WHERE id=10",
+        "DELETE FROM factions WHERE id=1",
+    ] {
+        let pool = init_memory_db().await.unwrap();
+        legacy(&pool, false).await;
+        sqlx::query(change).execute(&pool).await.unwrap();
+        create_schema(&pool).await.unwrap();
+        create_schema(&pool).await.unwrap();
+        let row: (i64, i64, i64, bool) = sqlx::query_as(
+            "SELECT defense_suzerain_fid,defense_suzerain_seat,defense_protectorate_id,
+             defense_invite_active FROM war_roster WHERE war_id=1 AND fid=3",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (1, 10, 8, false), "{change}");
+        sqlx::query("DELETE FROM campaigns WHERE id=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        create_schema(&pool).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM war_members")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}

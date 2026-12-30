@@ -59,14 +59,22 @@ pub(super) async fn validate_war_roster(
     {
         return Err(invalid("war_members.join_requested_at_ms"));
     }
-    // 脱退済みの席は失効判定に必要なため、現在の加盟席との一致は要求しない。
+    // 参戦済みの宗主国は戦役削除まで名簿に残る。脱退・保護解除で消える現役の席や
+    // 保護関係ではなく、途中加盟時の招待元と同じ戦役の履歴を照合する。
     if defense
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM war_members WHERE defense_suzerain_seat IS NOT NULL
+            "SELECT EXISTS(SELECT 1 FROM war_members invite WHERE defense_suzerain_seat IS NOT NULL
          AND (typeof(defense_suzerain_seat)!='integer' OR defense_suzerain_seat<=0
               OR typeof(defense_protectorate_id)!='integer' OR defense_protectorate_id<=0
               OR typeof(defense_suzerain_fid)!='integer' OR defense_suzerain_fid<=0
-              OR attacking!=0 OR seat IS NULL))",
+              OR attacking!=0 OR seat IS NULL
+              OR NOT EXISTS (
+                  SELECT 1 FROM war_members src
+                  WHERE src.war_id=invite.war_id AND src.fid=invite.defense_suzerain_fid
+                    AND src.seat=invite.defense_suzerain_seat
+                    AND src.protectorate_id=invite.defense_protectorate_id
+                    AND src.attacking=0 AND src.joined=1
+              )))",
         )
         .fetch_one(&mut *conn)
         .await?
