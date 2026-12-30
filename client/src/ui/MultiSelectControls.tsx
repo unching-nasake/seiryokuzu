@@ -377,9 +377,7 @@ export function MultiSelectBar({
                         ? canRunWithoutWarOnly && withoutWar
                           ? `全実行はAP不足 (非戦争除外: ${formatAp(withoutWar.totalCostAp)} AP${approximate ? ' 概算' : ''}で実行可)`
                           : `AP不足 (必要 ${formatAp(totalCostAp)}${approximate ? ' 概算' : ''} / 保有 ${formatAp(availableAp)} AP)`
-                        : isMultiStepPaint
-                          ? `実行 ${execCount}マス (計${totalActionCount}回) · 消費 ${formatAp(totalCostAp)} AP${approximate ? ' (概算)' : ''}${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
-                          : `実行 ${execCount}マス · 消費 ${formatAp(totalCostAp)} AP${approximate ? ' (概算)' : ''}`
+                        : `実行 ${execCount}マス${isMultiStepPaint ? ` (計${totalActionCount}回)` : ''} · 消費 ${formatAp(totalCostAp)} AP${approximate ? ' (概算)' : ''}${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`
                   : `実行 ${execCount}マス · 0 AP${durationSec > 0 ? ` (約${durationSec}秒)` : ''}`}
             </span>
           )}
