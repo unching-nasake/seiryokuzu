@@ -133,6 +133,52 @@ async fn truce_expiry_shared_port_resets_supply_until_port_loss() {
 }
 
 #[tokio::test]
+async fn truce_expiry_shared_port_includes_late_defensive_ally() {
+    for joins in [false, true] {
+        let state = state_with_expiring_alliance_truce().await;
+        state.game_rules.write().supply_cut_abandon_ticks = 10;
+        // 2が離脱し、待機中の3が盟主になる。4の防衛参戦は3の不可侵満了で確定する。
+        sqlx::query("DELETE FROM alliance_members WHERE faction_id=2")
+            .execute(&state.pool).await.unwrap();
+        sqlx::query("UPDATE alliance_members SET designated=1 WHERE faction_id=3")
+            .execute(&state.pool).await.unwrap();
+        if joins {
+            sqlx::query("INSERT INTO alliance_members(season_id,alliance_id,faction_id) VALUES(1,1,4)")
+                .execute(&state.pool).await.unwrap();
+        }
+        // 4の中核は内陸。孤立地の補給には3の中核港が必要。
+        let island = 1011;
+        {
+            let mut board = state.board.write();
+            for x in 11..=30 {
+                board.cells[1100 + x].terrain = 0;
+            }
+            board.clear_terrain_topology();
+            board.cells[island] = board.cells[1040];
+            board.cells[island].set_core(false);
+            board.cell_encirclement.insert(island, crate::board::CellEncirclement {
+                owner_faction_id: 4, ticks: 3,
+            });
+        }
+        sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks)
+                     VALUES (1,1011,4,3)")
+            .execute(&state.pool).await.unwrap();
+
+        state.execute_hourly_tick(true).await.unwrap();
+        let enemies: Vec<i64> = sqlx::query_scalar(
+            "SELECT faction_b FROM diplomacy_wars WHERE season_id=1 AND faction_a=1 ORDER BY faction_b")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(enemies, if joins { vec![2, 3, 4] } else { vec![2, 3] });
+        let db: Option<u8> = sqlx::query_scalar(
+            "SELECT ticks FROM cell_encirclement WHERE season_id=1 AND cell_idx=1011")
+            .fetch_optional(&state.pool).await.unwrap();
+        let memory = state.board.read().cell_encirclement.get(&island).map(|e| e.ticks);
+        assert_eq!(db, memory);
+        assert_eq!(db, (!joins).then_some(4), "joins={joins}");
+    }
+}
+
+#[tokio::test]
 async fn bump_board_version_n_returns_monotonic_range() {
     let pool = init_memory_db().await.unwrap();
     let params = MapGenParams::default_with_seed(1);
