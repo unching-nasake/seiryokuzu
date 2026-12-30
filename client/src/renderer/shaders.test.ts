@@ -313,7 +313,24 @@ it('標準・勢力色の遠景では画面上の隣接点を比較して国境�
   expect(FRAGMENT_SHADER_SRC).toContain('south != fid && south != SEA_FACTION_ID');
 });
 
-it('u_showBorders == 0 で国境色と敵対点滅の描画を抑止する', () => {
+/** GLSLソースから指定キーワード直後の { ... } ブロックを波括弧のネストを考慮して抽出する */
+function extractBracedBlock(src: string, marker: string): string {
+  const start = src.indexOf(marker);
+  if (start < 0) throw new Error(`marker not found: ${marker}`);
+  const open = src.indexOf('{', start);
+  if (open < 0) throw new Error(`opening brace not found after: ${marker}`);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(open, i + 1);
+    }
+  }
+  throw new Error(`closing brace not found for: ${marker}`);
+}
+
+it('u_showBorders == 0 で通常・遠景・ヒートマップの国境色と敵対点滅を抑止し、別系統の演出は維持する', () => {
   expect(FRAGMENT_SHADER_SRC).toContain('uniform int u_showBorders;');
   expect(FRAGMENT_SHADER_SRC).toContain(
     'float warPulse = (u_showBorders == 1 && relation == 2u) ? (0.5 + 0.5 * sin(u_time * 6.0)) : 0.0;'
@@ -321,5 +338,22 @@ it('u_showBorders == 0 で国境色と敵対点滅の描画を抑止する', () 
   expect(FRAGMENT_SHADER_SRC).toContain(
     'if (u_showBorders == 1 && relation == 2u && u_overlayMode != 2 && u_overlayMode != 4 && u_overlayMode != 6 && u_overlayMode != 7)'
   );
-  expect(FRAGMENT_SHADER_SRC).toContain('if (u_showBorders == 1) {');
+
+  // 波括弧対応でガードブロック全体を抽出し、4つの国境描画経路がすべて内側にあることを確認する
+  const borderGuard = extractBracedBlock(FRAGMENT_SHADER_SRC, 'if (u_showBorders == 1) {');
+  expect(borderGuard).toContain('bool onInnerFactionBand =');
+  expect(borderGuard).toContain('vec3 warBorderCol =');
+  expect(borderGuard).toContain('vec3 borderCol =');
+  expect(borderGuard).toContain('if (borderZoomFade < 1.0 && u_overlayMode <= 1)');
+  expect(borderGuard).toContain('bool frontier =');
+  expect(borderGuard).toContain('vec3 ink =');
+
+  // 領土波紋・勢力注目点滅・選択セル点滅・中核印は国境ガードの外側で維持される
+  expect(borderGuard).not.toContain('u_territoryWave');
+  expect(borderGuard).not.toContain('u_highlightFaction');
+  expect(borderGuard).not.toContain('isSelectedHighlight');
+  expect(borderGuard).not.toContain('u_showCoreMarker');
+  expect(FRAGMENT_SHADER_SRC).toContain('if (u_territoryWave.x > 0.0)');
+  expect(FRAGMENT_SHADER_SRC).toContain('if (u_highlightFaction > 0u && fid == u_highlightFaction)');
+  expect(FRAGMENT_SHADER_SRC).toContain('bool isSelectedHighlight = terrain == 1u && cellCoord == u_selectedCell;');
 });
