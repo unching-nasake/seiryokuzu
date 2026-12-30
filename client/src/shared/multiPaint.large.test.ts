@@ -187,3 +187,48 @@ it('距離場の上限を超えた勢力の領土と中核を区別し、同盟�
   index.invalidate();
   expect(run(next,[2,3,4,5,6])).toBe(3);
 });
+
+it('南端に密集する4番目の勢力の中核は北側10万件から座標を総当たりしない', () => {
+  const board = createLandBoard(1000).subarray(0, 500000 * 8);
+  for (let fid = 1; fid <= 3; fid++) {
+    setCell(board,1000,fid-1,100,{ factionId:fid, layers:1, isCore:true });
+  }
+  for (let y = 451; y < 500; y++) {
+    for (let x = 0; x < 1000; x++) setCell(board,1000,x,y,{ factionId:4, layers:1, isCore:true });
+  }
+  const index = new LogicChunkIndex();
+  index.ensure(board,1000,500);
+  const d = planDistances(board,1000,500,index,100000);
+  const start = performance.now();
+  for (let fid = 1; fid <= 3; fid++) d.core(0,0,fid);
+  let errors = 0;
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 1000; x++) {
+      if (d.core(x,y,4) !== 451-y) errors++;
+    }
+  }
+  console.log('dense', d.scannedCells, d.positionComparisons, performance.now()-start);
+  expect(errors).toBe(0);
+  expect(d.scannedCells).toBeLessThanOrEqual(1550000);
+  expect(d.positionComparisons).toBeLessThan(1000000);
+}, 120000);
+
+it('密集地の外接矩形に穴があり、中核と領土の範囲が異なっても距離が一致する', () => {
+  const board = createLandBoard(80);
+  for (let fid = 1; fid <= 3; fid++) setCell(board,80,fid,0,{ factionId:fid, isCore:true });
+  for (let y = 25; y < 80; y++) {
+    for (let x = 5; x < 80; x++) {
+      if ((x+y)%7) setCell(board,80,x,y,{ factionId:4, isCore:y >= 30 && x%3 !== 0 });
+    }
+  }
+  const index = new LogicChunkIndex();
+  const d = planDistances(board,80,80,index,100000);
+  const ref = planDistances(board,80,80,index,0);
+  for (let fid = 1; fid <= 3; fid++) d.core(0,0,fid);
+  for (let y = 0; y < 80; y += 3) {
+    for (let x = 0; x < 80; x += 3) {
+      expect(d.owned(x,y,4)).toBe(ref.owned(x,y,4));
+      expect(d.core(x,y,4)).toBe(ref.core(x,y,4));
+    }
+  }
+});

@@ -294,7 +294,7 @@ export function planDistances(
   cells: Uint8Array, width: number, height: number, index: LogicChunkIndex, count: number
 ) {
   const fields = new Map<number, Uint16Array>();
-  const stats = { scanned: 0 };
+  const stats = { scanned: 0, comparisons: 0 };
   // 距離場4枚分のうち1枚分をチャンク内の位置に充てる。各マスは一勢力だけに
   // 属するので、中核を先頭に詰めれば領土用と中核用を合わせても盤面1枚に収まる。
   const size = index.chunkSize;
@@ -325,6 +325,28 @@ export function planDistances(
     positions.set(cid, result);
     return result;
   }
+  // 中核は領土リストの先頭部分。対象ごとに実際の外接矩形を求め、チャンクの
+  // 端に空白があっても、同距離の密集地を座標ごとに調べ直さない。
+  type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
+  const coreBounds = new Map<Uint16Array, Bounds>();
+  const ownedBounds = new Map<Uint16Array, Bounds>();
+  function boundsFor(list: Uint16Array, length: number) {
+    const cache = length === list.length ? ownedBounds : coreBounds;
+    let bounds = cache.get(list);
+    if (bounds) return bounds;
+    let minX = size, minY = size, maxX = -1, maxY = -1;
+    for (let i = 0; i < length; i++) {
+      stats.comparisons++;
+      const x = list[i] % size, y = Math.floor(list[i] / size);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    bounds = { minX, maxX, minY, maxY };
+    cache.set(list, bounds);
+    return bounds;
+  }
   function nearestPosition(x: number, y: number, fid: number, core: boolean, chunks: Set<number>) {
     // 最も近いチャンクで上界を決め、遠方の密集地を走査しない。
     let nearest = -1, lower = Infinity;
@@ -344,10 +366,23 @@ export function planDistances(
       if (Math.max(-dx, -dy, dx-size+1, dy-size+1) >= best) return;
       const list = chunkPositions(cid, x0, y0).get(fid)!;
       const length = core ? index.chunkCores[cid].get(fid)! : list.length;
+      let localLower = lower;
+      // 少数なら矩形の保存を省き、直接比較する。
+      if (length >= 32) {
+        const { minX, maxX, minY, maxY } = boundsFor(list, length);
+        localLower = Math.max(0, minX - dx, dx - maxX, minY - dy, dy - maxY);
+        if (localLower >= best) return;
+        // 矩形が埋まっていれば下界そのものが最短距離。
+        if (length === (maxX - minX + 1) * (maxY - minY + 1)) {
+          best = localLower;
+          return;
+        }
+      }
       for (let i = 0; i < length; i++) {
+        stats.comparisons++;
         const pos = list[i];
         best = Math.min(best, Math.max(Math.abs(dx - pos % size), Math.abs(dy - Math.floor(pos / size))));
-        if (best === lower) return;
+        if (best === localLower) return;
       }
     };
     visit(nearest);
@@ -400,6 +435,7 @@ export function planDistances(
   return {
     owned: (x:number, y:number, fid:number) => distance(x, y, fid, false),
     core: (x:number, y:number, fid:number) => distance(x, y, fid, true),
+    get positionComparisons() { return stats.comparisons; },
     get scannedCells() { return stats.scanned; },
   };
 }
