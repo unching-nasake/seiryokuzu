@@ -1570,10 +1570,15 @@ async fn debug_bot_diplomacy_event_tick_captured_after_ceasefires_not_before() {
     // 同じ盤面・設定で「境界をまたがない対照」と「停戦ステップ後に境界をまたぐケース」を比較する。
     for cross_boundary in [false, true] {
         let state = setup_multi_faction_state().await;
+        // 自動Tick境界の進行を検証するため phase_override を外し、開催期間内の固定時刻を使う
+        *state.phase_override.write() = None;
         let season_id = state.current_season_id();
         let rules = state.current_game_rules();
         let interval_secs = i64::from(rules.tick_interval_minutes.max(1)) * 60;
-        let base_time = chrono::Utc::now();
+        let base_time = crate::season::cycle_start_utc(
+            state.current_cycle_id(),
+            state.current_schedule(),
+        ) + chrono::Duration::seconds(interval_secs);
         let before_tick = state.tick_number_at(base_time);
         let after_time = base_time + chrono::Duration::seconds(interval_secs);
         let after_tick = state.tick_number_at(after_time);
