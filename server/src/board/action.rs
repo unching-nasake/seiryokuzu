@@ -880,9 +880,13 @@ impl Board {
         let mut touched_seas: std::collections::HashSet<u32> = std::collections::HashSet::new();
         let mut adjacent_enemies: std::collections::HashSet<u16> = std::collections::HashSet::new();
         let sup = sea_supply_support.unwrap_or(&self.support);
-        let has_allied_support = sup.keys().any(|&(owner, _)| owner == faction_id);
+        let transit_fids = super::allied_transit_factions(faction_id, Some(sup));
+        let has_allied_transit = transit_fids.is_some();
+        let has_allied_support = sup.keys().any(|&(owner, enemy)| owner == faction_id && enemy != 0);
+        let mut transit_touched_seas: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
         while let Some(idx) = queue.pop_front() {
+            let is_own = self.cells[idx].faction_id == faction_id;
             if let Some(result) = probe(idx)? {
                 return Ok(result);
             }
@@ -913,8 +917,11 @@ impl Board {
                             if ps.contains(&(faction_id, sid)) {
                                 supplied_by_sea = true;
                             }
-                            if has_allied_support {
+                            if has_allied_support && is_own {
                                 touched_seas.insert(sid);
+                            }
+                            if has_allied_transit {
+                                transit_touched_seas.insert(sid);
                             }
                         },
                     );
@@ -935,7 +942,10 @@ impl Board {
                         continue;
                     }
                     let nc = self.cells[nidx];
-                    if nc.is_land() && nc.faction_id == faction_id {
+                    if nc.is_land()
+                        && (nc.faction_id == faction_id
+                            || transit_fids.is_some_and(|ids| ids.contains(&nc.faction_id)))
+                    {
                         if nc.is_core() {
                             return Ok(true);
                         }
@@ -943,11 +953,36 @@ impl Board {
                             queue.push_back(nidx);
                         }
                     } else if has_allied_support
+                        && is_own
                         && nc.is_land()
                         && nc.faction_id != 0
                         && nc.faction_id != faction_id
                     {
                         adjacent_enemies.insert(nc.faction_id);
+                    }
+                }
+            }
+        }
+        // 同盟・保護関係の領土経由で到達した海域に、同盟・保護関係の発進港があれば補給あり
+        if let Some(tids) = transit_fids {
+            if !transit_touched_seas.is_empty() {
+                let topo = lazy_topo.get_or_insert_with(|| self.get_or_build_terrain_topology());
+                if topo.has_sea && topo.sea_region_id.len() == self.cells.len() {
+                    for &ally_fid in tids {
+                        if ally_fid == faction_id {
+                            continue;
+                        }
+                        let ally_ps = ports.entry(ally_fid).or_insert_with(|| {
+                            crate::board::collect_faction_port_seas_for_faction(
+                                self, &topo.sea_region_id, ally_fid,
+                            )
+                        });
+                        if transit_touched_seas
+                            .iter()
+                            .any(|&sid| ally_ps.contains(&(ally_fid, sid)))
+                        {
+                            return Ok(true);
+                        }
                     }
                 }
             }
@@ -1305,20 +1340,36 @@ impl Board {
                     }
                 }
                 if cell.faction_id == 0 {
-                    // 空き地塗り: 補給済み自領への隣接・設立直後1マス目・自勢力中核連結港からの海上補給のみ許可
+                    // 空き地塗り: 補給済み自領・支援対象同盟領への隣接・設立直後1マス目・自勢力/支援対象同盟の中核連結港からの海上補給を許可
                     let is_adjacent = self.has_supplied_adjacent_faction_with_support(
                         x,
                         y,
                         faction_id,
                         own_port_seas,
                         sea_supply_support,
-                    );
+                    ) || supply_priority(ids, faction_id)
+                        .filter(|&id| id != faction_id)
+                        .any(|id| {
+                            self.has_supplied_adjacent_faction_with_support(
+                                x,
+                                y,
+                                id,
+                                None,
+                                sea_supply_support,
+                            )
+                        });
                     let has_territory = if is_adjacent {
                         true
                     } else {
                         self.has_any_territory_cell(faction_id)
                     };
-                    if !is_adjacent && has_territory && !self.has_neutral_sea_supply(x, y, faction_id, own_port_seas) {
+                    if !is_adjacent
+                        && has_territory
+                        && !(self.has_neutral_sea_supply(x, y, faction_id, own_port_seas)
+                            || supply_priority(ids, faction_id)
+                                .filter(|&id| id != faction_id)
+                                .any(|id| self.has_neutral_sea_supply(x, y, id, None)))
+                    {
                         return Err(ActionError::NeutralRequiresAdjacencyOrSupply);
                     }
                     let is_enclave = !is_adjacent && has_territory;

@@ -785,6 +785,10 @@ async fn change(
                     .execute(&mut *tx)
                     .await
                     .map_err(db_err)?;
+                // 保護成立による平時補給復旧を確定TX内で同期する
+                release_sync = super::alliances::plan_alliance_supply(state, &mut tx, season)
+                    .await
+                    .map_err(db_err)?;
 
                 let (suz_name, prot_name) = if fid == suzerain {
                     (my_name.clone(), sender_name.clone())
@@ -1210,9 +1214,7 @@ async fn change(
     };
 
     tx.commit().await.map_err(db_err)?;
-    if let Some(plan) = release_sync {
-        state.board.write().apply_supply_tick_sync_in_place(&plan);
-    }
+    super::alliances::publish_alliance_supply(state, release_sync);
 
     if !private {
         state.invalidate_diplomacy_cache();

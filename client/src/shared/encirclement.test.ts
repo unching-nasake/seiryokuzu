@@ -467,4 +467,37 @@ describe('isCellEncircled', () => {
     // 1 回目の BFS (20,000) のみ走り、残り 99 回は O(1) で打ち切られる
     expect(visits).toBe(20000);
   });
+
+  it('同盟領土経由で中核または発進港に到達できれば補給あり、孤立同盟のみなら補給なし', () => {
+    const size = 10;
+    const buf = makeLandBoard(size);
+    // y=2 を海にする
+    for (let x = 0; x < size; x++) {
+      setCell(buf, size, x, 2, { terrain: 0, factionId: 0 });
+    }
+    // 勢力1の孤立占領地 (2, 5)
+    setCell(buf, size, 2, 5, { factionId: 1, layers: 1 });
+    // 同盟国(勢力2)の陸橋 (3, 5) -> (4, 5)
+    setCell(buf, size, 3, 5, { factionId: 2, layers: 1 });
+    setCell(buf, size, 4, 5, { factionId: 2, layers: 1 });
+    // 勢力1の別の中核（経路外）
+    setCell(buf, size, 8, 8, { factionId: 1, layers: 1, isCore: true });
+
+    const support = { '1:0': [1, 2], '2:0': [1, 2] };
+    // 同盟国側も孤立（中核も港もない）なら補給なし
+    expect(isCellSupplied(buf, size, 2, 5, 1, createEncirclementScanCache(size), size, undefined, undefined, undefined, undefined, support)).toBe(false);
+
+    // 同盟国側に中核を置くと同盟領土経由で補給あり
+    setCell(buf, size, 5, 5, { factionId: 2, layers: 1, isCore: true });
+    expect(isCellSupplied(buf, size, 2, 5, 1, createEncirclementScanCache(size), size, undefined, undefined, undefined, undefined, support)).toBe(true);
+    // 同盟情報がない場合は補給なし
+    expect(isCellSupplied(buf, size, 2, 5, 1, createEncirclementScanCache(size), size)).toBe(false);
+
+    // 同盟中核を消して対岸(4,1)に同盟中核港＋陸橋を沿岸(4,3)へ伸ばすと、同盟領土＋同盟港経由で補給あり
+    setCell(buf, size, 5, 5, { factionId: 0, isCore: false });
+    setCell(buf, size, 4, 4, { factionId: 2, layers: 1 });
+    setCell(buf, size, 4, 3, { factionId: 2, layers: 1 });
+    setCell(buf, size, 4, 1, { factionId: 2, layers: 1, isCore: true });
+    expect(isCellSupplied(buf, size, 2, 5, 1, createEncirclementScanCache(size), size, undefined, undefined, undefined, undefined, support)).toBe(true);
+  });
 });

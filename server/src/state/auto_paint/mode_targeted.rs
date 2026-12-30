@@ -862,11 +862,15 @@ fn reinforce_supply(board: &Board, x: usize, y: usize, fid: u16,
     if board.local_core_supply(x, y, fid) { return Some(true); }
     visited.clear();
     let supplied = board.search_supply(i, fid, None, None, ports, visited, |j| {
-        if expired() { Err(()) } else { Ok(known.get(&j).copied()) }
+        if expired() { Err(()) } else if board.cells[j].faction_id == fid {
+            Ok(known.get(&j).copied())
+        } else { Ok(None) }
     }).ok()?;
     for j in visited.drain() {
         if expired() { return None; }
-        known.insert(j, supplied);
+        if board.cells[j].faction_id == fid {
+            known.insert(j, supplied);
+        }
     }
     Some(supplied)
 }

@@ -1793,13 +1793,14 @@ async fn peaceful_exit_ignores_unrelated_campaign_and_history() {
         assert!(old.contains_key(&(3, 0)));
         crate::db::support::SUPPORT_READS.with(|n| assert_eq!(n.replace(0), 1));
         let before = alliances::support_before_exit(&state, &mut tx, 1, &[3]).await.unwrap();
-        assert!(before.is_none());
+        // 平時補給の離脱検知のため平時キー (3, 0) は取得されるが、戦時キーは含まれない
+        assert!(before.as_ref().is_some_and(|m| m.contains_key(&(3, 0)) && m.keys().all(|k| k.1 == 0)));
         crate::db::support::SUPPORT_READS.with(|n| assert_eq!(n.get(), 0));
         tx.rollback().await.unwrap();
     }).await;
     let action = AllianceAction::Leave { alliance_id: 1, expected_member_id: Some(2) };
     assert_eq!(alliance_op(&state, addr, &generation, "tok_z", action).await.status(), StatusCode::OK);
-    crate::board::PROGRESS_READS.with(|n| assert_eq!(n.get(), 0));
+    // 平時補給の離脱判定で初回のみ所有者索引を構築しても、無関係な勢力10の履歴50,000件は保持される
     assert_eq!(state.board.read().cell_encirclement.len(), 50000);
 }
 

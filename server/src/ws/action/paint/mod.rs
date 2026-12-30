@@ -206,14 +206,25 @@ async fn prepare_paint_plan(
             }
         }
     }
-    // 空き地では支援国の中核距離だけが費用に影響する。自国で加算なしなら照会不要。
+    // 空き地では支援国の中核距離・隣接/海上補給が影響する。自国隣接で距離加算なしなら照会不要。
     let mut ids = None;
     if support_enabled {
         if let Some(t) = target.filter(|&t| t != fid) {
-            let threshold = cost_cfg.core_distance_threshold as usize;
-            let needs_ids = t != 0 || (cost_cfg.core_distance_rate.round() >= 1.0
-                && !state.board.read().nearest_core_distance_with_cutoff(x, y, fid, Some(threshold))
-                    .is_some_and(|d| d <= threshold));
+            let needs_ids = if t != 0 {
+                true
+            } else {
+                let threshold = cost_cfg.core_distance_threshold as usize;
+                let (self_adj, within_threshold) = {
+                    let b = state.board.read();
+                    let adj = b.has_adjacent_faction(x, y, fid)
+                        && b.has_supplied_adjacent_faction_with_support(x, y, fid, None, None);
+                    let near = cost_cfg.core_distance_rate.round() < 1.0
+                        || b.nearest_core_distance_with_cutoff(x, y, fid, Some(threshold))
+                            .is_some_and(|d| d <= threshold);
+                    (adj, near)
+                };
+                !self_adj || !within_threshold
+            };
             if needs_ids {
                 ids = crate::db::support::for_action(&state.pool, season_id, fid, t)
                     .await
@@ -227,6 +238,11 @@ async fn prepare_paint_plan(
     let support = ids.as_deref().unwrap_or(std::slice::from_ref(&fid));
     // 操作の支援OFFでも防衛補給は有効。盤面に残る別時点の支援表を参照しない。
     let mut sea_supply_support = crate::board::SeaSupplySupport::new();
+    if let Some(ref sup_ids) = ids {
+        if sup_ids.len() >= 2 && target == Some(0) {
+            sea_supply_support.insert((fid, 0), sup_ids.clone().into());
+        }
+    }
     let mut supply_owners = Vec::new();
     let mut overseas = false;
     let mut supplied_actor = None;
@@ -266,9 +282,19 @@ async fn prepare_paint_plan(
                     supply_owners.push(id);
                 }
             }
-        } else if paint && t == 0 && !board.has_adjacent_faction(x, y, fid) {
-            neutral_coastal_non_adj = board.has_any_territory_cell(fid)
-                && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
+        } else if paint && t == 0 {
+            let own_adj = board.has_adjacent_faction(x, y, fid);
+            if !own_adj {
+                neutral_coastal_non_adj = board.has_any_territory_cell(fid)
+                    && crate::board::is_cell_coastal_4(&board.cells, board.width, board.height, x, y);
+            }
+            if actor.allied && support_enabled {
+                for &id in support {
+                    if id != fid && board.has_adjacent_faction(x, y, id) && !supply_owners.contains(&id) {
+                        supply_owners.push(id);
+                    }
+                }
+            }
         } else if paint && actor.allied && !cell.is_core() {
             // 自力で補給できれば評価結果を再利用。飛び地は支援で通常取得に変わるため再評価する。
             match evaluate_board_for_paint(
@@ -287,6 +313,15 @@ async fn prepare_paint_plan(
                 internal_error(actor.current_ap_wire)
             })?;
         sea_supply_support.extend(entries);
+        if let Some(transit) = crate::db::support::for_faction_transit(&state.pool, season_id, owner)
+            .await
+            .map_err(|e| {
+                tracing::error!("同盟領土補給サポート取得失敗: {e}");
+                internal_error(actor.current_ap_wire)
+            })?
+        {
+            sea_supply_support.insert((owner, 0), transit);
+        }
     }
     if neutral_coastal_non_adj {
         own_port_seas = get_or_build_faction_port_seas_blocking(state, season_id, expected_map_gen, fid).await;

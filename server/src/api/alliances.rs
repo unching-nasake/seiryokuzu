@@ -8,15 +8,9 @@ pub(super) async fn support_before_exit(
     if state.board.read().cell_encirclement.is_empty() { return Ok(None); }
     let ids: Vec<_> = departing.iter().filter_map(|&id| u16::try_from(id).ok()).collect();
     if ids.is_empty() { return Ok(None); }
-    let fighting: bool = sqlx::query_scalar(
-        "WITH ids AS (SELECT value FROM json_each(?2))
-         SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id=?1
-            AND (faction_a IN ids OR faction_b IN ids))",
-    ).bind(season).bind(json!(ids).to_string()).fetch_one(&mut *tx).await?;
-    if !fighting { return Ok(None); }
-    // 脱退者の交戦側だけを比較する。平時の空き地支援は包囲に影響しない。
+    // 平時を含む同盟・保護関係の変更前資格も比較対象に含める。
     let mut before = crate::db::support::load_scoped_in_tx(tx, season, &Default::default(), Some(&ids)).await?;
-    before.retain(|&(actor, enemy), _| enemy != 0 && ids.contains(&actor));
+    before.retain(|&(actor, _enemy), _| ids.contains(&actor));
     Ok((!before.is_empty()).then_some(before))
 }
 
@@ -1073,7 +1067,7 @@ async fn change(state: &AppState, headers: &HeaderMap, uid: i64, action: Allianc
             .bind(invited).bind(season).bind(invitation_alliance.ok_or_else(conflict)?)
             .fetch_all(&mut *tx).await.map_err(db_err)?)
     } else { None };
-    let sync = if defense_started {
+    let sync = if defense_started || join.is_some() {
         plan_alliance_supply(state, &mut tx, season).await.map_err(db_err)?
     } else {
         sync_after_exit(state, &mut tx, season, before, None, rules.supply_cut_abandon_ticks > 0)

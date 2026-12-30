@@ -816,7 +816,7 @@ pub(super) async fn commit_standard_action(
                 wars_set.insert(crate::board::war_pair_u16(owner_fid, enemy_fid));
             }
         }
-        let support_opt = if !wars_set.is_empty() {
+        let support_opt = {
             let excluded = std::collections::HashSet::new();
             match crate::db::support::load_scoped_in_tx(
                 &mut ctx.tx, ctx.season_id, &excluded, Some(&target_owners),
@@ -833,8 +833,6 @@ pub(super) async fn commit_standard_action(
                     );
                 }
             }
-        } else {
-            None
         };
         let supply_cut_enabled = ctx.rules_cfg.supply_cut_abandon_ticks > 0;
         let enc_enabled = ctx.rules_cfg.encirclement_capture_ticks > 0;
