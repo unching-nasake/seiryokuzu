@@ -1303,3 +1303,176 @@ async fn tactical_bridge_notifies_remote_island_once_after_commit() {
         assert_eq!(state.board.read().cell_encirclement.contains_key(&180), x != 4);
     }
 }
+
+async fn fixed_tactical_plan(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    wars: &HashSet<(i64, i64)>,
+) -> TacticalPlan {
+    let summary = strategy::BoardSummary::from_board(&state.board.read());
+    // 回廊のテストでは無関係な空き沿岸への拡張を抑える。
+    let points = if wars.is_empty() { HashMap::new() } else { HashMap::from([(1, -1), (2, -1)]) };
+    let cfg = DebugBotConfig {
+        mode: DebugBotMode::Tactical,
+        max_tactical_actions_per_step: 2,
+        step_budget_ms: 5000,
+        ..Default::default()
+    };
+    tactics::run_tactical_step(
+        state, tx, 1, &summary, wars, &HashMap::new(), &HashMap::new(),
+        &points, &HashMap::new(), &HashSet::new(), &cfg, &HashMap::new(),
+        &mut profile::BotRng::new(6),
+    ).await.unwrap()
+}
+
+#[tokio::test]
+async fn tactical_coast_matches_manual_initial_cores_and_persists_quota() {
+    use crate::board::{ActionMode, compute_all_factions_economy};
+    for (used, old_owner, expected_used, cores) in [
+        (99, 0, 100, 2), (98, 3, 98, 1), (99, 1, 99, 3), (100, 0, 100, 1),
+    ] {
+        let state = setup_n_faction_state(3).await;
+        state.game_rules.write().max_development = 1;
+        sqlx::query("UPDATE factions SET territory_count=1, core_count=1, initial_core_used=? WHERE id=1")
+            .bind(used).execute(&state.pool).await.unwrap();
+        let mut terrain = vec![0; 10000];
+        terrain[110..=112].fill(1);
+        let mut manual = Board::from_terrain(100, 100, &terrain);
+        let core = &mut manual.cells[111];
+        core.faction_id = 1;
+        core.color_id = 1;
+        core.layers = 1;
+        core.set_core(true);
+        manual.set_development_in_place(11, 1, 1);
+        for i in [110, 112] {
+            if old_owner != 0 {
+                manual.cells[i].old_core_faction = old_owner;
+                manual.cells[i].set_old_core_ttl(5);
+            }
+        }
+        manual.mark_chunk_dirty(11, 1);
+        let mut board = Board::from_terrain(100, 100, &terrain);
+        board.cells.clone_from(&manual.cells);
+        board.cell_development.clone_from(&manual.cell_development);
+        board.mark_chunk_dirty(11, 1);
+        *state.board.write() = board;
+        let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+        let plan = fixed_tactical_plan(&state, &mut tx, &HashSet::new()).await;
+        assert_eq!(plan.report.coastal_landings, 2);
+        let rules = state.current_game_rules();
+        let costs = state.current_cost_config();
+        let mut quota = rules.initial_core_quota - used as u32;
+        let mut ap = 100i64;
+        for &(x, y, _) in &plan.painter_diffs {
+            let (x, y) = (x as usize, y as usize);
+            let eval = manual.evaluate_action_with_all(x, y, 1, ActionMode::Paint, 1, &costs, &rules).unwrap();
+            let consume = manual.should_consume_initial_core_for_action(x, y, 1, eval, quota);
+            let (next, spent) = manual.compute_evaluated_action_with_rules(x, y, 1, 1, 1, eval, consume, &rules);
+            quota -= u32::from(spent);
+            ap -= i64::from(eval.cost);
+            manual.cells[y * 100 + x] = next;
+            manual.mark_chunk_dirty(x, y);
+            manual.set_development_in_place(x, y, 1);
+        }
+        assert_eq!(state.board.read().cells[110].faction_id, 0);
+        tx.commit().await.unwrap();
+        publish_tactical_board(&state, &plan);
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT initial_core_used, territory_count, core_count, ap FROM factions f JOIN users u ON u.faction_id=f.id WHERE f.id=1"
+        ).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(counts, (expected_used, 3, cores, ap));
+        let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM chunks WHERE season_id=1 AND chunk_id=0")
+            .fetch_one(&state.pool).await.unwrap();
+        let mut loaded = Board::from_terrain(100, 100, &terrain);
+        loaded.load_chunk_bytes(0, &bytes).unwrap();
+        let live = state.board.read();
+        assert_eq!(loaded.extract_chunk_bytes(0), manual.extract_chunk_bytes(0));
+        assert_eq!(live.extract_chunk_bytes(0), manual.extract_chunk_bytes(0));
+        let income = |b| compute_all_factions_economy(b, &HashSet::new(), &[], &costs, &rules)[&1].income;
+        assert_eq!(income(&live), income(&manual));
+    }
+}
+
+#[tokio::test]
+async fn tactical_capture_rechecks_frontline_supply_before_spending_ap() {
+    use crate::board::ActionMode;
+    for bypass in [false, true] {
+        let state = setup_n_faction_state(3).await;
+        state.game_rules.write().max_development = 1;
+        let mut terrain = vec![1; 10000];
+        terrain[1118] = 0; // 遠隔前線だけが接する湖。中核側に港はない。
+        let mut board = Board::from_terrain(100, 100, &terrain);
+        let mut put = |idx: usize, fid: u16, core: bool, layers: u8| {
+            let cell = &mut board.cells[idx];
+            cell.faction_id = fid;
+            cell.color_id = fid as u8;
+            cell.layers = layers;
+            cell.set_core(core);
+            board.mark_chunk_dirty(idx % 100, idx / 100);
+        };
+        for x in 10..=18 {
+            put(1000 + x, 2, x == 10, 1);
+        }
+        if bypass {
+            for x in 13..=15 {
+                put(1100 + x, 2, false, 1);
+            }
+        }
+        put(914, 1, true, 3);
+        put(1019, 3, true, 3);
+        *state.board.write() = board;
+        for sql in [
+            "UPDATE users SET ap=0 WHERE id=3",
+            "INSERT INTO diplomacy_wars(season_id,faction_a,faction_b,started_at,war_id)
+             VALUES(1,1,2,'2026',1),(1,2,3,'2026',2)",
+        ] {
+            sqlx::query(sql).execute(&state.pool).await.unwrap();
+        }
+        let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+        let plan = fixed_tactical_plan(&state, &mut tx, &HashSet::from([(1, 2), (2, 3)])).await;
+        assert_eq!(plan.report.core_defenses, 1);
+        assert_eq!(plan.cell_diffs[0].0, 14);
+        assert_eq!(state.board.read().cells[1014].faction_id, 2);
+        assert_eq!(state.board.read().cells[1018].layers, 1);
+        let costs = state.current_cost_config();
+        let rules = state.current_game_rules();
+        let mut manual = Board::from_terrain(100, 100, &terrain);
+        manual.cells.clone_from(&state.board.read().cells);
+        manual.mark_chunk_dirty(14, 10);
+        let reinforce = |b: &Board| b.evaluate_action_with_all(18, 10, 2, ActionMode::Paint, 2, &costs, &rules);
+        assert!(reinforce(&manual).is_ok());
+        let attack = manual.evaluate_action_with_all(14, 10, 1, ActionMode::Paint, 1, &costs, &rules).unwrap();
+        manual.cells[1014] = manual.compute_evaluated_action_with_rules(14, 10, 1, 1, 1, attack, false, &rules).0;
+        manual.mark_chunk_dirty(14, 10);
+        let result = reinforce(&manual);
+        assert_eq!(result.is_ok(), bypass);
+        assert_eq!(plan.report.frontline_reinforces, usize::from(bypass));
+        assert_eq!(plan.report.actions_applied, 1 + usize::from(bypass));
+        tx.commit().await.unwrap();
+        publish_tactical_board(&state, &plan);
+        let aps: Vec<i64> = sqlx::query_scalar("SELECT ap FROM users WHERE id IN (1,2) ORDER BY id")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(aps, [100 - i64::from(attack.cost), 100 - result.map_or(0, |e| i64::from(e.cost))]);
+        let captures: i64 = sqlx::query_scalar("SELECT faction_a_captures FROM diplomacy_wars WHERE faction_a=1 AND faction_b=2")
+            .fetch_one(&state.pool).await.unwrap();
+        assert_eq!(captures, 1);
+        let logs: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT user_id, target_faction_id, summary FROM player_logs ORDER BY user_id"
+        ).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(logs.len(), 1 + usize::from(bypass));
+        assert_eq!(logs[0], (1, 2, format!("戦術Bot (14,10) 領土奪取 (-{} AP)", 100 - aps[0])));
+        if bypass {
+            assert_eq!(logs[1], (2, 0, format!("戦術Bot (18,10) 重ね塗り (-{} AP)", 100 - aps[1])));
+        }
+        assert_eq!(plan.updated_user_aps.len(), 1 + usize::from(bypass));
+        for &(uid, ap) in &plan.updated_user_aps {
+            assert_eq!(ap, aps[uid as usize - 1]);
+        }
+        let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM chunks WHERE season_id=1 AND chunk_id=0")
+            .fetch_one(&state.pool).await.unwrap();
+        let live = state.board.read();
+        assert_eq!(live.cells[1014].faction_id, 1);
+        assert_eq!(live.cells[1018].layers, 1 + u8::from(bypass));
+        assert_eq!(live.extract_chunk_bytes(0), bytes);
+    }
+}

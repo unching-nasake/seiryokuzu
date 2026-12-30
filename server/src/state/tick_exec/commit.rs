@@ -541,7 +541,45 @@ impl AppState {
         )
         .await
         .map_err(|e| format!("停戦期限の処理失敗: {e}"))?;
-        // 割譲がなくても終戦・防衛参戦で敵対関係や利用可能な共同港が変わる。
+        // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
+        // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。
+        for (fa, fb, _name_a, _name_b, _member_uids, resumed) in &mut expired_truce_infos {
+            let Some(mut outcome) = *resumed else { continue };
+            let (pair_a, pair_b) = ((*fa).min(*fb), (*fa).max(*fb));
+            let still_at_war: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?)",
+            )
+            .bind(season_id)
+            .bind(pair_a)
+            .bind(pair_b)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("停戦満了後の交戦状態確認失敗: {}", e))?;
+            if still_at_war {
+                // 最初のペアが消えたときは、同じ防衛国で確定した先頭ペアへ参戦記録を移す。
+                outcome.joining = joining.remove(&(outcome.war, outcome.defender));
+                *resumed = Some(outcome);
+                outcome.record_event(&mut tx, season_id, i64::from(log_tick_num))
+                    .await.map_err(|e| format!("自動参戦イベント記録失敗: {e}"))?;
+                insert_player_log(
+                    &mut *tx,
+                    PlayerLogInput::new(
+                        season_id,
+                        0,
+                        "システム",
+                        outcome.defender,
+                        "war",
+                        if outcome.joining { "停戦満了：防衛戦争に自動参戦" } else { "停戦満了：追加交戦開始" },
+                    )
+                    .with_target(outcome.attacker),
+                )
+                .await
+                .map_err(|e| format!("自動参戦記録失敗: {}", e))?;
+            } else {
+                *resumed = None;
+            }
+        }
+        // record_event で後発加盟国の防衛参戦も確定してから、交戦関係と共同港を再判定する。
         let war_ended = ceasefires.iter().any(|notice| notice.war_ended);
         let resumed = expired_truce_infos.iter().filter_map(|info| info.5);
         if !tick_encirclement.is_empty() && (war_ended || resumed.clone().next().is_some()) {
@@ -583,44 +621,6 @@ impl AppState {
             *final_painters = board.cell_painters;
             *final_development = board.cell_development;
             *tick_encirclement = board.cell_encirclement.into_map();
-        }
-        // 同一Tickで不可侵満了による自動参戦と停戦発効（一括停戦含む）が重なった場合、
-        // 停戦発効による不可侵再付与は維持しつつ、確定時点で交戦中でない相手への参戦ログ・交戦開始通知は抑止する。
-        for (fa, fb, _name_a, _name_b, _member_uids, resumed) in &mut expired_truce_infos {
-            let Some(mut outcome) = *resumed else { continue };
-            let (pair_a, pair_b) = ((*fa).min(*fb), (*fa).max(*fb));
-            let still_at_war: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM diplomacy_wars WHERE season_id = ? AND faction_a = ? AND faction_b = ?)",
-            )
-            .bind(season_id)
-            .bind(pair_a)
-            .bind(pair_b)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| format!("停戦満了後の交戦状態確認失敗: {}", e))?;
-            if still_at_war {
-                // 最初のペアが消えたときは、同じ防衛国で確定した先頭ペアへ参戦記録を移す。
-                outcome.joining = joining.remove(&(outcome.war, outcome.defender));
-                *resumed = Some(outcome);
-                outcome.record_event(&mut tx, season_id, i64::from(log_tick_num))
-                    .await.map_err(|e| format!("自動参戦イベント記録失敗: {e}"))?;
-                insert_player_log(
-                    &mut *tx,
-                    PlayerLogInput::new(
-                        season_id,
-                        0,
-                        "システム",
-                        outcome.defender,
-                        "war",
-                        if outcome.joining { "停戦満了：防衛戦争に自動参戦" } else { "停戦満了：追加交戦開始" },
-                    )
-                    .with_target(outcome.attacker),
-                )
-                .await
-                .map_err(|e| format!("自動参戦記録失敗: {}", e))?;
-            } else {
-                *resumed = None;
-            }
         }
         // 満了は必ず記録し、同じ時計で再付与された不可侵も確定状態から通知する。
         let mut finalized = Vec::with_capacity(expired_truce_infos.len());
