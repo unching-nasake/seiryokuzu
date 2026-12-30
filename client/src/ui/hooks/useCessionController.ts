@@ -362,16 +362,36 @@ export function useCessionController({
   }
   const cessionIsAnnexationRef = useRef<boolean>(false);
   const cessionFetchGuardRef = useRef(new CessionProposalFetchGuard());
-  const responseFetch = useRef<AbortController | null>(null);
+  const pendingRead = useRef<{
+    id: number;
+    generation: number;
+    controller: AbortController;
+    response: boolean;
+    owner: CessionViewer | null;
+  } | null>(null);
   const diplomacyRef = useRef(diplomacy);
   diplomacyRef.current = diplomacy;
   const prevProposalIdsRef = useRef<Set<number> | null>(null);
 
+  const stopRead = useCallback((expired: boolean) => {
+    const read = pendingRead.current;
+    if (!read) return;
+    pendingRead.current = null;
+    read.controller.abort();
+    if (read.response) {
+      cessionBusyRef.current = false;
+      if (!unmountedRef.current) setCessionResponseId(null);
+    }
+    if (expired && !unmountedRef.current && sameCessionViewer(read.owner, stateRef.current.user)) {
+      addToast('割譲の状況が変わりました。一覧を確認してください', 'info');
+    }
+  }, [addToast, stateRef, unmountedRef]);
+
   // マップ確認と回答確認は同じ画面を更新するため、画面離脱時は両方の取得を失効させる。
   const cancelPendingCessionPreview = useCallback(() => {
-    responseFetch.current?.abort();
+    stopRead(false);
     cessionFetchGuardRef.current.invalidateAll();
-  }, []);
+  }, [stopRead]);
 
   const invalidateCessionProposal = useCallback((proposalId: number, extinctFactionId?: number) => {
     if (proposalId > 0) {
@@ -381,7 +401,9 @@ export function useCessionController({
     } else {
       cessionFetchGuardRef.current.invalidateAll();
     }
-  }, []);
+    const read = pendingRead.current;
+    if (read && !cessionFetchGuardRef.current.isCurrent(read.id, read.generation)) stopRead(true);
+  }, [stopRead]);
 
   // 最新の外交一覧から消えた提案はプレビュー・確認ダイアログを閉じ、取得中の詳細も失効させる
   useEffect(() => {
@@ -389,13 +411,13 @@ export function useCessionController({
     if (prevProposalIdsRef.current !== null) {
       for (const prevId of prevProposalIdsRef.current) {
         if (!activeIds.has(prevId)) {
-          cessionFetchGuardRef.current.invalidateProposal(prevId);
+          invalidateCessionProposal(prevId);
         }
       }
     }
     prevProposalIdsRef.current = activeIds;
     if (cessionPreviewRef.current && !activeIds.has(cessionPreviewRef.current.id)) {
-      cessionFetchGuardRef.current.invalidateProposal(cessionPreviewRef.current.id);
+      invalidateCessionProposal(cessionPreviewRef.current.id);
       cessionPreviewRef.current = null;
       setCessionPreview(null);
       requestOverlayRedraw();
@@ -407,7 +429,7 @@ export function useCessionController({
       }
       return prev;
     });
-  }, [diplomacy.cession_proposals, requestOverlayRedraw]);
+  }, [diplomacy.cession_proposals, invalidateCessionProposal, requestOverlayRedraw]);
 
   const syncCessionSelectedKeys = useCallback(
     (nextSet: Set<number>, changed?: Iterable<number>) => {
@@ -798,7 +820,7 @@ export function useCessionController({
       }
 
       // 新規編集の開始で未完了の割譲プレビュー要求を失効させる
-      cessionFetchGuardRef.current.invalidateAll();
+      cancelPendingCessionPreview();
       if (autoPaintEditActiveRef.current) {
         exitAutoPaintEditMode(false);
       }
@@ -828,6 +850,7 @@ export function useCessionController({
       autoPaintEditActiveRef,
       boardLoaded,
       buffersRef,
+      cancelPendingCessionPreview,
       closeModal,
       exitAutoPaintEditMode,
       exitMultiSelectModeRef,
@@ -849,14 +872,19 @@ export function useCessionController({
         addToast('タイムラプス再生中は割譲提案のマップ確認を行えません', 'info');
         return;
       }
-      cessionFetchGuardRef.current.invalidateAll();
+      cancelPendingCessionPreview();
       const summary = diplomacyRef.current.cession_proposals?.find((p) => p.id === proposalId);
       const fetchGen = cessionFetchGuardRef.current.begin(
         proposalId,
         summary ? [summary.from_faction_id, summary.to_faction_id] : []
       );
+      if (!owner) return;
+      const controller = new AbortController();
+      pendingRead.current = { id: proposalId, generation: fetchGen, controller, response: false, owner: cessionOwner(owner) };
       try {
-        const detail = await api.getCessionProposal(proposalId);
+        const detail = await api.getCessionProposal(proposalId, controller.signal);
+        if (pendingRead.current?.controller !== controller) return;
+        pendingRead.current = null;
         if (
           unmountedRef.current ||
           timelapseModeRef.current ||
@@ -905,9 +933,12 @@ export function useCessionController({
         }
         addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
         void forceRefreshMetadataRef.current();
+      } finally {
+        if (pendingRead.current?.controller === controller) pendingRead.current = null;
       }
     },
     [
+      cancelPendingCessionPreview,
       addToast,
       autoPaintEditActiveRef,
       closeModal,
@@ -958,7 +989,7 @@ export function useCessionController({
         return;
       }
       // 先に開いたマップの遅延応答で、この後の確認画面が閉じないようにする。
-      cessionFetchGuardRef.current.invalidateAll();
+      cancelPendingCessionPreview();
       const fetchGen = cessionFetchGuardRef.current.begin(proposal.id, [
         proposal.from_faction_id,
         proposal.to_faction_id,
@@ -966,7 +997,9 @@ export function useCessionController({
       cessionBusyRef.current = true;
       setCessionResponseId(proposal.id);
       const controller = new AbortController();
-      responseFetch.current = controller;
+      pendingRead.current = {
+        id: proposal.id, generation: fetchGen, controller, response: true, owner: curUser && cessionOwner(curUser),
+      };
       const checkResponse = (detail?: CessionProposalDetail) => {
         if (controller.signal.aborted || unmountedRef.current) return null;
         const latest = currentOfficer();
@@ -985,6 +1018,9 @@ export function useCessionController({
       };
       try {
         const detail = await api.getCessionProposal(proposal.id, controller.signal);
+        if (pendingRead.current?.controller !== controller) return;
+        // 詳細取得後の失効処理 POST は、画面離脱や WS で中断しない。
+        pendingRead.current = null;
         const latest = checkResponse(detail);
         if (!latest) return;
         const detailDir = normalizeCessionDirection(detail.direction ?? dir);
@@ -1084,14 +1120,14 @@ export function useCessionController({
         addToast(err instanceof Error ? err.message : '割譲詳細の取得に失敗しました', 'error');
         void forceRefreshMetadataRef.current();
       } finally {
-        responseFetch.current = null;
-        cessionBusyRef.current = false;
-        if (!unmountedRef.current) {
-          setCessionResponseId(null);
+        if (pendingRead.current?.controller === controller) pendingRead.current = null;
+        if (!controller.signal.aborted) {
+          cessionBusyRef.current = false;
+          if (!unmountedRef.current) setCessionResponseId(null);
         }
       }
     },
-    [addToast, factionMapRef, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
+    [addToast, cancelPendingCessionPreview, factionMapRef, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
   );
 
   const handleCancelCession = useCallback(
@@ -1103,7 +1139,7 @@ export function useCessionController({
       setSubmitting(true);
       try {
         if (!owner) return;
-        cessionFetchGuardRef.current.invalidateAll();
+        cancelPendingCessionPreview();
         await api.cancelCession(proposalId, owner);
         if (unmountedRef.current || !sameCessionViewer(owner, stateRef.current.user)) return;
         addToast(isRequest ? '割譲要求を取り下げました' : '割譲提案を取り下げました', 'info');
@@ -1131,7 +1167,7 @@ export function useCessionController({
         }
       }
     },
-    [addToast, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
+    [addToast, cancelPendingCessionPreview, forceRefreshMetadataRef, requestOverlayRedraw, stateRef, unmountedRef]
   );
 
   const confirmCessionAction = useCallback(async () => {
@@ -1400,7 +1436,7 @@ export function useCessionController({
         return;
       }
 
-      cessionFetchGuardRef.current.invalidateAll();
+      cancelPendingCessionPreview();
       if (autoPaintEditActiveRef.current) {
         exitAutoPaintEditMode(false);
       }
@@ -1445,6 +1481,7 @@ export function useCessionController({
       autoPaintEditActiveRef,
       boardLoaded,
       buffersRef,
+      cancelPendingCessionPreview,
       closeModal,
       exitAutoPaintEditMode,
       exitMultiSelectModeRef,

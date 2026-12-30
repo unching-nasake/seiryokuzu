@@ -292,6 +292,60 @@ it('別の割譲提案の取り下げを選んだら、先行する地図の取�
   }
 });
 
+it.each(['提案', '当事勢力'])('%sの失効で即座に次の承認に移り、旧応答は新しい取得に干渉しない', async kind => {
+  const { ctrl, addToast } = setupCessionController();
+  const b = { ...proposal, id: 102, from_faction_id: 30 };
+  let finishA!: (d: typeof detail) => void;
+  let finishB!: (d: typeof detail) => void;
+  const get = vi.spyOn(api, 'getCessionProposal')
+    .mockImplementationOnce(() => new Promise(resolve => { finishA = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishB = resolve; }));
+  try {
+    const a = ctrl.handleRespondCessionDirect(proposal, true);
+    ctrl.invalidateCessionProposal(0, 30);
+    ctrl.invalidateCessionProposal(b.id);
+    expect(get.mock.calls[0][1]?.aborted).toBe(false);
+    if (kind === '提案') ctrl.invalidateCessionProposal(proposal.id);
+    else ctrl.invalidateCessionProposal(0, 20);
+    expect(get.mock.calls[0][1]?.aborted).toBe(true);
+    expect(ctrl.cessionBusyRef.current).toBe(false);
+    const next = ctrl.handleRespondCessionDirect(b, true);
+    finishA(detail);
+    await a;
+    expect(ctrl.cessionBusyRef.current).toBe(true);
+    expect(get.mock.calls[1][1]?.aborted).toBe(false);
+    expect(ctrl.setCessionConfirm).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledOnce();
+    finishB({ ...detail, ...b });
+    await next;
+    expect(ctrl.setCessionConfirm).toHaveBeenCalledWith(expect.objectContaining({ proposalId: b.id }));
+  } finally {
+    get.mockRestore();
+  }
+});
+
+it('対象ゼロの失効処理 POST 中は提案が消えても送信ロックを維持する', async () => {
+  const { ctrl } = setupCessionController();
+  const get = vi.spyOn(api, 'getCessionProposal').mockResolvedValue({ ...detail, active_cell_count: 0 });
+  let finish!: () => void;
+  const post = vi.spyOn(api, 'respondCession').mockImplementation(() =>
+    new Promise(resolve => { finish = () => resolve({ ok: true, accepted: false, expired: true }); }));
+  try {
+    const pending = ctrl.handleRespondCessionDirect(proposal, true);
+    await Promise.resolve();
+    expect(post).toHaveBeenCalledOnce();
+    ctrl.invalidateCessionProposal(proposal.id);
+    expect(ctrl.cessionBusyRef.current).toBe(true);
+    expect(get.mock.calls[0][1]?.aborted).toBe(false);
+    finish();
+    await pending;
+    expect(ctrl.cessionBusyRef.current).toBe(false);
+  } finally {
+    get.mockRestore();
+    post.mockRestore();
+  }
+});
+
 it('承認の詳細取得中は再送せず、提案失効を通知して再操作できる', async () => {
   const { ctrl, addToast } = setupCessionController();
   const get = vi.spyOn(api, 'getCessionProposal').mockResolvedValue(detail);
