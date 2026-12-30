@@ -519,7 +519,7 @@ impl AppState {
 
         // Step 4 決算後の残高で AP 補充量を決定（赤字勢力メンバーは端数切り捨てで半減）
         // DB 既滅亡・Step 1 滅亡勢力のメンバーは本 Tick で無所属化されるため赤字半減から除外する
-        let ap_gains = if should_refill_ap {
+        let mut ap_gains = if should_refill_ap {
             let ap_refill_points: HashMap<i64, i64> = if pre_extinct_factions.is_empty() {
                 projected_points.clone()
             } else {
@@ -540,9 +540,25 @@ impl AppState {
         };
         #[cfg(test)]
         self.wait_refill_gate(1).await;
-        let ap_bonus_map: HashMap<i64, i64> = ap_gains.iter().copied().collect();
+        let mut ap_bonus_map: HashMap<i64, i64> = ap_gains.iter().copied().collect();
 
-        // Step 5 盤面ティック・決算後の状態に対して自動塗りシミュレーションを実行（最終凍結ティック・開幕直後はスキップ）
+        // Step 4b 決算・通常AP補充後の残高とAPで自動APチャージを判定し、チャージ分を自動塗りへ即時渡す
+        let planned_auto_charges = self
+            .plan_auto_ap_charges(
+                season_id,
+                &plan,
+                &mut projected_points,
+                &pre_extinct_factions,
+                &mut ap_gains,
+                &mut ap_bonus_map,
+            )
+            .await?;
+        let charged_cost_by_fid: HashMap<i64, i64> = planned_auto_charges
+            .iter()
+            .map(|c| (c.faction_id, c.cost))
+            .collect();
+
+        // Step 5 盤面ティック・決算・自動APチャージ後の状態に対して自動塗りシミュレーションを実行（最終凍結ティック・開幕直後はスキップ）
         let auto_paint_started = Instant::now();
         let auto_sim = if !should_refill_ap {
             AutoPaintSimulation::empty_with_development(
@@ -617,11 +633,15 @@ impl AppState {
         let mut faction_updates: Vec<(i64, i64, i64, i64, i64)> =
             Vec::with_capacity(faction_rows.len());
         let mut point_updates = Vec::new();
+        let mut has_non_charge_point_updates = false;
         for row in faction_rows {
             let fid: i64 = row.get("id");
             let fname: String = row.get("name");
+            let orig_points: i64 = row.get("points");
             let balance = projected_points[&fid];
-            if balance != row.get::<i64, _>("points") { point_updates.push((fid, balance)); }
+            if balance != orig_points {
+                point_updates.push((fid, balance));
+            }
             if let Ok(fid_u16) = u16::try_from(fid) {
                 faction_names.insert(fid_u16, fname.clone());
             }
@@ -667,6 +687,10 @@ impl AppState {
                     }
                 }
             } else {
+                let charge_cost = charged_cost_by_fid.get(&fid).copied().unwrap_or(0);
+                if balance != orig_points && balance != orig_points.saturating_sub(charge_cost) {
+                    has_non_charge_point_updates = true;
+                }
                 let ever_had = ever_had_territory != 0
                     || prev_terr > 0
                     || terr > 0
@@ -806,7 +830,7 @@ impl AppState {
         // 決算と各報酬で個別に飽和した最終残高を保存する。差分の合算では上下限で順序が失われる。
         point_updates.retain(|(fid, _)| !extinct_fid_set.contains(fid));
         point_updates.sort_unstable_by_key(|&(fid, _)| fid);
-        let has_point_updates = !point_updates.is_empty();
+        let has_point_updates = has_non_charge_point_updates;
 
         // 全 DB 更新（AP 補充・自動塗り・行動ログ・勢力集計・設定・変更チャンク・未確定タイムラプス）を単一 BEGIN IMMEDIATE トランザクションで原子的にコミット
         let cleared_enc_ids = self.board.read().encirclement_cleared_cell_ids();
@@ -842,6 +866,7 @@ impl AppState {
                 newly_extinct_factions: &newly_extinct_factions,
                 plan: &plan,
                 ap_gains: &ap_gains,
+                planned_auto_charges: &planned_auto_charges,
                 will_settle,
                 next_settlement_elapsed,
                 protectorate_transfer_logs: &protectorate_transfer_logs,

@@ -105,6 +105,16 @@ fn ceasefire_skips_unrelated_progress_and_matches_full_sync() {
     );
 }
 
+pub(super) struct PlannedAutoApCharge {
+    pub(super) faction_id: i64,
+    pub(super) faction_name: String,
+    pub(super) cost: i64,
+    pub(super) member_uids: Vec<i64>,
+    pub(super) member_count: i64,
+    pub(super) per_member_ap: i64,
+    pub(super) actual_total_ap: i64,
+}
+
 pub(super) struct TickWrite<'a> {
     pub(super) season_id: i64,
     pub(super) expected_gen: u64,
@@ -118,6 +128,7 @@ pub(super) struct TickWrite<'a> {
     pub(super) newly_extinct_factions: &'a [i64],
     pub(super) plan: &'a TickPlan,
     pub(super) ap_gains: &'a [(i64, i64)],
+    pub(super) planned_auto_charges: &'a [PlannedAutoApCharge],
     pub(super) will_settle: bool,
     pub(super) next_settlement_elapsed: u16,
     pub(super) protectorate_transfer_logs: &'a [(u16, u16, i64)],
@@ -193,6 +204,7 @@ impl AppState {
             newly_extinct_factions,
             plan,
             ap_gains,
+            planned_auto_charges,
             will_settle,
             next_settlement_elapsed,
             protectorate_transfer_logs,
@@ -769,9 +781,18 @@ impl AppState {
 
         // 確定時の宛先・本文を盤面と同時に保存する。WS と Push はコミット後だけ配信する。
         let mut history = Vec::new();
-        // 決算・停戦支払い・自動塗り・待機減算がすべて確定した残高とAPで判定する。
-        let (charged_users, charged_factions) = auto_ap_charge(&mut tx, season_id, plan, &point_unit, &mut history)
-            .await.map_err(|e| format!("自動APチャージ失敗: {e}"))?;
+        // チャージ分のAP加算と費用減算は反映済み。ここでは待機設定・ログ・通知を確定する。
+        let (charged_users, charged_factions) = persist_auto_ap_charges(
+            &mut tx,
+            season_id,
+            plan,
+            planned_auto_charges,
+            extinct_fid_set,
+            &point_unit,
+            &mut history,
+        )
+        .await
+        .map_err(|e| format!("自動APチャージ失敗: {e}"))?;
         for (fid, name, _, reason) in newly_extinct_logs {
             if let Some(users) = extinct_member_uids.get(fid) {
                 history.extend(Self::build_bulk_user_notifications(
@@ -845,59 +866,149 @@ impl AppState {
             alerts: std::mem::take(&mut guard.alerts),
         })
     }
+
+    pub(super) async fn plan_auto_ap_charges(
+        &self,
+        season_id: i64,
+        plan: &TickPlan,
+        projected_points: &mut HashMap<i64, i64>,
+        pre_extinct_factions: &HashSet<u16>,
+        ap_gains: &mut Vec<(i64, i64)>,
+        ap_bonus_map: &mut HashMap<i64, i64>,
+    ) -> Result<Vec<PlannedAutoApCharge>, String> {
+        let mut planned = Vec::new();
+        let cost = plan.rules.point_ap_distribution_cost;
+        if !plan.should_refill_ap || cost <= 0 {
+            return Ok(planned);
+        }
+        // 勢力ごとに1回だけ抽選。本Tickの待機減算後に0になる勢力（<= 1）も対象にする。
+        let eligible: Vec<(i64, String, i64)> = sqlx::query_as(
+            "SELECT id, name, auto_ap_reserve FROM factions WHERE season_id=? AND is_extinct=0 AND auto_ap_charge=1
+             AND ap_grant_cooldown_ticks<=1 ORDER BY id",
+        )
+        .bind(season_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("自動APチャージ対象勢力取得失敗: {e}"))?;
+
+        let mut ap_gain_index: HashMap<i64, usize> = ap_gains
+            .iter()
+            .enumerate()
+            .map(|(i, &(uid, _))| (uid, i))
+            .collect();
+
+        for (fid, name, reserve) in eligible {
+            if u16::try_from(fid)
+                .ok()
+                .is_some_and(|fu| pre_extinct_factions.contains(&fu))
+            {
+                continue;
+            }
+            if projected_points.get(&fid).copied().unwrap_or(0) < reserve.saturating_add(cost) {
+                continue;
+            }
+            let members: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT fm.user_id, u.ap FROM faction_members fm JOIN users u ON u.id=fm.user_id
+                 WHERE fm.faction_id=? ORDER BY fm.user_id",
+            )
+            .bind(fid)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("自動APチャージ対象メンバー取得失敗: {e}"))?;
+            let members_after_refill: Vec<(i64, i64)> = members
+                .iter()
+                .map(|&(uid, base_ap)| {
+                    let bonus = ap_bonus_map.get(&uid).copied().unwrap_or(0);
+                    let after_refill = (base_ap + bonus).min(plan.eff_max_ap).max(base_ap);
+                    (uid, after_refill)
+                })
+                .collect();
+            if members_after_refill
+                .iter()
+                .all(|&(_, ap)| ap >= plan.eff_max_ap)
+            {
+                continue;
+            }
+            let drawn = crate::board::sample_ap_distribution_total_with_rng(
+                plan.ap_cfg.refill_min,
+                plan.ap_cfg.refill_max,
+                plan.rules.point_ap_distribution_ticks,
+                &mut rand::rngs::OsRng,
+            );
+            let dist =
+                crate::board::plan_ap_distribution(&members_after_refill, drawn, plan.eff_max_ap);
+            if dist.actual_total_ap <= 0 {
+                continue;
+            }
+            let bal = projected_points.entry(fid).or_insert(0);
+            *bal = bal.saturating_sub(cost);
+
+            let base_ap_by_uid: HashMap<i64, i64> = members.iter().copied().collect();
+            for &(uid, new_ap) in &dist.updates {
+                let base_ap = base_ap_by_uid.get(&uid).copied().unwrap_or(0);
+                let combined_gain = new_ap.saturating_sub(base_ap);
+                ap_bonus_map.insert(uid, combined_gain);
+                if let Some(&idx) = ap_gain_index.get(&uid) {
+                    ap_gains[idx].1 = combined_gain;
+                } else {
+                    ap_gain_index.insert(uid, ap_gains.len());
+                    ap_gains.push((uid, combined_gain));
+                }
+            }
+
+            planned.push(PlannedAutoApCharge {
+                faction_id: fid,
+                faction_name: name,
+                cost,
+                member_uids: members.into_iter().map(|(uid, _)| uid).collect(),
+                member_count: dist.member_count,
+                per_member_ap: dist.per_member_ap,
+                actual_total_ap: dist.actual_total_ap,
+            });
+        }
+        Ok(planned)
+    }
 }
 
-async fn auto_ap_charge(
+async fn persist_auto_ap_charges(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     season_id: i64,
     plan: &TickPlan,
+    planned_auto_charges: &[PlannedAutoApCharge],
+    extinct_fid_set: &HashSet<i64>,
     unit: &str,
     history: &mut Vec<crate::db::NewUserNotification>,
 ) -> Result<(Vec<i64>, Vec<i64>), sqlx::Error> {
     let mut recipients = Vec::new();
     let mut factions = Vec::new();
-    let cost = plan.rules.point_ap_distribution_cost;
-    if !plan.should_refill_ap || cost <= 0 {
-        return Ok((recipients, factions));
-    }
-    // 勢力ごとに1回だけ抽選。待機設定が0でも同一Tickで連続購入しない。
-    let eligible: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, name FROM factions WHERE season_id=? AND is_extinct=0 AND auto_ap_charge=1
-         AND ap_grant_cooldown_ticks=0 AND points >= auto_ap_reserve + ? ORDER BY id",
-    ).bind(season_id).bind(cost).fetch_all(&mut **tx).await?;
-    for (fid, name) in eligible {
-        let members: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT fm.user_id, u.ap FROM faction_members fm JOIN users u ON u.id=fm.user_id
-             WHERE fm.faction_id=? ORDER BY fm.user_id",
-        ).bind(fid).fetch_all(&mut **tx).await?;
-        if members.iter().all(|&(_, ap)| ap >= plan.eff_max_ap) {
-            continue;
-        }
-        let drawn = crate::board::sample_ap_distribution_total_with_rng(
-            plan.ap_cfg.refill_min, plan.ap_cfg.refill_max,
-            plan.rules.point_ap_distribution_ticks, &mut rand::rngs::OsRng,
-        );
-        let dist = crate::board::plan_ap_distribution(&members, drawn, plan.eff_max_ap);
-        if dist.actual_total_ap <= 0 {
-            continue;
-        }
-        sqlx::query("UPDATE factions SET points=points-?, ap_grant_cooldown_ticks=? WHERE id=?")
-            .bind(cost).bind(i64::from(plan.rules.point_ap_grant_cooldown_ticks))
-            .bind(fid).execute(&mut **tx).await?;
-        for &(uid, ap) in &dist.updates {
-            sqlx::query("UPDATE users SET ap=? WHERE id=?")
-                .bind(ap).bind(uid).execute(&mut **tx).await?;
+    for charge in planned_auto_charges {
+        if !extinct_fid_set.contains(&charge.faction_id) {
+            sqlx::query("UPDATE factions SET ap_grant_cooldown_ticks=? WHERE id=?")
+                .bind(i64::from(plan.rules.point_ap_grant_cooldown_ticks))
+                .bind(charge.faction_id)
+                .execute(&mut **tx)
+                .await?;
         }
         let message = format!(
-            "勢力「{name}」が {cost}{unit} を消費してAPチャージを自動発動しました（対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
-            dist.member_count, dist.per_member_ap, dist.actual_total_ap
+            "勢力「{}」が {}{unit} を消費してAPチャージを自動発動しました（対象: {}人 / 1人あたり: {}AP / 実配布: {}AP）",
+            charge.faction_name, charge.cost, charge.member_count, charge.per_member_ap, charge.actual_total_ap
         );
-        insert_player_log(&mut **tx, PlayerLogInput::new(season_id, 0, "システム", fid, "faction", &message)).await?;
-        factions.push(fid);
+        insert_player_log(
+            &mut **tx,
+            PlayerLogInput::new(season_id, 0, "システム", charge.faction_id, "faction", &message),
+        )
+        .await?;
+        factions.push(charge.faction_id);
         let start = recipients.len();
-        recipients.extend(members.iter().map(|&(uid, _)| uid));
+        recipients.extend(charge.member_uids.iter().copied());
         history.extend(AppState::build_bulk_user_notifications(
-            &recipients[start..], "faction", "APチャージ", &message, None, None, None,
+            &recipients[start..],
+            "faction",
+            "APチャージ",
+            &message,
+            None,
+            None,
+            None,
         ));
     }
     Ok((recipients, factions))

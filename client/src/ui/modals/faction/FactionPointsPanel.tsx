@@ -853,7 +853,7 @@ export function FactionPointsPanel({
                 onInput={e => setAutoDraft({ ...autoDraft, reserve: e.currentTarget.value })} /> {pointUnit}
             </label>
             <div class="muted-note">
-              ログアウト中も、AP補充対象Tickの終了時（自動塗り後）に判定します。開幕Tick 0・最終凍結Tickは対象外です。待機が終わり、費用を引いて温存額以上が残れば1回発動します。実配布が0ならポイントを消費しません。温存額は自動発動にのみ適用します。
+              ログアウト中も、AP補充対象Tickの自動塗り前（決算・通常AP補充後）に判定し、自動塗りがオンならチャージ分をそのTickで即時利用します。開幕Tick 0・最終凍結Tickは対象外です。待機が終わり、費用を引いて温存額以上が残れば1回発動します。実配布が0ならポイントを消費しません。温存額は自動発動にのみ適用します。
             </div>
             {autoConflict && (
               <div role="alert">

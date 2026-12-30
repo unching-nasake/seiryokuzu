@@ -2185,3 +2185,79 @@ async fn auto_ap_charge_rejects_delayed_enable_after_round_trip() {
     ).bind(leader).fetch_one(&state.pool).await.unwrap();
     assert_eq!(row, (false,2,500,0,60,0,0));
 }
+
+#[tokio::test]
+async fn auto_ap_charge_is_spent_by_auto_paint_in_same_tick() {
+    let (state, leader, member, _, _) = setup_points_api_state().await;
+    {
+        let mut board = state.board.write();
+        let idx = board.idx(25, 25);
+        board.cells[idx].faction_id = 1;
+        board.cells[idx].color_id = 1;
+        board.cells[idx].layers = 1;
+        board.cells[idx].set_core(true);
+        let idx2 = board.idx(0, 0);
+        board.cells[idx2].faction_id = 2;
+        board.cells[idx2].color_id = 2;
+        board.cells[idx2].layers = 1;
+        board.cells[idx2].set_core(true);
+    }
+    {
+        let mut rules = state.game_rules.write();
+        rules.point_ap_distribution_cost = 400;
+        rules.point_ap_distribution_ticks = 10;
+        rules.point_ap_grant_cooldown_ticks = 3;
+        rules.point_settlement_interval_ticks = 100;
+        let mut cfg = state.ap_config.write();
+        cfg.refill_min = 10;
+        cfg.refill_max = 10;
+        cfg.max_ap = 1000;
+        cfg.endgame_ap_multiplier = 1.0;
+    }
+    *state.tick_catchup_min_minute.write() = Some(i64::MAX);
+    sqlx::query("UPDATE factions SET auto_ap_charge=1, auto_ap_reserve=100, points=500, ap_grant_cooldown_ticks=1, territory_count=1, core_count=1, allow_auto_paint=1 WHERE id=1")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE factions SET territory_count=1, core_count=1 WHERE id=2")
+        .execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap=0, auto_paint_enabled=1, auto_paint_reserve_ap=0 WHERE id=?")
+        .bind(leader).execute(&state.pool).await.unwrap();
+    sqlx::query("UPDATE users SET ap=0, auto_paint_enabled=0 WHERE id=?")
+        .bind(member).execute(&state.pool).await.unwrap();
+
+    let mut events = state.broadcast_tx.subscribe();
+    state.execute_manual_tick().await.unwrap();
+
+    // 通常補充10AP + チャージ配布50AP = 60AP。自動塗りOnのleaderは同一Tickで60APを使い切る。
+    let row: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT points, ap_grant_cooldown_ticks,
+         (SELECT ap FROM users WHERE id=?),
+         (SELECT ap FROM users WHERE id=?)
+         FROM factions WHERE id=1",
+    )
+    .bind(leader)
+    .bind(member)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, 100, "費用400ptが減算される");
+    assert_eq!(row.1, 3, "発動Tickで待機が減算されず規定値3で記録される");
+    assert!(row.2 < 50, "自動塗りOnのleaderはチャージ分も同一Tickで消費する: leader_ap={}", row.2);
+    assert_eq!(row.3, 60, "自動塗りOffのmemberは通常補充+チャージ分の60APを保持する");
+
+    let owned_cells = state.board.read().cells.iter().filter(|c| c.faction_id == 1).count();
+    assert!(owned_cells > 11, "通常補充10AP分を超えて同一Tickで塗れる: owned_cells={owned_cells}");
+
+    let mut charge_only = false;
+    let mut scoped_points = false;
+    while let Ok(frame) = events.try_recv() {
+        if frame.first() != Some(&OP_SERVER_EVENT_JSON) { continue; }
+        let ev: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+        if ev["type"] == "hourly_tick" {
+            charge_only = ev["auto_ap_charge_only"] == true;
+        }
+        if ev["type"] == "faction_points_updated" {
+            scoped_points = ev["affected_faction_ids"] == serde_json::json!([1]);
+        }
+    }
+    assert!(charge_only && scoped_points, "費用以外の残高変動がないTickは限定通知のまま");
+}
