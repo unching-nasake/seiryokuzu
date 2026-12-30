@@ -73,6 +73,7 @@ export interface MultiSelectBatchRunnerContext {
   boardSyncConnSeqRef?: { current: number | null };
   wsGenRef: { current: number };
   wsConnIdRef?: { current: number | null };
+  wsSessionIdentityRef?: { current: import('../hooks/gameWorkers/types').WsSessionIdentityState | null };
   sentActionQueueRef: { current: SentBatchActionQueueItem[] };
   nextActionIdRef: { current: number };
   nextBatchIdRef: { current: number };
@@ -352,9 +353,11 @@ export async function executeMultiSelectBatch(
     stepCount = items.reduce((sum, item) => sum + Math.max(0, target - (item.startLayers ?? 0)), 0);
   } else if (opts.mode === 0) {
     stepCount = 0;
+    let requiresBulk = false;
     const costs = new Map<number, number>();
     let total = 0;
     for (const step of steps()) {
+      requiresBulk ||= needsBulkReinforce(step);
       stepCount++;
       total += step.stepCostAp;
       const cost = (costs.get(step.key) ?? 0) + step.stepCostAp;
@@ -364,6 +367,15 @@ export async function executeMultiSelectBatch(
         return;
       }
       costs.set(step.key, cost);
+    }
+    // 占領を先に確定させない。再接続前の対応情報は引き継がない。
+    if (requiresBulk) {
+      const session = ctx.wsSessionIdentityRef?.current;
+      if (!session?.bulkReinforce || session.wsGen !== ctx.wsGenRef.current ||
+          session.wsConnSeq == null || session.wsConnSeq !== ctx.boardSyncConnSeqRef?.current) {
+        ctx.addToast('この接続では一括重ね塗りの対応を確認できません。ページを再読み込みし、対応版をご利用ください', 'error');
+        return;
+      }
     }
   }
   if (stepCount === 0) {

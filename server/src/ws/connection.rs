@@ -981,6 +981,7 @@ pub(super) async fn register_and_verify_ws_sender(
     let ready_json = serde_json::json!({
         "type": "ws_session_ready",
         "conn_id": sender_handle.conn_id,
+        "bulk_reinforce": true,
         "user_id": expected_uid,
         "logout_id": logout_id,
     })

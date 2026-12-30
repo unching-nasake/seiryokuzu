@@ -261,6 +261,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
     boardSyncConnSeqRef,
     wsGenRef,
     wsConnIdRef,
+    wsSessionIdentityRef,
     sentActionQueueRef,
     nextActionIdRef,
     timelapseModeRef,
@@ -1526,6 +1527,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
           boardSyncConnSeqRef,
           wsGenRef,
           wsConnIdRef,
+          wsSessionIdentityRef,
           sentActionQueueRef,
           nextActionIdRef,
           nextBatchIdRef,
@@ -1602,6 +1604,7 @@ export function useMultiSelectController(deps: UseMultiSelectControllerDeps) {
       boardSyncConnSeqRef,
       wsGenRef,
       wsConnIdRef,
+      wsSessionIdentityRef,
     ]
   );
 

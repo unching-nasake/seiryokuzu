@@ -1677,6 +1677,49 @@ describe('batchRunner helpers', () => {
     expect(ctx.scheduleMultiSelectPlan).toHaveBeenCalled();
   });
 
+  it('新→旧→新接続で空き地3層は取得前に対応を確認し、旧接続でも通常の+1は送る', async () => {
+    const { ctx, plan, posted, addToast, buf } = createBatchFixture(msg => {
+      const layers = msg.reinforceFrom ? 3 : 1;
+      buf.rawCells.set([1, 1, layers, 0, 1], 8 * CELL_BYTES);
+      return { kind: 'ok', ap: 100 - layers, costAp: layers === 3 ? 2 : 1,
+        boardVersion: 20 + layers, appliedOwner: 1, appliedLayers: layers };
+    });
+    const run = async () => {
+      const pending = executeMultiSelectBatch(ctx, plan, { mode: 0, colorId: 0, approvedWarFactionIds: new Set() });
+      await vi.runAllTimersAsync();
+      await pending;
+    };
+    plan.executable.length = 1;
+    Object.assign(plan.executable[0], { startLayers: 0, targetLayers: 3, costAp: 3, firstStepCostAp: 1 });
+    Object.assign(plan, { targetLayers: 3, totalCostAp: 3 });
+    const identity = { wsGen: 1, wsConnSeq: 1, userId: 1, logoutId: 's', bulkReinforce: true };
+    ctx.wsSessionIdentityRef = { current: identity };
+    ctx.boardSyncConnSeqRef = { current: 2 };
+    await run(); // 再接続先の通知前。前接続の対応情報は無効
+    ctx.wsSessionIdentityRef.current = { ...identity, wsConnSeq: 2, bulkReinforce: undefined };
+    await run(); // 旧サーバー
+    expect(posted).toEqual([]);
+    expect(ctx.sentActionQueueRef.current).toHaveLength(0);
+    expect(ctx.removeMultiSelectCells).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('再読み込み'), 'error');
+
+    ctx.boardSyncConnSeqRef.current = 3;
+    ctx.wsSessionIdentityRef.current = { ...identity, wsConnSeq: 3 };
+    await run();
+    const actions = () => posted.filter(m => m.type === 'sendAction');
+    expect(actions().map(m => m.reinforceFrom)).toEqual([undefined, 1]);
+
+    ctx.boardSyncConnSeqRef.current = 4;
+    ctx.wsSessionIdentityRef.current = { ...identity, wsConnSeq: 4, bulkReinforce: undefined };
+    buf.rawCells.set([1, 1, 1, 0, 1], 8 * CELL_BYTES);
+    Object.assign(plan.executable[0], { kind: 'reinforce', startLayers: 1, targetLayers: 2, costAp: 1 });
+    Object.assign(plan, { targetLayers: null, totalCostAp: 1 });
+    await run();
+    expect(actions()).toHaveLength(3);
+    expect(actions()[2]).toMatchObject({ reinforceOnly: true, targetLayers: 2 });
+    expect(actions()[2].reinforceFrom).toBeUndefined();
+  });
+
   it('旧サーバーの形式非対応（不正なバイナリ形式）は初回拒否で後続送信を止め、安全条件を外した再送を行わず案内を出す', async () => {
     const { ctx, plan, posted, addToast } = createBatchFixture(() => ({
       kind: 'error', ap: 100, message: '不正なバイナリ形式',
@@ -2042,6 +2085,8 @@ describe('batchRunner helpers', () => {
       wsConnectedRef: { current: true },
       boardSyncedRef: { current: true },
       wsGenRef: { current: 1 },
+      boardSyncConnSeqRef: { current: 1 },
+      wsSessionIdentityRef: { current: { wsGen: 1, wsConnSeq: 1, userId: 10, logoutId: 's', bulkReinforce: true } },
       timelapseModeRef: { current: false },
       unmountedRef: { current: false },
       multiSelectActiveRef: { current: true },

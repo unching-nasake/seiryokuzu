@@ -413,6 +413,7 @@ async fn real_tcp_ws_e2e_sends_ws_session_ready_identity_for_auth_and_guest() {
         .await;
     let auth_ev: serde_json::Value = serde_json::from_slice(&auth_frame[1..]).unwrap();
     assert_eq!(auth_ev["type"], "ws_session_ready");
+    assert_eq!(auth_ev["bulk_reinforce"], true);
     assert!(auth_ev["conn_id"].as_u64().is_some());
     assert_eq!(auth_ev["user_id"], 1);
     assert_eq!(auth_ev["logout_id"], crate::api::logout_id(raw_token));
