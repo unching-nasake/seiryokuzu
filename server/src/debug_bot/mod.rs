@@ -488,6 +488,8 @@ async fn run_step_checked_inner(
             });
             state.broadcast_event_frame(crate::protocol::encode_event_json(&ev.to_string()));
         }
+    }
+    if !economy_effects.refilled_factions.is_empty() || !tactical_plan.cell_diffs.is_empty() {
         state.broadcast_event_frame(crate::protocol::encode_event_json(
             r#"{"type":"public_log_updated"}"#,
         ));

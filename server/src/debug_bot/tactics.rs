@@ -687,13 +687,14 @@ pub(crate) async fn run_tactical_step(
         .collect();
 
     let mut ap_spent_by_uid: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut paint_logs = Vec::new();
     let mut war_captures: BTreeMap<(u16, u16), i64> = BTreeMap::new();
     let mut used_coords: HashSet<(usize, usize)> = HashSet::new();
 
     // 共有盤面には一切書き込まず、read ロック下で差分とチャンクペイロードのみ作成する
     let (chunk_payloads, painter_payloads, dev_payloads) = {
         let board = state.board.read();
-        let mut core_view = None;
+        let mut simulation = None;
         let mut applied = 0;
         for cand in candidates {
             if plan.report.actions_applied >= config.max_tactical_actions_per_step {
@@ -709,10 +710,34 @@ pub(crate) async fn run_tactical_step(
             let Some(&color_id) = faction_colors.get(&cand.fid) else {
                 continue;
             };
+            // 所有者が変わるまでは同一座標の再操作がないため、他の候補の補給・費用も変わらない。
+            // 以後はステップ中に一度だけ仮盤面を作り、前回判定後の差分だけを追加する。
+            let board = if changed_owners.is_empty() {
+                &*board
+            } else {
+                let sim = simulation.get_or_insert_with(|| {
+                    let sim = Board::for_simulation_with_development(
+                        board.width, board.height, board.cells.clone(), vec![0; board.cells.len()],
+                        board.cell_development.clone(), HashMap::new(),
+                    );
+                    sim.set_terrain_topology(board.get_or_build_terrain_topology());
+                    sim
+                });
+                let pending = &plan.cell_diffs[applied..];
+                sim.apply_cell_diffs_in_place(pending);
+                for &(x, y, _) in pending {
+                    sim.mark_chunk_dirty(x as usize, y as usize);
+                }
+                applied = plan.cell_diffs.len();
+                &*sim
+            };
+            let cur_cell = board.cells[board.idx(cand.x, cand.y)];
+            if !cur_cell.is_land() || cur_cell.faction_id != cand.target_fid {
+                continue;
+            }
             let is_develop = matches!(cand.reason, TacticalReason::CoreDevelop);
             if is_develop {
-                let cur_cell = board.cells[board.idx(cand.x, cand.y)];
-                if !cur_cell.is_land() || cur_cell.faction_id != cand.fid || !cur_cell.is_core() {
+                if cur_cell.faction_id != cand.fid || !cur_cell.is_core() {
                     continue;
                 }
                 let eval = match board.evaluate_action_with_all(
@@ -771,21 +796,12 @@ pub(crate) async fn run_tactical_step(
                 continue;
             }
             let is_reinforce = cand.target_fid != 0 && cand.target_fid == cand.fid;
-            if is_reinforce {
-                let cur_cell = board.cells[board.idx(cand.x, cand.y)];
-                if cur_cell.faction_id != cand.fid {
-                    continue;
-                }
-            } else if cand.target_fid != 0 {
+            if !is_reinforce && cand.target_fid != 0 {
                 if protected_fids.contains(&cand.target_fid) || protected_fids.contains(&cand.fid) {
                     continue;
                 }
                 // 滅亡直前の 1 領土・1 中核は戦術層ではスキップし、正規 tick / 自動塗りの滅亡処理に委ねる
                 if remaining_terr.get(&cand.target_fid).copied().unwrap_or(0) <= 1 {
-                    continue;
-                }
-                let cur_cell = board.cells[board.idx(cand.x, cand.y)];
-                if cur_cell.faction_id != cand.target_fid {
                     continue;
                 }
                 if cur_cell.is_core()
@@ -836,30 +852,12 @@ pub(crate) async fn run_tactical_step(
                 continue;
             };
 
-            let prev_cell = board.cells[board.idx(cand.x, cand.y)];
-            // 初期中核の隣接・連結判定には先に獲得した領土と昇格も含める。
+            let prev_cell = cur_cell;
             let left = quota_left.get_mut(&cand.fid).unwrap();
-            let view = if *left > 0 && !plan.cell_diffs.is_empty()
-                && (eval.kind == ActionKind::ClaimNeutral || prev_cell.old_core_faction == cand.fid)
-            {
-                let sim = core_view.get_or_insert_with(|| Board::for_simulation_with_development(
-                    board.width, board.height, board.cells.clone(), vec![0; board.cells.len()],
-                    board.cell_development.clone(), HashMap::new(),
-                ));
-                let pending = &plan.cell_diffs[applied..];
-                sim.apply_cell_diffs_in_place(pending);
-                for &(x, y, _) in pending {
-                    sim.mark_chunk_dirty(x as usize, y as usize);
-                }
-                applied = plan.cell_diffs.len();
-                &*sim
-            } else {
-                &*board
-            };
-            let consume = view.should_consume_initial_core_for_action(
+            let consume = board.should_consume_initial_core_for_action(
                 cand.x, cand.y, cand.fid, eval, *left,
             );
-            let (next_cell, consumed) = view.compute_evaluated_action_with_rules(
+            let (next_cell, consumed) = board.compute_evaluated_action_with_rules(
                 cand.x,
                 cand.y,
                 cand.fid,
@@ -875,7 +873,7 @@ pub(crate) async fn run_tactical_step(
                     changed_owners.insert(prev_cell.faction_id);
                 }
                 if next_cell.is_core() {
-                    let linked = view.collect_connected_initial_core_promotions(
+                    let linked = board.collect_connected_initial_core_promotions(
                         cand.x, cand.y, cand.fid, *left - u32::from(consumed),
                     );
                     let spent = u32::from(consumed) + linked.len() as u32;
@@ -912,6 +910,15 @@ pub(crate) async fn run_tactical_step(
                 *remaining_terr.entry(cand.fid).or_default() += 1;
             }
 
+            // 通常塗りと同じく、実行できた塗りだけを AP・チャンクと同じ TX で記録する。
+            let (action, target) = match eval.kind {
+                ActionKind::Reinforce => ("重ね塗り", 0),
+                ActionKind::CaptureEnemyCore => ("中核奪取", prev_cell.faction_id),
+                ActionKind::CaptureEnemyNormal => ("領土奪取", prev_cell.faction_id),
+                _ => ("空き地", 0),
+            };
+            let summary = format!("戦術Bot ({},{}) {} (-{} AP)", cand.x, cand.y, action, cost);
+            paint_logs.push((uid, i64::from(target), summary));
             plan.cell_diffs.push((cand.x as u16, cand.y as u16, next_cell));
             if let Some(next_dev) = Board::next_development_for_action(
                 eval.kind,
@@ -995,6 +1002,21 @@ pub(crate) async fn run_tactical_step(
         .fetch_one(&mut **tx)
         .await?;
         plan.updated_user_aps.push((uid, next_ap));
+    }
+
+    let now = crate::db::now_rfc3339();
+    for logs in paint_logs.chunks(100) {
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new("WITH actions(uid, target, summary) AS (");
+        query.push_values(logs, |mut row, (uid, target, summary)| {
+            row.push_bind(*uid).push_bind(*target).push_bind(summary);
+        });
+        query.push(") INSERT INTO player_logs
+            (season_id, user_id, actor_user_id, username, faction_id, target_faction_id, category, summary, visibility, created_at)
+            SELECT ").push_bind(season_id).push(", u.id, 0, u.username, u.faction_id, a.target,
+            CASE WHEN a.target=0 THEN 'territory' ELSE 'war' END, a.summary, ")
+            .push_bind(crate::db::LOG_VISIBILITY_PUBLIC).push(", ").push_bind(&now)
+            .push(" FROM actions a JOIN users u ON u.id=a.uid");
+        query.build().execute(&mut **tx).await?;
     }
 
     // 戦争戦績 (captures) を DB へ反映
