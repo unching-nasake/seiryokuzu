@@ -1303,3 +1303,90 @@ async fn tactical_bridge_notifies_remote_island_once_after_commit() {
         assert_eq!(state.board.read().cell_encirclement.contains_key(&180), x != 4);
     }
 }
+
+async fn fixed_tactical_plan(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    wars: &HashSet<(i64, i64)>,
+) -> TacticalPlan {
+    let summary = strategy::BoardSummary::from_board(&state.board.read());
+    let cfg = DebugBotConfig {
+        mode: DebugBotMode::Tactical,
+        max_tactical_actions_per_step: 2,
+        step_budget_ms: 5000,
+        ..Default::default()
+    };
+    tactics::run_tactical_step(
+        state, tx, 1, &summary, wars, &HashMap::new(), &HashMap::new(),
+        &HashMap::new(), &HashMap::new(), &HashSet::new(), &cfg, &HashMap::new(),
+        &mut profile::BotRng::new(6),
+    ).await.unwrap()
+}
+
+#[tokio::test]
+async fn tactical_coast_matches_manual_initial_cores_and_persists_quota() {
+    use crate::board::{ActionMode, compute_all_factions_economy};
+    for (used, old_owner, expected_used, cores) in [
+        (99, 0, 100, 2), (98, 3, 98, 1), (99, 1, 99, 3), (100, 0, 100, 1),
+    ] {
+        let state = setup_n_faction_state(3).await;
+        state.game_rules.write().max_development = 1;
+        sqlx::query("UPDATE factions SET territory_count=1, core_count=1, initial_core_used=? WHERE id=1")
+            .bind(used).execute(&state.pool).await.unwrap();
+        let mut terrain = vec![0; 10000];
+        terrain[110..=112].fill(1);
+        let mut manual = Board::from_terrain(100, 100, &terrain);
+        let core = &mut manual.cells[111];
+        core.faction_id = 1;
+        core.color_id = 1;
+        core.layers = 1;
+        core.set_core(true);
+        manual.set_development_in_place(11, 1, 1);
+        for i in [110, 112] {
+            if old_owner != 0 {
+                manual.cells[i].old_core_faction = old_owner;
+                manual.cells[i].set_old_core_ttl(5);
+            }
+        }
+        manual.mark_chunk_dirty(11, 1);
+        let mut board = Board::from_terrain(100, 100, &terrain);
+        board.cells.clone_from(&manual.cells);
+        board.cell_development.clone_from(&manual.cell_development);
+        board.mark_chunk_dirty(11, 1);
+        *state.board.write() = board;
+        let mut tx = db::begin_immediate(&state.pool).await.unwrap();
+        let plan = fixed_tactical_plan(&state, &mut tx, &HashSet::new()).await;
+        assert_eq!(plan.report.coastal_landings, 2);
+        let rules = state.current_game_rules();
+        let costs = state.current_cost_config();
+        let mut quota = rules.initial_core_quota - used as u32;
+        let mut ap = 100i64;
+        for &(x, y, _) in &plan.painter_diffs {
+            let (x, y) = (x as usize, y as usize);
+            let eval = manual.evaluate_action_with_all(x, y, 1, ActionMode::Paint, 1, &costs, &rules).unwrap();
+            let consume = manual.should_consume_initial_core_for_action(x, y, 1, eval, quota);
+            let (next, spent) = manual.compute_evaluated_action_with_rules(x, y, 1, 1, 1, eval, consume, &rules);
+            quota -= u32::from(spent);
+            ap -= i64::from(eval.cost);
+            manual.cells[y * 100 + x] = next;
+            manual.mark_chunk_dirty(x, y);
+            manual.set_development_in_place(x, y, 1);
+        }
+        assert_eq!(state.board.read().cells[110].faction_id, 0);
+        tx.commit().await.unwrap();
+        publish_tactical_board(&state, &plan);
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT initial_core_used, territory_count, core_count, ap FROM factions f JOIN users u ON u.faction_id=f.id WHERE f.id=1"
+        ).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(counts, (expected_used, 3, cores, ap));
+        let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM chunks WHERE season_id=1 AND chunk_id=0")
+            .fetch_one(&state.pool).await.unwrap();
+        let mut loaded = Board::from_terrain(100, 100, &terrain);
+        loaded.load_chunk_bytes(0, &bytes).unwrap();
+        let live = state.board.read();
+        assert_eq!(loaded.extract_chunk_bytes(0), manual.extract_chunk_bytes(0));
+        assert_eq!(live.extract_chunk_bytes(0), manual.extract_chunk_bytes(0));
+        let income = |b| compute_all_factions_economy(b, &HashSet::new(), &[], &costs, &rules)[&1].income;
+        assert_eq!(income(&live), income(&manual));
+    }
+}

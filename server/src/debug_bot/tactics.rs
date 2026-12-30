@@ -559,7 +559,7 @@ pub(crate) async fn run_tactical_step(
 
     // 各勢力の色 ID と保護期間を取得
     let faction_rows = sqlx::query(
-        "SELECT id, color_id, protection_remaining_ticks FROM factions
+        "SELECT id, color_id, protection_remaining_ticks, initial_core_used FROM factions
          WHERE season_id = ? AND is_extinct = 0",
     )
     .bind(season_id)
@@ -567,12 +567,19 @@ pub(crate) async fn run_tactical_step(
     .await?;
     let mut faction_colors: HashMap<u16, u8> = HashMap::with_capacity(faction_rows.len());
     let mut protected_fids: HashSet<u16> = HashSet::new();
+    let mut quota_left = HashMap::new();
+    let mut quota_spent = BTreeMap::<u16, u32>::new();
+    let mut changed_owners = HashSet::new();
     for r in faction_rows {
         let fid_i: i64 = r.get("id");
         let cid_i: i64 = r.get("color_id");
         let prot: i64 = r.get("protection_remaining_ticks");
         if let (Ok(fid), Ok(cid)) = (u16::try_from(fid_i), u8::try_from(cid_i)) {
             faction_colors.insert(fid, cid);
+            let used = r.get::<i64, _>("initial_core_used");
+            quota_left.insert(fid, rules_cfg.initial_core_quota.saturating_sub(
+                u32::try_from(used).unwrap_or(u32::MAX),
+            ));
             if prot > 0 {
                 protected_fids.insert(fid);
             }
@@ -686,6 +693,8 @@ pub(crate) async fn run_tactical_step(
     // 共有盤面には一切書き込まず、read ロック下で差分とチャンクペイロードのみ作成する
     let (chunk_payloads, painter_payloads, dev_payloads) = {
         let board = state.board.read();
+        let mut core_view = None;
+        let mut applied = 0;
         for cand in candidates {
             if plan.report.actions_applied >= config.max_tactical_actions_per_step {
                 break;
@@ -828,16 +837,55 @@ pub(crate) async fn run_tactical_step(
             };
 
             let prev_cell = board.cells[board.idx(cand.x, cand.y)];
-            let (next_cell, _) = board.compute_evaluated_action_with_rules(
+            // 初期中核の隣接・連結判定には先に獲得した領土と昇格も含める。
+            let left = quota_left.get_mut(&cand.fid).unwrap();
+            let view = if *left > 0 && !plan.cell_diffs.is_empty()
+                && (eval.kind == ActionKind::ClaimNeutral || prev_cell.old_core_faction == cand.fid)
+            {
+                let sim = core_view.get_or_insert_with(|| Board::for_simulation_with_development(
+                    board.width, board.height, board.cells.clone(), vec![0; board.cells.len()],
+                    board.cell_development.clone(), HashMap::new(),
+                ));
+                let pending = &plan.cell_diffs[applied..];
+                sim.apply_cell_diffs_in_place(pending);
+                for &(x, y, _) in pending {
+                    sim.mark_chunk_dirty(x as usize, y as usize);
+                }
+                applied = plan.cell_diffs.len();
+                &*sim
+            } else {
+                &*board
+            };
+            let consume = view.should_consume_initial_core_for_action(
+                cand.x, cand.y, cand.fid, eval, *left,
+            );
+            let (next_cell, consumed) = view.compute_evaluated_action_with_rules(
                 cand.x,
                 cand.y,
                 cand.fid,
                 color_id,
                 color_id,
                 eval,
-                false,
+                consume,
                 &rules_cfg,
             );
+            if prev_cell.faction_id != next_cell.faction_id {
+                changed_owners.insert(cand.fid);
+                if prev_cell.faction_id != 0 {
+                    changed_owners.insert(prev_cell.faction_id);
+                }
+                if next_cell.is_core() {
+                    let linked = view.collect_connected_initial_core_promotions(
+                        cand.x, cand.y, cand.fid, *left - u32::from(consumed),
+                    );
+                    let spent = u32::from(consumed) + linked.len() as u32;
+                    *left -= spent;
+                    *quota_spent.entry(cand.fid).or_default() += spent;
+                    *remaining_cores.entry(cand.fid).or_default() += 1 + linked.len();
+                    used_coords.extend(linked.iter().map(|&(x, y, _)| (x as usize, y as usize)));
+                    plan.cell_diffs.extend(linked);
+                }
+            }
 
             used_coords.insert((cand.x, cand.y));
             *actor_ap -= cost;
@@ -915,6 +963,26 @@ pub(crate) async fn run_tactical_step(
 
     if plan.report.actions_applied == 0 {
         return Ok(plan);
+    }
+
+    // 戦術開始時の盤面集計に各手の増減を反映した値と、初期中核の消費を同時に保存する。
+    for fid in changed_owners {
+        let spent = quota_spent.get(&fid).copied().unwrap_or(0);
+        sqlx::query_scalar::<_, i64>(
+            "UPDATE factions SET territory_count=?, core_count=?, ever_had_territory=1,
+             initial_core_used=initial_core_used+?
+             WHERE season_id=? AND id=? AND (?=0 OR initial_core_used+?<=?) RETURNING id",
+        )
+        .bind(remaining_terr[&fid] as i64)
+        .bind(remaining_cores.get(&fid).copied().unwrap_or(0) as i64)
+        .bind(spent)
+        .bind(season_id)
+        .bind(i64::from(fid))
+        .bind(spent)
+        .bind(spent)
+        .bind(rules_cfg.initial_core_quota)
+        .fetch_one(&mut **tx)
+        .await?;
     }
 
     // AP 消費を DB へ反映し、確定後通知用に更新後残高を回収する
