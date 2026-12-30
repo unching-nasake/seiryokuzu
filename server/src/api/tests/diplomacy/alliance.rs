@@ -771,7 +771,7 @@ async fn late_allies_supply_recovery_is_atomic() {
         sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(1,606,2,9)")
             .execute(&state.pool).await.unwrap();
         let mut tx=state.pool.begin().await.unwrap();
-        let (plan,_)=alliances::reconcile_alliance_wars(&state,&mut tx,1).await.unwrap();
+        let (plan,_)=alliances::reconcile_alliance_wars(&state,&mut tx,1,state.current_tick_number()).await.unwrap();
         assert_eq!(state.board.read().cell_encirclement[&606].ticks,9);
         if rollback { tx.rollback().await.unwrap(); } else {
             tx.commit().await.unwrap();

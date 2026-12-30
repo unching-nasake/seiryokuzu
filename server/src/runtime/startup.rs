@@ -502,14 +502,15 @@ pub(super) async fn bootstrap_server_with_clock_and_push_flag(
     }
     if is_resumed_existing_season {
         // 更新前に加盟済みの同盟員も、進行中の戦役に一度だけ反映する。
-        let restored_phase = state.phase_at(clock());
-        if restored_phase == SeasonPhase::Frozen {
+        let restored_at = clock();
+        if state.phase_at(restored_at) != SeasonPhase::Active {
             *state.pending_alliance_sync.write() = Some((season_id, state.map_generation.load(Ordering::Acquire)));
-        }
-        if restored_phase == SeasonPhase::Active {
+        } else {
             let sync_err = |e: sqlx::Error| format!("戦役の同盟員同期に失敗しました: {e}");
             let mut tx = state.pool.begin().await.map_err(sync_err)?;
-            let (plan, _) = crate::api::reconcile_alliance_wars(&state, &mut tx, season_id).await.map_err(sync_err)?;
+            let (plan, _) = crate::api::reconcile_alliance_wars(
+                &state, &mut tx, season_id, state.tick_number_at(restored_at),
+            ).await.map_err(sync_err)?;
             tx.commit().await.map_err(sync_err)?;
             crate::api::publish_alliance_supply(&state, plan);
         }

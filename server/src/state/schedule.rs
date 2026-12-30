@@ -42,7 +42,36 @@ async fn prepare_map(
     }).await.map_err(|e| format!("盤面準備タスク失敗: {}", e))?
 }
 
+pub(crate) struct AllianceResume {
+    supply: Option<crate::board::SupplyTickSyncPlan>,
+    broken: Vec<i64>,
+}
+
 impl AppState {
+    // 開催の保存と同じTXで、復元した盤面の途中加盟国だけを補完する。
+    pub(crate) async fn prepare_alliance_resume(
+        &self, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
+        phase: SeasonPhase, tick: u32,
+    ) -> Result<Option<AllianceResume>, sqlx::Error> {
+        let board = (season, self.map_generation.load(Ordering::Acquire));
+        if phase != SeasonPhase::Active || *self.pending_alliance_sync.read() != Some(board) {
+            return Ok(None);
+        }
+        let (supply, broken) = crate::api::reconcile_alliance_wars(self, tx, season, tick).await?;
+        Ok(Some(AllianceResume { supply, broken }))
+    }
+
+    // コミット失敗なら補完待ちを残し、次回の開催で再試行する。
+    pub(crate) fn publish_alliance_resume(&self, resume: Option<AllianceResume>) {
+        let Some(resume) = resume else { return };
+        *self.pending_alliance_sync.write() = None;
+        crate::api::publish_alliance_supply(self, resume.supply);
+        self.invalidate_factions_cache();
+        self.broadcast_event_frame(encode_event_json(&serde_json::json!({
+            "type": "alliance_changed", "protection_broken_faction_ids": resume.broken
+        }).to_string()));
+    }
+
     pub fn current_season_id(&self) -> i64 {
         self.season_id.load(Ordering::Acquire)
     }
@@ -395,9 +424,12 @@ impl AppState {
             &format_synced_phase_setting(season_id, next_phase),
         )
         .await?;
+        let recovered = self.prepare_alliance_resume(&mut tx, season_id, next_phase, next_tick)
+            .await.map_err(|e| format!("同盟戦の再開失敗: {e}"))?;
         tx.commit()
             .await
             .map_err(|e| format!("準備フェーズ自動開幕TXコミット失敗: {}", e))?;
+        self.publish_alliance_resume(recovered);
 
         *self.phase_override.write() = None;
         self.prep_auto_start_at.store(0, Ordering::Release);
@@ -879,6 +911,7 @@ impl AppState {
         self.faction_port_seas_cache.clear();
         self.faction_port_seas_versions.clear();
         self.bump_board_version_n(1);
+        *self.pending_alliance_sync.write() = None;
         self.map_generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 

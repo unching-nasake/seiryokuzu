@@ -1200,10 +1200,10 @@ pub(crate) async fn plan_alliance_supply(
 }
 
 pub(crate) async fn reconcile_alliance_wars(
-    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64,
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, season: i64, tick: u32,
 ) -> Result<(Option<crate::board::SupplyTickSyncPlan>, Vec<i64>), sqlx::Error> {
     let (started, broken) = crate::db::wars::sync_alliance(tx, season, None, &crate::db::now_rfc3339(),
-        i64::from(state.current_tick_number())).await?;
+        i64::from(tick)).await?;
     let plan = if started { plan_alliance_supply(state, tx, season).await? } else { None };
     Ok((plan, broken))
 }

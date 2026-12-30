@@ -2269,7 +2269,12 @@ async fn restore_legacy_game() {
 async fn late_allies_restart_restores_port_before_first_tick() {
     let schedule = SeasonSchedule::from_rules(crate::board::GameRulesConfig::default());
     let now = season::cycle_start_utc(1, schedule) + chrono::Duration::hours(1);
-    for frozen in [false,true] {
+    for (phase, scheduled) in [
+        (SeasonPhase::Active, false),
+        (SeasonPhase::Frozen, false),
+        (SeasonPhase::Preparation, false),
+        (SeasonPhase::Frozen, true),
+    ] {
         let (dir,cfg) = temp_bootstrap_config("late_defense");
         let ctx=bootstrap_server_with_clock(cfg.clone(),||now).await.unwrap();
         let state=&ctx.state;
@@ -2315,18 +2320,29 @@ async fn late_allies_restart_restores_port_before_first_tick() {
         sqlx::query("INSERT INTO cell_encirclement(season_id,cell_idx,owner_faction_id,ticks) VALUES(?,?,2,9)")
             .bind(sid).bind(center as i64).execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
-        if frozen {
-            crate::api::apply_phase_override_change_at(state,Some(SeasonPhase::Frozen),now).await.unwrap();
+        if phase != SeasonPhase::Active {
+            crate::api::apply_phase_override_change_at(state,Some(phase),now).await.unwrap();
         }
         state.pool.close().await;
         drop(ctx);
         let restored=bootstrap_server_with_clock(cfg,||now).await.unwrap();
         let state=&restored.state;
-        if frozen {
+        assert!(restored.is_resumed_existing_season);
+        if phase != SeasonPhase::Active {
             assert_eq!(state.board.read().cell_encirclement[&center].ticks,9);
             assert_eq!(db::wars::load_pairs(&state.pool,sid).await.unwrap().len(),1);
-            crate::api::apply_phase_override_change_at(state,Some(SeasonPhase::Active),now).await.unwrap();
+            if scheduled {
+                crate::api::apply_phase_override_change_at(state,Some(SeasonPhase::Preparation),now).await.unwrap();
+                let due = season::cycle_start_utc(2, schedule);
+                assert!(state.release_preparation_override_if_due(due).await.unwrap());
+                assert!(!state.release_preparation_override_if_due(due).await.unwrap());
+                assert_eq!(state.phase_at(due), SeasonPhase::Active);
+            } else {
+                crate::api::apply_phase_override_change_at(state,Some(SeasonPhase::Active),now).await.unwrap();
+            }
         }
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM timelapse_events WHERE kind='war_joined'")
+            .fetch_one(&state.pool).await.unwrap(),1);
         assert_eq!(db::wars::load_pairs(&state.pool,sid).await.unwrap().len(),2);
         assert!(!state.board.read().cell_encirclement.contains_key(&center));
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM cell_encirclement WHERE cell_idx=?")

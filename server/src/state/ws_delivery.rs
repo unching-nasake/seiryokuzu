@@ -324,10 +324,14 @@ impl AppState {
                     tracing::error!("同期済みフェーズ保存に失敗しました: {}", e);
                     return Err(());
                 }
+                let recovered = self.prepare_alliance_resume(
+                    &mut tx, cur_sid, next_phase, self.tick_number_at(now),
+                ).await.map_err(|e| tracing::error!("同盟戦の再開失敗: {e}"))?;
                 if let Err(e) = tx.commit().await {
                     tracing::error!("フェーズ移行ログコミットに失敗しました: {}", e);
                     return Err(());
                 }
+                self.publish_alliance_resume(recovered);
                 Ok::<(), ()>(())
             }
             .await
