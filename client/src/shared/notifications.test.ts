@@ -621,6 +621,10 @@ describe('notifications: 要対応通知の整合（Reconciliation）', () => {
       ],
     });
 
+    const sameSender = [1, 2].map(ceasefireProposalId => ({ ...list[1], ceasefireProposalId }));
+    expect(reconcileCeasefireItems(sameSender, seqMap, diplomacy, 10, true, 5)
+      .map(n => n.read)).toEqual([false, true]);
+
     const res1 = reconcileCeasefireItems(list, seqMap, diplomacy, 10, true, 5, 5);
     expect(res1.map((n) => n.read)).toEqual([true, false, false]);
 

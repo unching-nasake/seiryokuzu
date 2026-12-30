@@ -357,6 +357,7 @@ async fn ceasefire_events_notify_parties_with_names() {
         let f = rx.try_recv().expect("当事者に停戦却下通知が届くべきです");
         let ev: serde_json::Value = serde_json::from_slice(&f[1..]).unwrap();
         assert_eq!(ev["type"], "ceasefire_rejected");
+        assert_eq!(ev["proposal_id"], prop_id);
         assert_eq!(ev["from_faction_name"], "停戦国A");
         assert_eq!(ev["to_faction_name"], "停戦国B");
         assert_eq!(ev["actor_user_id"], u_b);

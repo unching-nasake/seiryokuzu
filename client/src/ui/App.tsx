@@ -2517,6 +2517,7 @@ function GameView({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           busy: ceasefireTermsBusy || previewSession.current.current,
           onFocusRange: handleFocusCeasefirePreview,
           onAccept: () => {
+            if (!ceasefirePreviewRef.current?.can_accept) return;
             if (ceasefirePreview?.jointWarId) return void answerJointCeasefire('accept');
             if (!user || !ceasefirePreview || ceasefirePreview.id == null || ceasefirePreview.is_scheduled) return;
             const fromName = factionMap.get(ceasefirePreview.from_faction_id)?.name ?? `勢力 #${ceasefirePreview.from_faction_id}`;

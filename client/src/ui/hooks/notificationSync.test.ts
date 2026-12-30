@@ -1678,6 +1678,7 @@ it('同じ相手の再提案は履歴がWSより先着しても新しい提案�
   c.handleCeasefireResponded(3, false, 1);
   await vi.mocked(api.listNotifications).mock.results.at(-1)!.value;
   expect(receive(2)).toBe('srv:6');
+  c.markActionNotificationsRead('ceasefire_offer', 3, 1);
   expect(c.notificationsRef.current.map(n => [n.ceasefireProposalId, n.read])).toEqual([[2, false], [1, true]]);
   expect(api.markNotificationsRead).not.toHaveBeenCalled();
 });

@@ -243,6 +243,30 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['陣営分裂']);
   });
 
+  it.each([true, false])('同一Tickで別形式の予約が増減すると再評価する（一括提案 %s）', async joint => {
+    const user = makeUser();
+    const snapshot = (scheduled: boolean) => makeDiplomacy({
+      wars: [{ faction_a: 1, faction_b: 2, started_at: '2026', war_id: 77,
+        effective_in: joint && scheduled ? 20 : null }],
+      campaigns: [{ id: 77, offers: [{ id: 10, from: 2, to: 1 }],
+        schedules: !joint && scheduled ? [{ from: 2, to: 1, effective_in: 20 }] : [] }] as DiplomacyState['campaigns'],
+    });
+    const h = renderHook(user, snapshot(false), 1);
+    const ok = makeDetail({ jointWarId: joint ? 77 : undefined });
+    const apiCall = joint ? apiMock.getJointCeasefire : apiMock.getCeasefireProposal;
+    apiCall.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...ok, can_accept: false,
+      accept_block_reasons: ['予約競合'] }).mockResolvedValueOnce(ok);
+    if (joint) await h.inspectJointCeasefire(77, 2, 10);
+    else await h.inspectCeasefireProposal(10, 2);
+    renderHook(user, snapshot(false), 1);
+    renderHook(user, snapshot(true), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.accept_block_reasons).toEqual(['予約競合']);
+    renderHook(user, snapshot(false), 1);
+    await flushMicrotasks();
+    expect(h.ceasefirePreviewRef.current?.can_accept).toBe(true);
+  });
+
   it('同一Tickの上限変更を双方向に反映し、409再照会の旧応答を無視する', async () => {
     const user = makeUser();
     const snapshot = (max: number) => makeDiplomacy({
@@ -341,13 +365,27 @@ describe('useCeasefireTermsController preview refresh & close', () => {
     expect(apiMock.proposeCeasefire.mock.calls[0][2].terms).toHaveLength(active ? 2 : 1);
   });
 
+  it.each([true, false])('旧案の失効で別提案の詳細取得を止めない（逆方向 %s）', async reverse => {
+    const direction = reverse ? { from_faction_id: 1, to_faction_id: 2 } : {};
+    const diplomacy = makeDiplomacy();
+    Object.assign(diplomacy.ceasefire_proposals[0], direction);
+    const h = renderHook(makeUser(), diplomacy, 1);
+    const d = deferred<CeasefireProposalDetail>();
+    apiMock.getCeasefireProposal.mockReturnValueOnce(d.promise);
+    const pending = h.inspectCeasefireProposal(10, 2);
+    h.cancelPendingDetail(9);
+    d.resolve(makeDetail(direction));
+    await pending;
+    expect(h.ceasefirePreviewRef.current?.id).toBe(10);
+  });
+
   it('未表示の提案が消えた場合や画面を離れた場合は遅延応答を破棄する', async () => {
     const user = makeUser();
     const d = deferred<CeasefireProposalDetail>();
     apiMock.getCeasefireProposal.mockReturnValueOnce(d.promise);
     const h = renderHook(user, makeDiplomacy(), 1);
     const first = h.inspectCeasefireProposal(10, 2);
-    h.cancelPendingDetail(undefined, 2, 1);
+    h.cancelPendingDetail(10);
     renderHook(user, makeDiplomacy({ ceasefire_proposals: [] }), 1);
     d.resolve(makeDetail());
     await first;

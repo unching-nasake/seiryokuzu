@@ -347,18 +347,17 @@ export function handleDiplomacyServerEvent(e: any, deps: ServerEventDeps): boole
     const curUser = deps.stateRef.current.user;
     const fromFid = Number(e.from_faction_id ?? 0);
     const toFid = Number(e.to_faction_id ?? 0);
-    deps.cancelPendingDetail?.(undefined, fromFid, toFid);
-    const curCfPreview = deps.ceasefirePreviewRef?.current;
-    if (
-      curCfPreview &&
-      !curCfPreview.jointWarId && !curCfPreview.is_scheduled &&
-      curCfPreview.from_faction_id === fromFid &&
-      curCfPreview.to_faction_id === toFid
-    ) {
-      deps.closeCeasefirePreview?.();
-    }
-    if (curUser && curUser.faction_id === toFid && fromFid > 0) {
-      deps.markActionNotificationsRead('ceasefire_offer', fromFid);
+    // 旧形式は対象を特定できないため、外交再取得後の照合に任せる。
+    const proposalId = Number(e.proposal_id);
+    if (Number.isSafeInteger(proposalId) && proposalId > 0) {
+      deps.cancelPendingDetail?.(proposalId);
+      const preview = deps.ceasefirePreviewRef?.current;
+      if (preview?.id === proposalId && !preview.jointWarId && !preview.is_scheduled) {
+        deps.closeCeasefirePreview?.();
+      }
+      if (curUser?.faction_id === toFid && fromFid > 0) {
+        deps.markActionNotificationsRead('ceasefire_offer', fromFid, proposalId);
+      }
     }
     if (
       curUser &&

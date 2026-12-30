@@ -70,6 +70,20 @@ async fn build_ceasefire_detail_response(
     let mut cession_inputs: Vec<(usize, i64, i64, Vec<[u16; 3]>, u32, u32)> = Vec::new();
 
     let mut accept_block_reasons = Vec::new();
+    // 署名後に追加された戦線を含め、承認時と同じ判定を詳細の読取TX内で行う。
+    if !is_scheduled {
+        match crate::db::ceasefires::overlaps_other_schedule(
+            &mut tx, season_id, scope.war, from_fid, to_fid,
+        ).await {
+            Ok(true) => accept_block_reasons.push(if scope.war == 0 {
+                "この戦線は一括停戦の発効待ちです".into()
+            } else {
+                "対象戦線に個別停戦の発効待ちがあります".into()
+            }),
+            Ok(false) => {}
+            Err(e) => return api_internal_err("停戦予約の競合確認失敗", e),
+        }
+    }
     for (idx, term) in parsed_terms.iter().enumerate() {
         match term {
             crate::db::ceasefire_terms::CeasefireTerm::Cession {

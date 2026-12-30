@@ -153,7 +153,8 @@ export interface UseNotificationControllerReturn {
   syncBrowserNotifPermission: () => void;
   markActionNotificationsRead: (
     actionKind: NonNullable<NotificationItem['actionKind']>,
-    targetId?: number
+    targetId?: number,
+    proposalId?: number
   ) => void;
   markAllNotificationsRead: () => void;
   markNotificationsReadByIds: (ids: ReadonlySet<string>) => void;
@@ -804,13 +805,14 @@ export function useNotificationController({
   }, [onBrowserNotifClickRef, stateRef, syncBrowserNotifPermission, unmountedRef]);
 
   const markActionNotificationsRead = useCallback(
-    (actionKind: NonNullable<NotificationItem['actionKind']>, targetId?: number) => {
+    (actionKind: NonNullable<NotificationItem['actionKind']>, targetId?: number, proposalId?: number) => {
       setNotifications((prev) => {
         let changed = false;
         const next = prev.map((n) => {
           if (
             !n.read &&
             n.actionKind === actionKind &&
+            (proposalId === undefined || n.ceasefireProposalId === proposalId) &&
             (targetId === undefined || n.actionTargetId === undefined || n.actionTargetId === targetId)
           ) {
             changed = true;
