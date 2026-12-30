@@ -2474,18 +2474,74 @@ describe('logic.worker patchSabDirty', () => {
   });
 });
 
+async function setupSplitPlan() {
+  const raw = new Uint8Array(100 * 100 * CELL_BYTES);
+  const cells = new Int32Array(5000*3);
+  for (let k=0; k<5000; k++) {
+    setBoardCell(raw,100,k%100,Math.floor(k/100),{});
+    cells.set([k%100,Math.floor(k/100),-2],k*3);
+  }
+  setBoardCell(raw,100,0,50,{ factionId:1, isCore:true, layers:1 });
+  const { mockSelf } = await setupLogicWorker(100,raw);
+  const send = (data:object) => mockSelf.onmessage!({ data } as MessageEvent);
+  const request = { type:'planMultiSelect', cells, mode:0, myFactionId:1, isLoggedIn:true,
+    phase:'active', selectedColorId:1, warFactionIds:[], availableAp:0, canDeclareWar:true };
+  return { raw, mockSelf, send, request };
+}
+
+it.each(['cancelMultiSelectPlan', 'init'] as const)(
+  '%s 単独で両ポートを解放し、配送済みの旧通知を無効にする', async type => {
+    vi.useFakeTimers();
+    try {
+      const { raw, mockSelf, send, request } = await setupSplitPlan();
+      const pending: Array<() => void> = [];
+      const channels: TestChannel[] = [];
+      class TestChannel {
+        port1 = { close: vi.fn(), onmessage: null as (() => void) | null };
+        port2 = { close: vi.fn(), postMessage: vi.fn(() => pending.push(this.port1.onmessage!)) };
+        constructor() { channels.push(this); }
+      }
+      Object.assign(mockSelf, { MessageChannel: TestChannel });
+      send({ ...request, requestId: 1 });
+      vi.advanceTimersToNextTimer();
+      expect(pending).toHaveLength(1);
+      const deliverOld = pending.shift()!;
+      const old = channels[0];
+      send(type === 'init'
+        ? { type, boardWidth: 100, boardHeight: 100, rawCellsBuffer: raw.buffer, skipInitialLabels: true }
+        : { type });
+
+      // 次の要求が後始末を代行する前に、解除前のハンドラを呼ぶ。
+      deliverOld();
+      expect(old.port1.onmessage).toBeNull();
+      expect(old.port1.close).toHaveBeenCalledTimes(1);
+      expect(old.port2.close).toHaveBeenCalledTimes(1);
+      expect(old.port2.postMessage).toHaveBeenCalledTimes(1);
+      expect(pending).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(mockSelf.postMessage).not.toHaveBeenCalled();
+
+      send({ ...request, requestId: 2 });
+      vi.advanceTimersToNextTimer();
+      expect(channels).toHaveLength(2);
+      for (let i = 0; pending.length && i < 100; i++) pending.shift()!();
+      expect(pending).toHaveLength(0);
+      expect(mockSelf.postMessage).toHaveBeenCalledTimes(1);
+      const [result] = mockSelf.postMessage.mock.calls[0];
+      expect(result).toMatchObject({ type: 'multiSelectPlanResult', requestId: 2 });
+      expect(result.plan.executable).toHaveLength(5000);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  }
+);
+
 it.each(['timer', 'channel', 'constructorError', 'sendError'])(
   '分割見積中の取消・新規要求・再初期化は旧世代の継続を破棄する %s', async mode => {
   vi.useFakeTimers();
   try {
-    const raw = new Uint8Array(100 * 100 * CELL_BYTES);
-    const cells = new Int32Array(5000*3);
-    for (let k=0; k<5000; k++) {
-      setBoardCell(raw,100,k%100,Math.floor(k/100),{});
-      cells.set([k%100,Math.floor(k/100),-2],k*3);
-    }
-    setBoardCell(raw,100,0,50,{ factionId:1, isCore:true, layers:1 });
-    const { mockSelf } = await setupLogicWorker(100,raw);
+    const { raw, mockSelf, send, request } = await setupSplitPlan();
     const pending: Array<() => void> = [];
     const close = vi.fn();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -2503,9 +2559,6 @@ it.each(['timer', 'channel', 'constructorError', 'sendError'])(
         }
       } });
     }
-    const send = (data:object) => mockSelf.onmessage!({ data } as MessageEvent);
-    const request = { type:'planMultiSelect', cells, mode:0, myFactionId:1, isLoggedIn:true,
-      phase:'active', selectedColorId:1, warFactionIds:[], availableAp:0, canDeclareWar:true };
     if (mode.endsWith('Error')) {
       send({ ...request, requestId:0 });
       vi.runAllTimers();
