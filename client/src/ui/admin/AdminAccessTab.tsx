@@ -400,6 +400,12 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     }
   };
 
+  const prevSpanMinutes = stats && derived
+    ? Math.min(spanMinutes, Math.max(0, Math.round((derived.first.unix - stats.start_unix) / 60)))
+    : 0;
+  const nextSpanMinutes = derived
+    ? Math.min(spanMinutes, Math.max(0, Math.round((derived.latestEnd - (derived.last.unix + 60)) / 60)))
+    : 0;
   const isDense = chartItems.length > 90;
   const pageStartNumber = safePage * TABLE_PAGE_SIZE + 1;
   const pageEndNumber = derived ? Math.min(derived.buckets.length, (safePage + 1) * TABLE_PAGE_SIZE) : 0;
@@ -498,11 +504,15 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
 
           <div class="size-selector">
             <button type="button" class="admin-tab" disabled={derived.first.unix <= stats.start_unix}
-              onClick={() => chooseEnd(derived.first.unix)}>← 前の{formatUnitLabel(derived.actualSpanMinutes)}</button>
+              onClick={() => chooseEnd(derived.first.unix)}>
+              {prevSpanMinutes > 0 ? `← 前の${formatUnitLabel(prevSpanMinutes)}` : '← 前の区間'}
+            </button>
             <button type="button" class="admin-tab" disabled={selected === null} onClick={() => {
               const next = derived.last.unix + (spanMinutes + 1) * 60;
               chooseEnd(next >= derived.latestEnd ? null : next);
-            }}>次の{formatUnitLabel(derived.actualSpanMinutes)} →</button>
+            }}>
+              {nextSpanMinutes > 0 ? `次の${formatUnitLabel(nextSpanMinutes)} →` : '次の区間 →'}
+            </button>
             <button type="button" class="admin-tab" disabled={selected === null} onClick={() => chooseEnd(null)}>最新</button>
           </div>
 

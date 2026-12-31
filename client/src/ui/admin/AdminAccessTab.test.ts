@@ -299,3 +299,59 @@ it('端数バケットのグラフ幅は欠測を含む所属分数に比例す�
     vi.unstubAllGlobals();
   }
 });
+
+it('125分履歴を60分幅で往復したとき端数ページの移動ボタンが実際の移動幅を示す', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  const clearAdminSession = vi.fn();
+  const start = jstInputToUnix('2026-12-31T00:00')!;
+  const stats = {
+    start_unix: start,
+    peaks: Array.from({ length: 125 }, (_, i) => i),
+  };
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', {
+    setInterval: vi.fn(() => 1),
+    clearInterval: vi.fn(),
+  });
+  vi.spyOn(api, 'adminAccessStats').mockResolvedValue(stats);
+
+  try {
+    await act(async () => { render(h(AdminAccessTab, { clearAdminSession }), root); });
+    await flush();
+
+    await act(async () => { findButton(doc.body, '1時間')!.click(); });
+
+    const rangeText = () => findElements(doc.body, 'p').find(p => p.textContent.includes('〜'))!.textContent;
+    const prevBtn = () => findElements(doc.body, 'button').find(b => b.textContent.includes('← 前の'))!;
+    const nextBtn = () => findElements(doc.body, 'button').find(b => b.textContent.includes('次の') && b.textContent.includes('→'))!;
+
+    // 最新60分 (01:05〜02:04)
+    expect(rangeText()).toContain('12/31 01:05〜12/31 02:04');
+    expect(prevBtn().textContent.trim()).toBe('← 前の1時間');
+    expect(nextBtn().disabled).toBe(true);
+
+    // 1つ前 (00:05〜01:04)
+    await act(async () => { prevBtn().click(); });
+    expect(rangeText()).toContain('12/31 00:05〜12/31 01:04');
+    expect(prevBtn().textContent.trim()).toBe('← 前の5分');
+    expect(nextBtn().textContent.trim()).toBe('次の1時間 →');
+
+    // 最古の端数5分 (00:00〜00:04) でも「次の1時間 →」と正確に案内する
+    await act(async () => { prevBtn().click(); });
+    expect(rangeText()).toContain('12/31 00:00〜12/31 00:04');
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().textContent.trim()).toBe('次の1時間 →');
+
+    // 往復で重複・抜けなく最新へ戻る
+    await act(async () => { nextBtn().click(); });
+    expect(rangeText()).toContain('12/31 00:05〜12/31 01:04');
+    await act(async () => { nextBtn().click(); });
+    expect(rangeText()).toContain('12/31 01:05〜12/31 02:04');
+    expect(nextBtn().disabled).toBe(true);
+  } finally {
+    act(() => render(null, root));
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
