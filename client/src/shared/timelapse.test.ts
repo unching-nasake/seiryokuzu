@@ -1200,6 +1200,21 @@ describe('timelapse shared helpers', () => {
     expect(resolveTimelapseKeyAction(keyEvent('n'), { standaloneMode: false })).toEqual({
       type: 'toggleFactionNames',
     });
+    expect(
+      resolveTimelapseKeyAction(keyEvent('B', { shiftKey: true }), { standaloneMode: false })
+    ).toEqual({
+      type: 'toggleBorders',
+    });
+    expect(
+      resolveTimelapseKeyAction(
+        { ...keyEvent('B', { shiftKey: true }), repeat: true },
+        { standaloneMode: false }
+      )
+    ).toBeNull();
+    expect(resolveTimelapseKeyAction(keyEvent('b'), { standaloneMode: false })).toBeNull();
+    expect(
+      resolveTimelapseKeyAction(keyEvent('B', { shiftKey: true }), { standaloneMode: true })
+    ).toBeNull();
     expect(resolveTimelapseKeyAction(keyEvent('t'), { standaloneMode: false })).toEqual({
       type: 'closeTimelapse',
     });
@@ -1280,6 +1295,8 @@ describe('timelapse shared helpers', () => {
 
     expect(appGuide.some((item) => item.keys.includes('1〜4'))).toBe(true);
     expect(standaloneGuide.some((item) => item.keys.includes('1〜3'))).toBe(true);
+    expect(appGuide.some((item) => item.keys.includes('Shift+B'))).toBe(true);
+    expect(standaloneGuide.some((item) => item.keys.includes('Shift+B'))).toBe(false);
     expect(appGuide.some((item) => item.keys.includes('?'))).toBe(true);
     expect(standaloneGuide.some((item) => item.keys.includes('?'))).toBe(true);
   });

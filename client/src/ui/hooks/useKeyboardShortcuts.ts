@@ -430,6 +430,12 @@ export function useKeyboardShortcuts({
             e.preventDefault();
             setShowFactionNames((v) => !v);
             break;
+          case 'toggleBorders': {
+            e.preventDefault();
+            const next = toggleShowBorders();
+            if (!mapSettingsOpen) addToast(`国境色表示: ${next ? 'ON' : 'OFF'}`, 'info');
+            break;
+          }
           case 'toggleWarLines':
             if (toggleTimelapseWarLines) {
               e.preventDefault();

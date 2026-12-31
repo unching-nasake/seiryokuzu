@@ -14,6 +14,7 @@ export type TimelapseKeyAction =
   | { type: 'stepSpeed'; delta: -1 | 1 }
   | { type: 'toggleLeaderboard' }
   | { type: 'toggleFactionNames' }
+  | { type: 'toggleBorders' }
   | { type: 'toggleWarLines' }
   | { type: 'toggleShortcuts' }
   | { type: 'closeTimelapse' }
@@ -94,6 +95,7 @@ export function getTimelapseShortcutGuide(standaloneMode: boolean): TimelapseSho
     { keys: ['[', ']'], label: '再生速度ダウン / アップ（< / > も可）' },
     { keys: ['L'], label: 'リーダーボード・情勢表示切替' },
     { keys: ['N'], label: '勢力名表示切替' },
+    ...(standaloneMode ? [] : [{ keys: ['Shift+B'], label: '国境色表示切替' }]),
     { keys: ['W'], label: '交戦線表示切替' },
     {
       keys: standaloneMode ? ['1〜3', '6'] : ['1〜4', '6'],
@@ -129,7 +131,9 @@ export function stepTimelapseSpeed(currentSpeed: number, delta: -1 | 1): number 
 
 /** タイムラプス再生中のキーボードイベントを共通アクションへ解決する */
 export function resolveTimelapseKeyAction(
-  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>,
+  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'> & {
+    repeat?: boolean;
+  },
   options: { standaloneMode: boolean }
 ): TimelapseKeyAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
@@ -165,6 +169,9 @@ export function resolveTimelapseKeyAction(
   }
   if (lower === 'n') {
     return { type: 'toggleFactionNames' };
+  }
+  if (!options.standaloneMode && e.shiftKey && lower === 'b' && !e.repeat) {
+    return { type: 'toggleBorders' };
   }
   if (lower === 'w') {
     return { type: 'toggleWarLines' };
