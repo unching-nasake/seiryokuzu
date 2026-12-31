@@ -193,7 +193,7 @@ async fn drive_server_triggers_shutdown_when_bg_task_exits_unexpectedly() {
     assert!(serve_completed.load(Ordering::Acquire));
 }
 #[tokio::test]
-async fn account_peaks_survive_restart_with_gaps_and_expire_after_one_day() {
+async fn account_peaks_survive_restart_with_gaps_and_expire_after_seven_days() {
     let pool = db::init_memory_db().await.unwrap();
     let new_state = || AppState::new(
         test_config_with_origins(vec![]), pool.clone(),
@@ -201,8 +201,8 @@ async fn account_peaks_survive_restart_with_gaps_and_expire_after_one_day() {
         MapGenParams::default_with_seed(1), 1,
     );
     let now = Utc::now().timestamp() / 60;
-    sqlx::query("INSERT INTO account_access_stats VALUES (?, 99), (?, 4), (?, 0)")
-        .bind(now - 1440).bind(now - 4).bind(now - 2)
+    sqlx::query("INSERT INTO account_access_stats VALUES (?, 99), (?, 12), (?, 4), (?, 0)")
+        .bind(now - 7 * 1440).bind(now - 1440).bind(now - 4).bind(now - 2)
         .execute(&pool).await.unwrap();
     let state = new_state();
     state.restore_access_stats().await.unwrap();
@@ -217,13 +217,15 @@ async fn account_peaks_survive_restart_with_gaps_and_expire_after_one_day() {
     restarted.record_account_presence(restarted.map_generation.load(Ordering::Acquire), true);
     restarted.flush_access_stats().await.unwrap();
     let (start, peaks) = restarted.account_access_stats();
-    assert_eq!(start, (now - 4) * 60);
-    assert_eq!(&peaks[..4], &[Some(4), None, Some(0), None]);
-    assert!(peaks[4..].contains(&Some(2)));
+    assert_eq!(start, (now - 1440) * 60);
+    assert_eq!(peaks[0], Some(12));
+    assert_eq!(peaks[1], None);
+    assert_eq!(&peaks[1436..1440], &[Some(4), None, Some(0), None]);
+    assert!(peaks[1440..].contains(&Some(2)));
     let rows: (i64, i64) = sqlx::query_as(
         "SELECT MIN(unix_minute), MAX(CASE WHEN unix_minute >= ? THEN peak END) FROM account_access_stats",
     ).bind(now).fetch_one(&pool).await.unwrap();
-    assert_eq!(rows.0, now - 4);
+    assert_eq!(rows.0, now - 1440);
     assert_eq!(rows.1, 2);
 }
 #[tokio::test]
