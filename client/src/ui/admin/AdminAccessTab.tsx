@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api } from '../../shared/api';
 import { clearIfUnauthorized } from './adminSession';
 
@@ -7,7 +7,6 @@ type Stats = Awaited<ReturnType<typeof api.adminAccessStats>>;
 export interface AccessRow {
   unix: number;
   count: number | null;
-  label: string;
 }
 
 export interface AccessBucket {
@@ -17,13 +16,12 @@ export interface AccessBucket {
   measured: number;
   total: number;
   hasCurrent: boolean;
-  label: string;
 }
 
 export const MAX_HISTORY_MINUTES = 7 * 24 * 60;
 export const DEFAULT_SPAN_MINUTES = 24 * 60;
 export const MAX_CHART_BARS = 360;
-const INITIAL_TABLE_ROWS = 200;
+export const TABLE_PAGE_SIZE = 200;
 const JST_OFFSET_SECONDS = 9 * 60 * 60;
 
 const AUTO_BUCKET_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
@@ -54,7 +52,20 @@ const formatter = new Intl.DateTimeFormat('ja-JP', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
-const time = (unix: number) => formatter.format(unix * 1000);
+export const accessFormatters = {
+  time: (unix: number) => formatter.format(unix * 1000),
+};
+
+export const formatAccessTime = (unix: number) => accessFormatters.time(unix);
+
+export function formatBucketLabel(bucket: AccessBucket) {
+  const startLabel = formatAccessTime(bucket.startUnix);
+  if (bucket.startUnix === bucket.endUnix) return startLabel;
+  const endLabel = formatAccessTime(bucket.endUnix);
+  return startLabel.slice(0, 5) === endLabel.slice(0, 5)
+    ? `${startLabel}〜${endLabel.slice(-5)}`
+    : `${startLabel}〜${endLabel}`;
+}
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -111,28 +122,47 @@ export function jstInputToUnix(value: string) {
   return Math.floor(ms / 1000) - JST_OFFSET_SECONDS;
 }
 
-export function accessWindow(stats: Stats, endUnix: number | null, spanMinutes = DEFAULT_SPAN_MINUTES): AccessRow[] {
+export function accessWindowBounds(stats: Stats, endUnix: number | null, spanMinutes = DEFAULT_SPAN_MINUTES) {
   const span = clampSpanMinutes(spanMinutes);
-  const end = endUnix === null ? stats.peaks.length
+  const endIndex = endUnix === null ? stats.peaks.length
     : Math.min(stats.peaks.length, Math.max(1, Math.round((endUnix - stats.start_unix) / 60)));
-  const start = Math.max(0, end - span);
-  return stats.peaks.slice(start, end).map((count, index) => {
-    const unix = stats.start_unix + (start + index) * 60;
-    return { unix, count, label: time(unix) };
-  });
+  const startIndex = Math.max(0, endIndex - span);
+  return { startIndex, endIndex };
+}
+
+export function accessWindow(stats: Stats, endUnix: number | null, spanMinutes = DEFAULT_SPAN_MINUTES): AccessRow[] {
+  const { startIndex, endIndex } = accessWindowBounds(stats, endUnix, spanMinutes);
+  const rows: AccessRow[] = new Array(endIndex - startIndex);
+  for (let i = startIndex; i < endIndex; i++) {
+    rows[i - startIndex] = { unix: stats.start_unix + i * 60, count: stats.peaks[i] };
+  }
+  return rows;
 }
 
 export function historyNotice(stats: Stats) {
   return stats.peaks.length < MAX_HISTORY_MINUTES
-    ? `${time(stats.start_unix)} より前のデータはありません。`
+    ? `${formatAccessTime(stats.start_unix)} より前のデータはありません。`
     : null;
 }
 
 export function summarize(counts: Stats['peaks']) {
-  const measured = counts.filter((n): n is number => n !== null);
-  const peak = measured.length ? Math.max(...measured) : null;
-  const ties = peak === null ? 0 : measured.filter(n => n === peak).length;
-  return { peak, ties, measured: measured.length, total: counts.length, coverage: `${measured.length}/${counts.length}分` };
+  let peak: number | null = null;
+  let ties = 0;
+  let measured = 0;
+  let peakIndex = -1;
+  for (let i = 0; i < counts.length; i++) {
+    const n = counts[i];
+    if (n === null) continue;
+    measured += 1;
+    if (peak === null || n > peak) {
+      peak = n;
+      ties = 1;
+      peakIndex = i;
+    } else if (n === peak) {
+      ties += 1;
+    }
+  }
+  return { peak, ties, measured, total: counts.length, peakIndex, coverage: `${measured}/${counts.length}分` };
 }
 
 export function bucketAccessRows(rows: AccessRow[], bucketMinutes: number, currentUnix: number | null = null): AccessBucket[] {
@@ -141,7 +171,8 @@ export function bucketAccessRows(rows: AccessRow[], bucketMinutes: number, curre
   let activeKey: number | null = null;
   let currentBucket: AccessBucket | null = null;
 
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
     const key = Math.floor((row.unix + JST_OFFSET_SECONDS) / size) * size - JST_OFFSET_SECONDS;
     if (key !== activeKey || !currentBucket) {
       activeKey = key;
@@ -152,7 +183,6 @@ export function bucketAccessRows(rows: AccessRow[], bucketMinutes: number, curre
         measured: row.count === null ? 0 : 1,
         total: 1,
         hasCurrent: currentUnix !== null && row.unix === currentUnix,
-        label: '',
       };
       buckets.push(currentBucket);
     } else {
@@ -167,18 +197,6 @@ export function bucketAccessRows(rows: AccessRow[], bucketMinutes: number, curre
       }
     }
   }
-
-  for (const bucket of buckets) {
-    const startLabel = time(bucket.startUnix);
-    if (bucket.startUnix === bucket.endUnix) {
-      bucket.label = startLabel;
-    } else {
-      const endLabel = time(bucket.endUnix);
-      bucket.label = startLabel.slice(0, 5) === endLabel.slice(0, 5)
-        ? `${startLabel}〜${endLabel.slice(-5)}`
-        : `${startLabel}〜${endLabel}`;
-    }
-  }
   return buckets;
 }
 
@@ -189,16 +207,20 @@ export function resolveAccessEnd(end: number | null, start: number, lengthMinute
 }
 
 export function accessTicks(peaks: (number | null)[]) {
-  const max = Math.max(1, ...peaks.map(n => n ?? 0));
+  let max = 1;
+  for (let i = 0; i < peaks.length; i++) {
+    const n = peaks[i];
+    if (n !== null && n > max) max = n;
+  }
   const step = Math.ceil(max / 4);
   return Array.from({ length: Math.ceil(max / step) + 1 }, (_, i) => i * step).reverse();
 }
 
-const bucketTooltip = (b: AccessBucket) => {
+const bucketTooltip = (b: AccessBucket, label: string) => {
   const provisional = b.hasCurrent && b.peak !== null ? '（暫定）' : '';
-  if (b.total === 1) return `${b.label}　${formatCount(b.peak)}${provisional}`;
+  if (b.total === 1) return `${label}　${formatCount(b.peak)}${provisional}`;
   const peakText = b.peak === null ? '未計測' : `最大${formatCount(b.peak)}${provisional}`;
-  return `${b.label}　${peakText}　計測${b.measured}/${b.total}分`;
+  return `${label}　${peakText}　計測${b.measured}/${b.total}分`;
 };
 
 export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () => void }) {
@@ -207,7 +229,8 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
   const [spanMinutes, setSpanMinutes] = useState<number>(DEFAULT_SPAN_MINUTES);
   const [bucketMode, setBucketMode] = useState<number | null>(null);
   const [unitInput, setUnitInput] = useState<string>('');
-  const [showAllRows, setShowAllRows] = useState(false);
+  const [tableOpen, setTableOpen] = useState(false);
+  const [tablePage, setTablePage] = useState(0);
   const [expired, setExpired] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -239,7 +262,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     };
   }, [clearAdminSession]);
 
-  const notice = stats && historyNotice(stats);
+  const notice = useMemo(() => (stats ? historyNotice(stats) : null), [stats]);
   const selected = stats ? resolveAccessEnd(end, stats.start_unix, stats.peaks.length, spanMinutes) : end;
   useEffect(() => {
     if (selected !== end) {
@@ -248,66 +271,111 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     }
   }, [selected, end]);
 
-  const rows = stats ? accessWindow(stats, selected, spanMinutes) : [];
-  const first = rows[0];
-  const last = rows.at(-1);
-  const latestEnd = stats ? stats.start_unix + stats.peaks.length * 60 : 0;
-  const current = stats ? latestEnd - 60 : 0;
-  const actualSpanMinutes = rows.length || spanMinutes;
-  const effectiveBucket = bucketMode === null
-    ? pickAutoBucketMinutes(actualSpanMinutes)
-    : clampBucketMinutes(bucketMode);
-  const chartBucket = pickChartBucketMinutes(effectiveBucket, actualSpanMinutes);
-  const buckets = bucketAccessRows(rows, effectiveBucket, current);
-  const chartBuckets = chartBucket === effectiveBucket
-    ? buckets
-    : bucketAccessRows(rows, chartBucket, current);
-  const { peak, ties, coverage } = summarize(rows.map(row => row.count));
-  const peakRow = rows.find(row => row.count === peak);
-  const ticks = accessTicks(chartBuckets.map(b => b.peak));
+  const derived = useMemo(() => {
+    if (!stats) return null;
+    const rows = accessWindow(stats, selected, spanMinutes);
+    const first = rows[0];
+    const last = rows.at(-1);
+    if (!first || !last) return null;
+    const latestEnd = stats.start_unix + stats.peaks.length * 60;
+    const current = latestEnd - 60;
+    const actualSpanMinutes = rows.length || spanMinutes;
+    const effectiveBucket = bucketMode === null
+      ? pickAutoBucketMinutes(actualSpanMinutes)
+      : clampBucketMinutes(bucketMode);
+    const chartBucket = pickChartBucketMinutes(effectiveBucket, actualSpanMinutes);
+    const buckets = bucketAccessRows(rows, effectiveBucket, current);
+    const chartBuckets = chartBucket === effectiveBucket
+      ? buckets
+      : bucketAccessRows(rows, chartBucket, current);
+    const summary = summarize(rows.map(row => row.count));
+    const peakUnix = summary.peakIndex >= 0 ? rows[summary.peakIndex].unix : null;
+    const ticks = accessTicks(chartBuckets.map(b => b.peak));
+    return {
+      first,
+      last,
+      latestEnd,
+      current,
+      actualSpanMinutes,
+      effectiveBucket,
+      chartBucket,
+      buckets,
+      chartBuckets,
+      summary,
+      peakUnix,
+      ticks,
+      firstLabel: formatAccessTime(first.unix),
+      lastLabel: formatAccessTime(last.unix),
+      peakLabel: peakUnix === null ? null : formatAccessTime(peakUnix),
+    };
+  }, [stats, selected, spanMinutes, bucketMode]);
+
+  const totalPages = derived ? Math.max(1, Math.ceil(derived.buckets.length / TABLE_PAGE_SIZE)) : 1;
+  const safePage = Math.min(tablePage, totalPages - 1);
+
+  const visibleTableRows = useMemo(() => {
+    if (!tableOpen || !derived) return [];
+    const total = derived.buckets.length;
+    const endIdx = total - safePage * TABLE_PAGE_SIZE;
+    const startIdx = Math.max(0, endIdx - TABLE_PAGE_SIZE);
+    const result: { bucket: AccessBucket; label: string }[] = [];
+    for (let i = endIdx - 1; i >= startIdx; i--) {
+      const bucket = derived.buckets[i];
+      result.push({ bucket, label: formatBucketLabel(bucket) });
+    }
+    return result;
+  }, [tableOpen, derived, safePage]);
+
+  const chartItems = useMemo(() => {
+    if (!derived) return [];
+    return derived.chartBuckets.map(bucket => ({
+      bucket,
+      tooltip: bucketTooltip(bucket, formatBucketLabel(bucket)),
+    }));
+  }, [derived]);
 
   const chooseEnd = (value: number | null) => {
     setExpired(false);
-    setShowAllRows(false);
+    setTablePage(0);
     setEnd(value);
   };
 
   const choosePresetRange = (minutes: number) => {
     setExpired(false);
-    setShowAllRows(false);
+    setTablePage(0);
     setSpanMinutes(clampSpanMinutes(minutes));
   };
 
   const chooseUnitPreset = (minutes: number | null) => {
-    setShowAllRows(false);
+    setTablePage(0);
     setBucketMode(minutes);
     setUnitInput(minutes === null ? '' : String(minutes));
   };
 
   const handleStartInput = (value: string) => {
-    if (!stats || !last) return;
+    if (!stats || !derived) return;
     const parsed = jstInputToUnix(value);
     if (parsed === null) return;
-    const currentEnd = selected ?? latestEnd;
+    const currentEnd = selected ?? derived.latestEnd;
     const clampedStart = Math.max(stats.start_unix, Math.min(currentEnd - 60, parsed));
     const nextSpan = clampSpanMinutes(Math.round((currentEnd - clampedStart) / 60));
     setExpired(false);
-    setShowAllRows(false);
+    setTablePage(0);
     setSpanMinutes(nextSpan);
     if (selected === null) setEnd(currentEnd);
   };
 
   const handleEndInput = (value: string) => {
-    if (!stats || !first) return;
+    if (!stats || !derived) return;
     const parsed = jstInputToUnix(value);
     if (parsed === null) return;
-    const endExclusive = Math.min(latestEnd, Math.max(stats.start_unix + 60, parsed + 60));
+    const endExclusive = Math.min(derived.latestEnd, Math.max(stats.start_unix + 60, parsed + 60));
     setExpired(false);
-    setShowAllRows(false);
-    if (endExclusive > first.unix) {
-      setSpanMinutes(clampSpanMinutes(Math.round((endExclusive - first.unix) / 60)));
+    setTablePage(0);
+    if (endExclusive > derived.first.unix) {
+      setSpanMinutes(clampSpanMinutes(Math.round((endExclusive - derived.first.unix) / 60)));
     }
-    setEnd(endExclusive >= latestEnd ? null : endExclusive);
+    setEnd(endExclusive >= derived.latestEnd ? null : endExclusive);
   };
 
   const handleUnitInput = (value: string) => {
@@ -319,7 +387,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     }
     const n = Number(trimmed);
     if (Number.isFinite(n) && n >= 1) {
-      setShowAllRows(false);
+      setTablePage(0);
       setBucketMode(clampBucketMinutes(n));
     }
   };
@@ -332,10 +400,9 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     }
   };
 
-  const reversedBuckets = buckets.slice().reverse();
-  const visibleRows = showAllRows ? reversedBuckets : reversedBuckets.slice(0, INITIAL_TABLE_ROWS);
-  const hiddenRowCount = reversedBuckets.length - visibleRows.length;
-  const isDense = chartBuckets.length > 90;
+  const isDense = chartItems.length > 90;
+  const pageStartNumber = safePage * TABLE_PAGE_SIZE + 1;
+  const pageEndNumber = derived ? Math.min(derived.buckets.length, (safePage + 1) * TABLE_PAGE_SIZE) : 0;
 
   return (
     <section class="admin-card admin-access">
@@ -344,7 +411,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
       <p class="admin-sub">直近7日間を保存。斜線は未計測です。15秒ごとに更新し、最新の分を含む最大値は暫定です。</p>
       {failed && <p role="alert">{stats ? '更新に失敗しました。前回取得した値を表示しています。' : '統計を取得できませんでした。'}自動で再試行します。</p>}
       {!stats && !failed && <p>読み込み中…</p>}
-      {stats && first && last && (
+      {stats && derived && (
         <>
           <p class="admin-sub">最終取得：{stats.fetched} JST</p>
           {notice && <p class="admin-sub">{notice}</p>}
@@ -373,8 +440,8 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
                     type="datetime-local"
                     class="admin-tab"
                     min={unixToJstInput(stats.start_unix)}
-                    max={unixToJstInput(last.unix)}
-                    value={unixToJstInput(first.unix)}
+                    max={unixToJstInput(derived.last.unix)}
+                    value={unixToJstInput(derived.first.unix)}
                     onChange={e => handleStartInput(e.currentTarget.value)}
                   />
                 </label>
@@ -385,8 +452,8 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
                     type="datetime-local"
                     class="admin-tab"
                     min={unixToJstInput(stats.start_unix)}
-                    max={unixToJstInput(current)}
-                    value={unixToJstInput(last.unix)}
+                    max={unixToJstInput(derived.current)}
+                    value={unixToJstInput(derived.last.unix)}
                     onChange={e => handleEndInput(e.currentTarget.value)}
                   />
                 </label>
@@ -417,7 +484,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
                     max={MAX_HISTORY_MINUTES}
                     step={1}
                     class="admin-tab access-unit-input"
-                    placeholder={String(effectiveBucket)}
+                    placeholder={String(derived.effectiveBucket)}
                     value={unitInput}
                     aria-label="集計単位（分）"
                     onInput={e => handleUnitInput(e.currentTarget.value)}
@@ -430,70 +497,78 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
           </div>
 
           <div class="size-selector">
-            <button type="button" class="admin-tab" disabled={first.unix <= stats.start_unix}
-              onClick={() => chooseEnd(first.unix)}>← 前の{formatUnitLabel(actualSpanMinutes)}</button>
+            <button type="button" class="admin-tab" disabled={derived.first.unix <= stats.start_unix}
+              onClick={() => chooseEnd(derived.first.unix)}>← 前の{formatUnitLabel(derived.actualSpanMinutes)}</button>
             <button type="button" class="admin-tab" disabled={selected === null} onClick={() => {
-              const next = last.unix + (spanMinutes + 1) * 60;
-              chooseEnd(next >= latestEnd ? null : next);
-            }}>次の{formatUnitLabel(actualSpanMinutes)} →</button>
+              const next = derived.last.unix + (spanMinutes + 1) * 60;
+              chooseEnd(next >= derived.latestEnd ? null : next);
+            }}>次の{formatUnitLabel(derived.actualSpanMinutes)} →</button>
             <button type="button" class="admin-tab" disabled={selected === null} onClick={() => chooseEnd(null)}>最新</button>
           </div>
 
           <div aria-live="polite">
             <p>
-              {selected === null ? '最新を追従' : '過去を閲覧中'}　{first.label}〜{last.label}
-              　（{formatUnitLabel(actualSpanMinutes)}・単位：{bucketMode === null ? `自動 ${formatUnitLabel(effectiveBucket)}` : formatUnitLabel(effectiveBucket)}）
+              {selected === null ? '最新を追従' : '過去を閲覧中'}　{derived.firstLabel}〜{derived.lastLabel}
+              　（{formatUnitLabel(derived.actualSpanMinutes)}・単位：{bucketMode === null ? `自動 ${formatUnitLabel(derived.effectiveBucket)}` : formatUnitLabel(derived.effectiveBucket)}）
             </p>
-            <strong>{peak === null ? `全分未計測（計測${coverage}）` :
-              `計測した${coverage}の最大：${formatCount(peak)}（${peakRow?.label}${ties > 1 ? ' ほか' + (ties - 1) + '件' : ''}）`}
-              {last.unix === current && peak !== null && ' 暫定'}
+            <strong>{derived.summary.peak === null ? `全分未計測（計測${derived.summary.coverage}）` :
+              `計測した${derived.summary.coverage}の最大：${formatCount(derived.summary.peak)}（${derived.peakLabel}${derived.summary.ties > 1 ? ' ほか' + (derived.summary.ties - 1) + '件' : ''}）`}
+              {derived.last.unix === derived.current && derived.summary.peak !== null && ' 暫定'}
             </strong>
           </div>
 
-          {chartBucket !== effectiveBucket && (
-            <p class="admin-sub">棒数が多いため、グラフは {formatUnitLabel(chartBucket)} 単位で表示しています（表は {formatUnitLabel(effectiveBucket)} 単位）。</p>
+          {derived.chartBucket !== derived.effectiveBucket && (
+            <p class="admin-sub">棒数が多いため、グラフは {formatUnitLabel(derived.chartBucket)} 単位で表示しています（表は {formatUnitLabel(derived.effectiveBucket)} 単位）。</p>
           )}
 
           <div class="access-plot" aria-hidden="true">
-            <div class="access-scale">{ticks.map(n => <span key={n}>{n}人</span>)}</div>
-            <div class={`access-chart${isDense ? ' is-dense' : ''}`} style={{ backgroundSize: `100% ${100 / (ticks.length - 1)}%` }}>
-              {chartBuckets.map(bucket => (
+            <div class="access-scale">{derived.ticks.map(n => <span key={n}>{n}人</span>)}</div>
+            <div class={`access-chart${isDense ? ' is-dense' : ''}`} style={{ backgroundSize: `100% ${100 / (derived.ticks.length - 1)}%` }}>
+              {chartItems.map(({ bucket, tooltip }) => (
                 <div
                   key={bucket.startUnix}
-                  title={bucketTooltip(bucket)}
+                  title={tooltip}
                   class={bucket.peak === null ? 'access-gap' : bucket.measured < bucket.total ? 'access-partial' : ''}
                 >
-                  {bucket.peak !== null && <span style={{ height: `${100 * bucket.peak / ticks[0]}%` }} />}
+                  {bucket.peak !== null && <span style={{ height: `${100 * bucket.peak / derived.ticks[0]}%` }} />}
                 </div>
               ))}
             </div>
-            <div class="admin-sub access-axis"><span>{first.label}</span><span>{last.label}</span></div>
+            <div class="admin-sub access-axis"><span>{derived.firstLabel}</span><span>{derived.lastLabel}</span></div>
           </div>
 
-          <details>
+          <details open={tableOpen} onToggle={e => setTableOpen(e.currentTarget.open)}>
             <summary>
-              {effectiveBucket === 1 ? `分ごとの人数（${buckets.length}分）` : `${formatUnitLabel(effectiveBucket)}ごとの最大人数（${buckets.length}区間）`}
+              {derived.effectiveBucket === 1 ? `分ごとの人数（${derived.buckets.length}分）` : `${formatUnitLabel(derived.effectiveBucket)}ごとの最大人数（${derived.buckets.length}区間）`}
             </summary>
-            <table>
-              <thead>
-                <tr>
-                  <th>期間（日本時間）</th>
-                  <th>最大同時接続人数</th>
-                  {effectiveBucket > 1 && <th>計測</th>}
-                </tr>
-              </thead>
-              <tbody>{visibleRows.map(bucket => (
-                <tr key={bucket.startUnix}>
-                  <td>{bucket.label}</td>
-                  <td>{formatCount(bucket.peak)}{bucket.hasCurrent && bucket.peak !== null && '（暫定）'}</td>
-                  {effectiveBucket > 1 && <td>{bucket.measured}/{bucket.total}分</td>}
-                </tr>
-              ))}</tbody>
-            </table>
-            {hiddenRowCount > 0 && (
-              <button type="button" class="admin-tab" onClick={() => setShowAllRows(true)}>
-                残り {hiddenRowCount} 件もすべて表示
-              </button>
+            {tableOpen && (
+              <>
+                {totalPages > 1 && (
+                  <div class="size-selector">
+                    <span class="admin-sub">{pageStartNumber}〜{pageEndNumber}件 / 全{derived.buckets.length}件</span>
+                    <button type="button" class="admin-tab" disabled={safePage <= 0}
+                      onClick={() => setTablePage(p => Math.max(0, p - 1))}>← 新しい{TABLE_PAGE_SIZE}件</button>
+                    <button type="button" class="admin-tab" disabled={safePage >= totalPages - 1}
+                      onClick={() => setTablePage(p => Math.min(totalPages - 1, p + 1))}>古い{TABLE_PAGE_SIZE}件 →</button>
+                  </div>
+                )}
+                <table>
+                  <thead>
+                    <tr>
+                      <th>期間（日本時間）</th>
+                      <th>最大同時接続人数</th>
+                      {derived.effectiveBucket > 1 && <th>計測</th>}
+                    </tr>
+                  </thead>
+                  <tbody>{visibleTableRows.map(({ bucket, label }) => (
+                    <tr key={bucket.startUnix}>
+                      <td>{label}</td>
+                      <td>{formatCount(bucket.peak)}{bucket.hasCurrent && bucket.peak !== null && '（暫定）'}</td>
+                      {derived.effectiveBucket > 1 && <td>{bucket.measured}/{bucket.total}分</td>}
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </>
             )}
           </details>
         </>

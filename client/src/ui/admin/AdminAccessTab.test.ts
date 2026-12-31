@@ -1,8 +1,15 @@
-import { expect, it } from 'vitest';
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { expect, it, vi } from 'vitest';
+import { api } from '../../shared/api';
+import { FakeDocument } from '../testFakeDom';
 import {
+  accessFormatters,
   accessTicks,
   accessWindow,
+  AdminAccessTab,
   bucketAccessRows,
+  formatBucketLabel,
   formatUnitLabel,
   historyNotice,
   jstInputToUnix,
@@ -11,8 +18,34 @@ import {
   pickChartBucketMinutes,
   resolveAccessEnd,
   summarize,
+  TABLE_PAGE_SIZE,
   unixToJstInput,
 } from './AdminAccessTab';
+
+type FakeEl = FakeDocument['body'];
+
+function findElements(root: FakeEl, tag: string): FakeEl[] {
+  const result: FakeEl[] = [];
+  const visit = (node: FakeEl) => {
+    if (node.nodeType === 1 && node.tagName === tag.toUpperCase()) result.push(node);
+    for (const child of node.childNodes) {
+      if (child.nodeType === 1) visit(child as FakeEl);
+    }
+  };
+  visit(root);
+  return result;
+}
+
+function findButton(root: FakeEl, label: string) {
+  return findElements(root, 'button').find(btn => btn.textContent.trim() === label);
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
 
 it('停止中の未計測と接続0人を別々の分として保持する', () => {
   const rows = accessWindow({ start_unix: 60, peaks: [2, null, 0] }, null, 60);
@@ -23,7 +56,7 @@ it('指定した表示幅で最新と過去を重複なく分け、更新中も�
   const stats = { start_unix: 0, peaks: Array.from({ length: 62 }, (_, i) => i) };
   const latest = accessWindow(stats, null, 60);
   expect(latest).toHaveLength(60);
-  expect(latest[0]).toEqual({ unix: 120, count: 2, label: '01/01 09:02' });
+  expect(latest[0]).toEqual({ unix: 120, count: 2 });
   stats.peaks.push(62);
   expect(accessWindow(stats, latest[0].unix, 60).map(row => row.count)).toEqual([0, 1]);
   expect(accessWindow(stats, null, 5).map(row => row.count)).toEqual([58, 59, 60, 61, 62]);
@@ -31,34 +64,37 @@ it('指定した表示幅で最新と過去を重複なく分け、更新中も�
 
 it('計測分だけで最大と同率件数を求め、全欠測と全0を区別する', () => {
   const peaks = Array(60).fill(null);
-  expect(summarize(peaks)).toMatchObject({ peak: null, ties: 0, coverage: '0/60分' });
+  expect(summarize(peaks)).toMatchObject({ peak: null, ties: 0, peakIndex: -1, coverage: '0/60分' });
   peaks[12] = 0;
-  expect(summarize(peaks)).toMatchObject({ peak: 0, ties: 1, coverage: '1/60分' });
-  expect(summarize(peaks.fill(0))).toMatchObject({ peak: 0, ties: 60, coverage: '60/60分' });
+  expect(summarize(peaks)).toMatchObject({ peak: 0, ties: 1, peakIndex: 12, coverage: '1/60分' });
+  expect(summarize(peaks.fill(0))).toMatchObject({ peak: 0, ties: 60, peakIndex: 0, coverage: '60/60分' });
   expect(summarize([2, null, 1, 2]).ties).toBe(2);
 });
 
 it('集計単位をJSTの時刻境界に揃え、最大値・未計測・暫定フラグを正しく集計する', () => {
   const rows = [
-    { unix: 60, count: 2, label: '01/01 09:01' },
-    { unix: 120, count: null, label: '01/01 09:02' },
-    { unix: 300, count: 5, label: '01/01 09:05' },
-    { unix: 360, count: null, label: '01/01 09:06' },
-    { unix: 600, count: null, label: '01/01 09:10' },
+    { unix: 60, count: 2 },
+    { unix: 120, count: null },
+    { unix: 300, count: 5 },
+    { unix: 360, count: null },
+    { unix: 600, count: null },
   ];
   const buckets = bucketAccessRows(rows, 5, 300);
   expect(buckets).toHaveLength(3);
-  expect(buckets[0]).toMatchObject({ startUnix: 60, endUnix: 120, peak: 2, measured: 1, total: 2, hasCurrent: false, label: '01/01 09:01〜09:02' });
-  expect(buckets[1]).toMatchObject({ startUnix: 300, endUnix: 360, peak: 5, measured: 1, total: 2, hasCurrent: true, label: '01/01 09:05〜09:06' });
-  expect(buckets[2]).toMatchObject({ startUnix: 600, endUnix: 600, peak: null, measured: 0, total: 1, hasCurrent: false, label: '01/01 09:10' });
+  expect(buckets[0]).toMatchObject({ startUnix: 60, endUnix: 120, peak: 2, measured: 1, total: 2, hasCurrent: false });
+  expect(formatBucketLabel(buckets[0])).toBe('01/01 09:01〜09:02');
+  expect(buckets[1]).toMatchObject({ startUnix: 300, endUnix: 360, peak: 5, measured: 1, total: 2, hasCurrent: true });
+  expect(formatBucketLabel(buckets[1])).toBe('01/01 09:05〜09:06');
+  expect(buckets[2]).toMatchObject({ startUnix: 600, endUnix: 600, peak: null, measured: 0, total: 1, hasCurrent: false });
+  expect(formatBucketLabel(buckets[2])).toBe('01/01 09:10');
 });
 
 it('1日単位の集計は日本時間0時で区切る', () => {
   const dec31_2359 = jstInputToUnix('2026-12-31T23:59')!;
   const jan01_0000 = jstInputToUnix('2027-01-01T00:00')!;
   const rows = [
-    { unix: dec31_2359, count: 3, label: '12/31 23:59' },
-    { unix: jan01_0000, count: 7, label: '01/01 00:00' },
+    { unix: dec31_2359, count: 3 },
+    { unix: jan01_0000, count: 7 },
   ];
   const buckets = bucketAccessRows(rows, 1440);
   expect(buckets).toHaveLength(2);
@@ -113,4 +149,65 @@ it('縦軸の目盛りは0人と欠測だけでも1人以上の上限を返す',
   expect(accessTicks([null, 2, 15])).toEqual([16, 12, 8, 4, 0]);
   expect(accessTicks([null])).toEqual([1, 0]);
   expect(accessTicks([0])).toEqual([1, 0]);
+});
+
+it('7日間×1分表示でも閉じた表の行を作らず、整形と親再描画時の再集計を抑える', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  const clearAdminSession = vi.fn();
+  const stats = {
+    start_unix: jstInputToUnix('2026-12-24T00:00')!,
+    peaks: Array.from({ length: MAX_HISTORY_MINUTES }, (_, i) => i % 17 === 0 ? null : i % 12),
+  };
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', {
+    setInterval: vi.fn(() => 1),
+    clearInterval: vi.fn(),
+  });
+  vi.spyOn(api, 'adminAccessStats').mockResolvedValue(stats);
+  const formatSpy = vi.spyOn(accessFormatters, 'time');
+
+  try {
+    await act(async () => { render(h(AdminAccessTab, { clearAdminSession }), root); });
+    await flush();
+
+    formatSpy.mockClear();
+    const sevenDaysBtn = findButton(doc.body, '7日間')!;
+    const oneMinuteBtn = findButton(doc.body, '1分')!;
+    await act(async () => {
+      sevenDaysBtn.click();
+      oneMinuteBtn.click();
+    });
+
+    // 7日×1分でも表は閉じているため <tr> は0行、10,080件分の整形は起きない。
+    expect(findElements(doc.body, 'tr')).toHaveLength(0);
+    expect(formatSpy.mock.calls.length).toBeLessThan(1000);
+
+    // 親の無関係な再描画では再整形しない。
+    const callsAfterSwitch = formatSpy.mock.calls.length;
+    await act(async () => { render(h(AdminAccessTab, { clearAdminSession }), root); });
+    expect(formatSpy.mock.calls.length).toBe(callsAfterSwitch);
+
+    // 表を開くと最大 TABLE_PAGE_SIZE 行だけ描画する（ヘッダ行 + 本文行）。
+    const details = findElements(doc.body, 'details')[0];
+    (details as unknown as { open: boolean }).open = true;
+    await act(async () => { details.dispatchToggle(); });
+    const rowsPage0 = findElements(doc.body, 'tbody')[0];
+    expect(rowsPage0.childNodes).toHaveLength(TABLE_PAGE_SIZE);
+
+    // 次のページへ移動しても描画行数は増えず TABLE_PAGE_SIZE 以下に保たれる。
+    const olderBtn = findButton(doc.body, `古い${TABLE_PAGE_SIZE}件 →`)!;
+    await act(async () => { olderBtn.click(); });
+    const rowsPage1 = findElements(doc.body, 'tbody')[0];
+    expect(rowsPage1.childNodes).toHaveLength(TABLE_PAGE_SIZE);
+
+    // 表を閉じると再び行は破棄される。
+    (details as unknown as { open: boolean }).open = false;
+    await act(async () => { details.dispatchToggle(); });
+    expect(findElements(doc.body, 'tr')).toHaveLength(0);
+  } finally {
+    act(() => render(null, root));
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });
