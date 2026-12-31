@@ -124,7 +124,7 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
               <table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
                 <tr><td><kbd>1〜8</kbd></td><td>表示モード切替（1:標準 / 2:勢力色 / 3:重ね塗り層数 / 4:開発度 / 5:中核/同化 / 6:同盟 / 7:保護国 / 8:外交 ※外交は勢力参加時のみ）</td></tr>
                 <tr><td><kbd>N</kbd> / <kbd>G</kbd> / <kbd>K</kbd> / <kbd>Shift+M</kbd></td><td>勢力名表示 / グリッド線 / 中核マスの印 / ミニマップの ON/OFF</td></tr>
-                <tr><td><kbd>Shift+B</kbd> / <kbd>Shift+S</kbd></td><td>国境色表示 / 効果音の ON/OFF 切替</td></tr>
+                <tr><td><kbd>Shift+B</kbd> / <kbd>Shift+S</kbd></td><td>国境色表示（敵対点滅含む） / 効果音の ON/OFF 切替</td></tr>
               </tbody></table>
               <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '8px 0 6px' }}>
                 操作・カメラ
@@ -168,7 +168,7 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
                 <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>前後に1コマ移動（Shift併用で10コマ）</td></tr>
                 <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>先頭 / 末尾</td></tr>
                 <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>再生速度変更（&lt; と &gt; でも変更可能）</td></tr>
-                <tr><td><kbd>L</kbd> / <kbd>N</kbd></td><td>リーダーボード切替 / 勢力名表示切替</td></tr>
+                <tr><td><kbd>L</kbd> / <kbd>N</kbd> / <kbd>Shift+B</kbd></td><td>リーダーボード切替 / 勢力名表示切替 / 国境色表示切替（敵対点滅含む）</td></tr>
                 <tr><td><kbd>1〜4</kbd></td><td>表示モード切替</td></tr>
                 <tr><td><kbd>F</kbd> / <kbd>0</kbd></td><td>全体表示</td></tr>
                 <tr><td><kbd>+</kbd> / <kbd>-</kbd></td><td>拡大 / 縮小</td></tr>
@@ -214,7 +214,7 @@ export function ControlsTab({ season }: { season: SeasonStatus }) {
         <div class="guide-highlights">
           <span><i style={{ background: '#10b981' }} aria-hidden="true">＋</i>空き地を塗る</span>
           {layers > 1 && <span><i style={{ background: '#3b82f6' }} aria-hidden="true">2</i>重ね塗り</span>}
-          <span><i style={{ background: '#ef4444' }} aria-hidden="true">×</i>戦争中の相手領土を奪う（敵対点滅の表示設定がONの場合、戦争中勢力は赤く点滅）</span>
+          <span><i style={{ background: '#ef4444' }} aria-hidden="true">×</i>戦争中の相手領土を奪う（設定 → 国境色を表示 がONの場合、戦争中勢力は赤く点滅。OFFにすると敵対点滅も停止）</span>
           <span><i style={{ background: '#f59e0b' }} aria-hidden="true">？</i>非戦争勢力（要開戦確認）</span>
           <span><i style={{ background: '#94a3b8' }} aria-hidden="true">－</i>操作不可（海域・AP不足・層数上限・隣接不足・保護中・停戦中）</span>
           <span><i style={{ background: '#e2e8f0' }} aria-hidden="true">●</i>勢力全体点滅（注目中・ピン留め中の勢力）</span>
