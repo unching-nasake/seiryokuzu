@@ -595,7 +595,7 @@ async fn distribute_check_only_cancels_late_original_purchase_preventing_double_
     assert_eq!(st_b_rep, StatusCode::OK, "resp={body_b_rep}");
     assert_eq!(body_b_rep, body_b);
 
-    *state.phase_override.write() = None;
+    *state.phase_override.write() = Some(SeasonPhase::Active);
     state.game_rules.write().point_ap_distribution_cost = 15_000;
     let mut h_c = logout_headers("tok_la");
     h_c.insert("x-idempotency-key", HeaderValue::from_static("dist-race-c"));

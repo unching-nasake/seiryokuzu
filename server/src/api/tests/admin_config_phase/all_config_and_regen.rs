@@ -65,6 +65,7 @@ async fn admin_debug_seed_factions_respects_frozen_phase_and_name_max_len() {
 #[tokio::test]
 async fn admin_debug_rechecks_board_and_confirmed_ap_targets_before_writing() {
     let (state, headers, addr) = setup_phase_admin().await;
+    *state.phase_override.write() = Some(SeasonPhase::Active);
     state.ap_config.write().max_ap = 100;
     let uid = insert_test_user(&state.pool, "new_player", "fixture_account").await;
     sqlx::query("UPDATE users SET ap = 20").execute(&state.pool).await.unwrap();

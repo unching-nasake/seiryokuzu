@@ -478,6 +478,7 @@ async fn real_tcp_ws_e2e_legacy_faction_change_sends_rejection_and_close_then_re
     let params = MapGenParams::default_with_seed(1);
     let board = Board::from_terrain(100, 100, &vec![1u8; 100 * 100]);
     let state = Arc::new(AppState::new(test_config(), pool, board, params, 1));
+    *state.phase_override.write() = Some(SeasonPhase::Active);
     let app = axum::Router::new()
         .route("/ws", axum::routing::get(ws_handler))
         .with_state(Arc::clone(&state));
