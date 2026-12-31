@@ -528,6 +528,7 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
                 <div
                   key={bucket.startUnix}
                   title={tooltip}
+                  style={{ flexGrow: bucket.total }}
                   class={bucket.peak === null ? 'access-gap' : bucket.measured < bucket.total ? 'access-partial' : ''}
                 >
                   {bucket.peak !== null && <span style={{ height: `${100 * bucket.peak / ticks[0]}%` }} />}

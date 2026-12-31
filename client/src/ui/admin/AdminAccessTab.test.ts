@@ -264,3 +264,38 @@ it('表示範囲や集計単位を変更しても全保持履歴の共通縦軸�
     vi.unstubAllGlobals();
   }
 });
+
+it('端数バケットのグラフ幅は欠測を含む所属分数に比例する（61分→1:60）', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  const clearAdminSession = vi.fn();
+  const stats = {
+    start_unix: jstInputToUnix('2026-12-31T00:59')!,
+    peaks: Array.from({ length: 61 }, (_, i) => i === 0 ? 5 : (i === 30 ? 10 : null)),
+  };
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', {
+    setInterval: vi.fn(() => 1),
+    clearInterval: vi.fn(),
+  });
+  vi.spyOn(api, 'adminAccessStats').mockResolvedValue(stats);
+
+  try {
+    await act(async () => { render(h(AdminAccessTab, { clearAdminSession }), root); });
+    await flush();
+
+    // 集計単位を 1時間（60分）に切り替え。
+    const unitButtons = findElements(doc.body, 'button').filter(b => b.textContent.trim() === '1時間');
+    await act(async () => { unitButtons[1].click(); });
+
+    const chart = findElements(doc.body, 'div').find(el => el.className.startsWith('access-chart'))!;
+    const bars = chart.childNodes.filter(n => n.nodeType === 1) as FakeEl[];
+    expect(bars).toHaveLength(2);
+    expect((bars[0].style as unknown as Record<string, number>).flexGrow).toBe(1);
+    expect((bars[1].style as unknown as Record<string, number>).flexGrow).toBe(60);
+  } finally {
+    act(() => render(null, root));
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
