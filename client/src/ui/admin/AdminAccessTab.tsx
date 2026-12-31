@@ -271,6 +271,8 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
     }
   }, [selected, end]);
 
+  const ticks = useMemo(() => (stats ? accessTicks(stats.peaks) : []), [stats]);
+
   const derived = useMemo(() => {
     if (!stats) return null;
     const rows = accessWindow(stats, selected, spanMinutes);
@@ -290,7 +292,6 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
       : bucketAccessRows(rows, chartBucket, current);
     const summary = summarize(rows.map(row => row.count));
     const peakUnix = summary.peakIndex >= 0 ? rows[summary.peakIndex].unix : null;
-    const ticks = accessTicks(chartBuckets.map(b => b.peak));
     return {
       first,
       last,
@@ -303,7 +304,6 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
       chartBuckets,
       summary,
       peakUnix,
-      ticks,
       firstLabel: formatAccessTime(first.unix),
       lastLabel: formatAccessTime(last.unix),
       peakLabel: peakUnix === null ? null : formatAccessTime(peakUnix),
@@ -522,15 +522,15 @@ export function AdminAccessTab({ clearAdminSession }: { clearAdminSession: () =>
           )}
 
           <div class="access-plot" aria-hidden="true">
-            <div class="access-scale">{derived.ticks.map(n => <span key={n}>{n}人</span>)}</div>
-            <div class={`access-chart${isDense ? ' is-dense' : ''}`} style={{ backgroundSize: `100% ${100 / (derived.ticks.length - 1)}%` }}>
+            <div class="access-scale">{ticks.map(n => <span key={n}>{n}人</span>)}</div>
+            <div class={`access-chart${isDense ? ' is-dense' : ''}`} style={{ backgroundSize: `100% ${100 / (ticks.length - 1)}%` }}>
               {chartItems.map(({ bucket, tooltip }) => (
                 <div
                   key={bucket.startUnix}
                   title={tooltip}
                   class={bucket.peak === null ? 'access-gap' : bucket.measured < bucket.total ? 'access-partial' : ''}
                 >
-                  {bucket.peak !== null && <span style={{ height: `${100 * bucket.peak / derived.ticks[0]}%` }} />}
+                  {bucket.peak !== null && <span style={{ height: `${100 * bucket.peak / ticks[0]}%` }} />}
                 </div>
               ))}
             </div>

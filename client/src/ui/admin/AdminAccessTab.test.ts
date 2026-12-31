@@ -211,3 +211,56 @@ it('7日間×1分表示でも閉じた表の行を作らず、整形と親再描
     vi.unstubAllGlobals();
   }
 });
+
+it('表示範囲や集計単位を変更しても全保持履歴の共通縦軸を維持する', async () => {
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  const clearAdminSession = vi.fn();
+  const peaks: (number | null)[] = Array(120).fill(null);
+  peaks[10] = 40;
+  peaks[110] = 4;
+  const stats = {
+    start_unix: jstInputToUnix('2026-12-31T00:00')!,
+    peaks,
+  };
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', {
+    setInterval: vi.fn(() => 1),
+    clearInterval: vi.fn(),
+  });
+  vi.spyOn(api, 'adminAccessStats').mockResolvedValue(stats);
+
+  try {
+    await act(async () => { render(h(AdminAccessTab, { clearAdminSession }), root); });
+    await flush();
+
+    const getScaleLabels = () => {
+      const scale = findElements(doc.body, 'div').find(el => el.className === 'access-scale')!;
+      return findElements(scale, 'span').map(s => s.textContent.trim());
+    };
+    const getBarHeights = () => {
+      const chart = findElements(doc.body, 'div').find(el => el.className.startsWith('access-chart'))!;
+      return findElements(chart, 'span').map(s => (s.style as unknown as Record<string, string>).height);
+    };
+
+    // 初期表示（全120分を含む24時間）: 最大40人の共通尺度。
+    expect(getScaleLabels()).toEqual(['40人', '30人', '20人', '10人', '0人']);
+    expect(getBarHeights()).toEqual(['100%', '10%']);
+
+    // 最新1時間（最大4人の区間のみ）に絞っても縦軸は40人基準のまま、棒の高さも10%。
+    await act(async () => { findButton(doc.body, '1時間')!.click(); });
+    expect(getScaleLabels()).toEqual(['40人', '30人', '20人', '10人', '0人']);
+    expect(getBarHeights()).toEqual(['10%']);
+
+    // 集計単位を変更しても縦軸は変化しない。
+    await act(async () => { findButton(doc.body, '1時間')!.click(); });
+    const unitButtons = findElements(doc.body, 'button').filter(b => b.textContent.trim() === '1時間');
+    await act(async () => { unitButtons[1].click(); });
+    expect(getScaleLabels()).toEqual(['40人', '30人', '20人', '10人', '0人']);
+    expect(getBarHeights()).toEqual(['10%']);
+  } finally {
+    act(() => render(null, root));
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
