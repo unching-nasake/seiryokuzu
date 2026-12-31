@@ -139,7 +139,7 @@ export function resolveLiveKeyAction(
       return { type: 'toggleMapOption', option: 'coreMarker' };
     }
   } else {
-    if (lower === 'b') return { type: 'toggleMapOption', option: 'borders' };
+    if (lower === 'b' && !e.repeat) return { type: 'toggleMapOption', option: 'borders' };
     if (lower === 'm') return { type: 'toggleMapOption', option: 'minimap' };
     if (lower === 's') return { type: 'toggleMapOption', option: 'soundMuted' };
   }
@@ -167,7 +167,7 @@ export function resolveLiveKeyAction(
     !ctx.isAbandonEdit &&
     !ctx.isMultiSelectRunning;
 
-  if (!e.shiftKey && lower === 'b' && canUsePaintTools) {
+  if (!e.shiftKey && lower === 'b' && !e.repeat && canUsePaintTools) {
     return { type: 'toggleMultiSelect' };
   }
   if (!e.shiftKey && lower === 'm' && canUsePaintTools) {

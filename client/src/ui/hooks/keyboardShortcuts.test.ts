@@ -216,6 +216,22 @@ describe('resolveLiveKeyAction', () => {
     expect(resolveLiveKeyAction(key('p'), apCtx)).toBeNull();
   });
 
+  it('Shift+B / B のキーリピートを無視し、複数選択中の Shift 先離しでも誤解除しない', () => {
+    const msCtx: LiveKeyContext = { ...BASE_CTX, isMultiSelectActive: true };
+    // Shift+B 初回押下 -> 反復 -> Shift解除後の B 反復 -> B解放 -> 新規の独立した B 押下
+    expect(resolveLiveKeyAction(key('B', { shiftKey: true, repeat: false }), msCtx)).toEqual({
+      type: 'toggleMapOption',
+      option: 'borders',
+    });
+    expect(resolveLiveKeyAction(key('B', { shiftKey: true, repeat: true }), msCtx)).toBeNull();
+    expect(resolveLiveKeyAction(key('b', { shiftKey: false, repeat: true }), msCtx)).toBeNull();
+    expect(resolveLiveKeyAction(key('b', { shiftKey: false, repeat: false }), msCtx)).toEqual({
+      type: 'toggleMultiSelect',
+    });
+    expect(resolveLiveKeyAction(key('B', { shiftKey: true, repeat: true }), BASE_CTX)).toBeNull();
+    expect(resolveLiveKeyAction(key('b', { shiftKey: false, repeat: true }), BASE_CTX)).toBeNull();
+  });
+
   it('Enter のキーリピートでは一括実行・単発確定を無視し、カメラ操作の長押しは維持する', () => {
     const msCtx: LiveKeyContext = { ...BASE_CTX, isMultiSelectActive: true };
     expect(resolveLiveKeyAction(key('Enter', { repeat: false }), msCtx)).toEqual({
