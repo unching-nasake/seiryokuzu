@@ -201,6 +201,7 @@ describe('WebGL コンテキスト喪失・復元失敗時の操作ガード', (
         openFactionModal: vi.fn(),
         openModalByShortcut: vi.fn(),
         toggleTimelapse: vi.fn(),
+        toggleShowBorders: vi.fn(() => true),
         toggleShowCoreMarker: vi.fn(() => true),
         toggleShowFactionNames: vi.fn(() => true),
         toggleShowGrid: vi.fn(() => true),

@@ -493,8 +493,13 @@ describe('TopNavBar 勢力ポイント非表示', () => {
     const findBorderToggle = (node: unknown): ReturnType<typeof asVNode> => {
       const vnode = asVNode(node as Parameters<typeof asVNode>[0]);
       if (!vnode) return null;
-      if (vnode.type === 'label' && textOf(vnode).includes('国境色を表示（敵対点滅含む）')) {
-        return childrenOf(vnode).map(asVNode).find((child) => child?.type === 'input') ?? null;
+      if (vnode.type === 'label') {
+        const labelText = textOf(vnode);
+        if (labelText.includes('国境色を表示')) {
+          expect(labelText).not.toContain('敵対点滅含む');
+          expect(labelText).toContain('(Shift+B)');
+          return childrenOf(vnode).map(asVNode).find((child) => child?.type === 'input') ?? null;
+        }
       }
       for (const child of childrenOf(vnode)) {
         const hit = findBorderToggle(child);

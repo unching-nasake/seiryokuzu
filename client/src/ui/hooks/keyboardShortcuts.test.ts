@@ -81,6 +81,10 @@ describe('resolveLiveKeyAction', () => {
   });
 
   it('マップ表示オプションと効果音のトグルショートカットを解決する', () => {
+    expect(resolveLiveKeyAction(key('B', { shiftKey: true }), BASE_CTX)).toEqual({
+      type: 'toggleMapOption',
+      option: 'borders',
+    });
     expect(resolveLiveKeyAction(key('n'), BASE_CTX)).toEqual({
       type: 'toggleMapOption',
       option: 'factionNames',
@@ -103,7 +107,12 @@ describe('resolveLiveKeyAction', () => {
     });
   });
 
-  it('N/Shift+N や M/Shift+M が競合せず正しく分離される', () => {
+  it('N/Shift+N や M/Shift+M や B/Shift+B が競合せず正しく分離される', () => {
+    expect(resolveLiveKeyAction(key('b'), BASE_CTX)).toEqual({ type: 'toggleMultiSelect' });
+    expect(resolveLiveKeyAction(key('B', { shiftKey: true }), BASE_CTX)).toEqual({
+      type: 'toggleMapOption',
+      option: 'borders',
+    });
     expect(resolveLiveKeyAction(key('n'), BASE_CTX)).toEqual({
       type: 'toggleMapOption',
       option: 'factionNames',

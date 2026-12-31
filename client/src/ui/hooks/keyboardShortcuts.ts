@@ -12,6 +12,7 @@ export type ShortcutModalKind =
   | 'online';
 
 export type MapDisplayOptionKey =
+  | 'borders'
   | 'factionNames'
   | 'grid'
   | 'coreMarker'
@@ -138,6 +139,7 @@ export function resolveLiveKeyAction(
       return { type: 'toggleMapOption', option: 'coreMarker' };
     }
   } else {
+    if (lower === 'b') return { type: 'toggleMapOption', option: 'borders' };
     if (lower === 'm') return { type: 'toggleMapOption', option: 'minimap' };
     if (lower === 's') return { type: 'toggleMapOption', option: 'soundMuted' };
   }

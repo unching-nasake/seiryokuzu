@@ -20,6 +20,7 @@ export interface UseAppViewCallbacksParams {
   cessionConfirm: CessionConfirmState;
   pendingJoinFactionId: number | null;
   timelapseMode: boolean;
+  showBorders: boolean;
   showCoreMarker: boolean;
   showFactionNames: boolean;
   showGrid: boolean;
@@ -36,6 +37,7 @@ export interface UseAppViewCallbacksParams {
   selectedInfoRef: RefBox<HoverInfo | null>;
   fetchServerNotificationsRef: RefBox<(opts?: { force?: boolean }) => Promise<void>>;
   onBrowserNotifClickRef: RefBox<() => void>;
+  setShowBorders: Dispatch<StateUpdater<boolean>>;
   setShowCoreMarker: Dispatch<StateUpdater<boolean>>;
   setShowFactionNames: Dispatch<StateUpdater<boolean>>;
   setShowGrid: Dispatch<StateUpdater<boolean>>;
@@ -66,6 +68,7 @@ export function useAppViewCallbacks({
   cessionConfirm,
   pendingJoinFactionId,
   timelapseMode,
+  showBorders,
   showCoreMarker,
   showFactionNames,
   showGrid,
@@ -82,6 +85,7 @@ export function useAppViewCallbacks({
   selectedInfoRef,
   fetchServerNotificationsRef,
   onBrowserNotifClickRef,
+  setShowBorders,
   setShowCoreMarker,
   setShowFactionNames,
   setShowGrid,
@@ -185,6 +189,12 @@ export function useAppViewCallbacks({
     }
   }, [closeTimelapse, openTimelapse, timelapseMode]);
 
+  const toggleShowBorders = useCallback(() => {
+    const next = !showBorders;
+    setShowBorders(next);
+    return next;
+  }, [setShowBorders, showBorders]);
+
   const toggleShowCoreMarker = useCallback(() => {
     const next = !showCoreMarker;
     setShowCoreMarker(next);
@@ -272,6 +282,7 @@ export function useAppViewCallbacks({
     openNotificationsModal,
     openModalByShortcut,
     toggleTimelapse,
+    toggleShowBorders,
     toggleShowCoreMarker,
     toggleShowFactionNames,
     toggleShowGrid,

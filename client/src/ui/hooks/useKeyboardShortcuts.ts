@@ -89,6 +89,7 @@ export interface UseKeyboardShortcutsParams {
   openFactionModal: () => void;
   openModalByShortcut: (kind: ShortcutModalKind) => void;
   toggleTimelapse: () => void;
+  toggleShowBorders: () => boolean;
   toggleShowCoreMarker: () => boolean;
   toggleShowFactionNames: () => boolean;
   toggleShowGrid: () => boolean;
@@ -207,6 +208,7 @@ export function useKeyboardShortcuts({
   openFactionModal,
   openModalByShortcut,
   toggleTimelapse,
+  toggleShowBorders,
   toggleShowCoreMarker,
   toggleShowFactionNames,
   toggleShowGrid,
@@ -622,7 +624,10 @@ export function useKeyboardShortcuts({
             break;
           case 'toggleMapOption': {
             e.preventDefault();
-            if (liveAction.option === 'factionNames') {
+            if (liveAction.option === 'borders') {
+              const next = toggleShowBorders();
+              if (!mapSettingsOpen) addToast(`国境色表示: ${next ? 'ON' : 'OFF'}`, 'info');
+            } else if (liveAction.option === 'factionNames') {
               const next = toggleShowFactionNames();
               if (!mapSettingsOpen) addToast(`勢力名表示: ${next ? 'ON' : 'OFF'}`, 'info');
             } else if (liveAction.option === 'grid') {
