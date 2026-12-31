@@ -4,14 +4,17 @@ import { Dispatch, StateUpdater, useCallback, useEffect, useMemo, useRef, useSta
 import { api } from '../../shared/api';
 import { spansToCellKeys } from '../../shared/ceasefireTerms';
 import {
+  buildCessionSeaCache,
   canAcceptCession,
   canManageOutgoingCession,
   CessionEditTool,
   CessionSelectionSummary,
   collectAllFactionCellKeys,
   CessionSelectionIndex,
+  countFactionTerritoryAndCores,
   formatAnnexationMembers,
   normalizeCessionDirection,
+  summarizeCessionSelection,
 } from '../../shared/cession';
 import {
   CessionDirection,
@@ -24,7 +27,7 @@ import {
   SeasonPhase,
   UserProfile,
 } from '../../shared/protocol';
-import { geographyRevision, sabLoadSeq, readCachedRawSnapshot, type RawSnapshot, type SharedBoardBuffers } from '../../shared/sab';
+import { geographyRevision, sabLoadSeq, sabTrySnapshotRead, readCachedRawSnapshot, type RawSnapshot, type SharedBoardBuffers } from '../../shared/sab';
 import { playSelectSound } from '../../shared/sound';
 import { AddToastFn, RefBox } from './useNotificationController';
 
@@ -76,6 +79,10 @@ export interface CeasefireCessionPickContext {
   onCancel: () => void;
 }
 
+function readTerrainWord(buf: SharedBoardBuffers): number {
+  return buf.ctrl && buf.ctrl.length >= 4 ? Atomics.load(buf.ctrl, 3) : buf.geographyTerrainRev ?? 0;
+}
+
 // 非共有のフォールバックは元配列を上書きするため、確認時の中核位置を値で保持する。
 export function selectedCoreKeys(cells: Uint8Array, width: number, spans: CessionSpan[]) {
   const keys: number[] = [];
@@ -86,6 +93,60 @@ export function selectedCoreKeys(cells: Uint8Array, width: number, spans: Cessio
     }
   }
   return keys;
+}
+
+type LiveDraftCheckInput = {
+  direction: CessionDirection;
+  targetFactionId: number;
+  mode: CessionMode;
+  spans: CessionSpan[];
+  cellCount: number;
+  coreCount: number;
+  totalCores: number;
+  cores?: number[];
+};
+
+function verifyDraftAgainstLiveBoard(
+  buf: SharedBoardBuffers,
+  seaRegionIds: Uint32Array | null,
+  expectedTerrain: number | undefined,
+  expectedTerrainWord: number,
+  myFactionId: number,
+  draft: LiveDraftCheckInput
+): { status: 'ready'; cores: number[] } | { status: 'changed' | 'pending' } {
+  if (buf.terrainRev !== expectedTerrain || readTerrainWord(buf) !== expectedTerrainWord) {
+    return { status: 'pending' };
+  }
+  const bw = buf.boardWidth;
+  const bh = buf.boardHeight;
+  const isReq = draft.direction === 'request';
+  const subjectFid = isReq ? draft.targetFactionId : myFactionId;
+  const receiver = isReq ? myFactionId : draft.targetFactionId;
+  const selectedKeys = spansToCellKeys(draft.spans, bw, bh);
+  const snap = sabTrySnapshotRead(buf.ctrl, () => {
+    if (readTerrainWord(buf) !== expectedTerrainWord) return { status: 'pending' as const };
+    const totals = countFactionTerritoryAndCores(buf.rawCells, bw, subjectFid, bh);
+    const seaCache = buildCessionSeaCache(buf.rawCells, bw, seaRegionIds, bh);
+    const summary = summarizeCessionSelection(
+      buf.rawCells, bw, selectedKeys, subjectFid, totals, seaCache, bh
+    );
+    if (
+      !summary.adjacentFactionIds.includes(receiver) ||
+      summary.selectedCount !== draft.cellCount ||
+      summary.selectedCoreCount !== draft.coreCount ||
+      summary.totalCores !== draft.totalCores ||
+      summary.isAnnexation !== (draft.mode === 'all') ||
+      summary.wouldLoseAllCoresOnPartial
+    ) {
+      return { status: 'changed' as const };
+    }
+    const cores = selectedCoreKeys(buf.rawCells, bw, draft.spans);
+    if (draft.cores && (cores.length !== draft.cores.length || cores.some((key, i) => key !== draft.cores![i]))) {
+      return { status: 'changed' as const };
+    }
+    return { status: 'ready' as const, cores };
+  });
+  return snap.ok ? snap.value : { status: 'pending' };
 }
 
 export type CessionConfirmState =
@@ -531,11 +592,12 @@ export function useCessionController({
   const cessionGeoState = useCessionGeometry(
     cessionEditActive && boardLoaded && factionId > 0 ? buffersRef.current : null,
     factionId,
-    cessionEditDirection, boardSummarySeq, actionSeq
+    cessionEditDirection, boardSummarySeq, actionSeq,
+    cessionConfirm?.kind === 'propose'
   );
   const indexedGeometry = useRef<typeof cessionGeoState>(null);
   const confirmedGeometry = useRef<{
-    buffer: typeof geometryBuffer; terrain: typeof terrainGeneration; cores: number[]; totalCores: number;
+    buffer: typeof geometryBuffer; terrain: typeof terrainGeneration; terrainWord: number; cores: number[]; totalCores: number;
   } | null>(null);
   useEffect(() => {
     if (!cessionEditActive) indexedGeometry.current = null;
@@ -616,7 +678,12 @@ export function useCessionController({
     if (cessionConfirm?.kind !== 'propose') return 'ready';
     if (!saved) return 'pending';
     if (saved.buffer !== geometryBuffer || saved.terrain !== terrainGeneration) return 'changed';
-    if (!geometryCurrent() || !cessionGeoState || !geometryBuffer) return 'pending';
+    if (!cessionGeoState || !geometryBuffer) return 'pending';
+    if (readTerrainWord(geometryBuffer) !== saved.terrainWord) return 'pending';
+    if (!geometryCurrent()) {
+      // 無関係な手動塗り中はWorker再解析完了を待たず、確認ボタンが永遠に無効になるのを防ぐ。
+      return 'ready';
+    }
     const spans = cessionSelectedSpansRef.current;
     const receiver = isRequest ? factionId : cessionTargetFactionId;
     if (cessionConfirm.targetFactionId !== cessionTargetFactionId ||
@@ -634,7 +701,14 @@ export function useCessionController({
       ? 'ready' : 'changed';
   }, [cessionConfirm, geometryBuffer, terrainGeneration, geometryCurrent, cessionGeoState,
       isRequest, factionId, cessionTargetFactionId, cessionEditDirection, cessionSummary]);
-  const checking = cessionConfirm?.kind === 'propose' && !geometryCurrent();
+  const checking = Boolean(
+    cessionConfirm?.kind === 'propose' &&
+    (!confirmedGeometry.current ||
+      !geometryBuffer ||
+      !cessionGeoState ||
+      confirmedGeometry.current.terrain !== terrainGeneration ||
+      readTerrainWord(geometryBuffer) !== confirmedGeometry.current.terrainWord)
+  );
 
   useEffect(() => {
     requestOverlayRedraw();
@@ -1209,8 +1283,36 @@ export function useCessionController({
   const confirmCessionAction = useCallback(async () => {
     const confirmTarget = cessionConfirm;
     if (!confirmTarget || cessionBusyRef.current) return;
-    const status = confirmationStatus();
-    if (status === 'pending') return;
+    let status = confirmationStatus();
+    if (status === 'ready' && confirmTarget.kind === 'propose' && !geometryCurrent()) {
+      const saved = confirmedGeometry.current;
+      const buf = buffersRef.current;
+      if (!saved || !buf || !cessionGeoState) {
+        status = 'pending';
+      } else {
+        status = verifyDraftAgainstLiveBoard(
+          buf,
+          cessionGeoState.seaCache.seaRegionIds,
+          saved.terrain,
+          saved.terrainWord,
+          stateRef.current.user?.faction_id ?? 0,
+          {
+            direction: confirmTarget.direction,
+            targetFactionId: confirmTarget.targetFactionId,
+            mode: confirmTarget.mode,
+            spans: confirmTarget.spans,
+            cellCount: confirmTarget.cellCount,
+            coreCount: confirmTarget.coreCount,
+            totalCores: saved.totalCores,
+            cores: saved.cores,
+          }
+        ).status;
+      }
+    }
+    if (status === 'pending') {
+      addToast('盤面更新中のため確認できませんでした。再度お試しください', 'info');
+      return;
+    }
     if (status === 'changed') {
       setCessionConfirm(null);
       addToast('領地が変わりました。割譲範囲を再確認してください', 'error');
@@ -1389,11 +1491,14 @@ export function useCessionController({
     }
   }, [
     addToast,
+    buffersRef,
     cessionConfirm,
+    cessionGeoState,
     confirmationStatus,
     closeModal,
     factionMapRef,
     forceRefreshMetadataRef,
+    geometryCurrent,
     openFactionCessionModal,
     requestOverlayRedraw,
     resetCessionState,
@@ -1541,8 +1646,34 @@ export function useCessionController({
       ctx.onCancel();
       return;
     }
-    if (!geometryCurrent() || !cessionSummary.selectedCount) return;
+    if (!cessionSummary.selectedCount || !geometryBuffer || !cessionGeoState) return;
     const spans = [...cessionSelectedSpansRef.current];
+    if (!geometryCurrent()) {
+      const check = verifyDraftAgainstLiveBoard(
+        geometryBuffer,
+        cessionGeoState.seaCache.seaRegionIds,
+        terrainGeneration,
+        readTerrainWord(geometryBuffer),
+        owner.faction_id,
+        {
+          direction: ctx.direction,
+          targetFactionId: ctx.targetFactionId,
+          mode: cessionSummary.isAnnexation ? 'all' : 'partial',
+          spans,
+          cellCount: cessionSummary.selectedCount,
+          coreCount: cessionSummary.selectedCoreCount,
+          totalCores: cessionSummary.totalCores,
+        }
+      );
+      if (check.status === 'pending') {
+        addToast('盤面更新中のため確認できませんでした。再度お試しください', 'info');
+        return;
+      }
+      if (check.status === 'changed') {
+        addToast('領地が変わりました。割譲範囲を再確認してください', 'error');
+        return;
+      }
+    }
     const result: CeasefireCessionPickResult = {
       direction: ctx.direction,
       spans,
@@ -1552,7 +1683,7 @@ export function useCessionController({
     };
     resetCessionState();
     ctx.onConfirm(result);
-  }, [cessionSummary, geometryCurrent, resetCessionState, stateRef]);
+  }, [addToast, cessionGeoState, cessionSummary, geometryBuffer, geometryCurrent, resetCessionState, stateRef, terrainGeneration]);
 
   return {
     cessionEditActive,
@@ -1588,14 +1719,47 @@ export function useCessionController({
     cessionFeedback,
     mapCessionFeedback: modal ? null : cessionFeedback,
     cessionBusyRef,
-    cessionConfirm: checking ? { ...cessionConfirm, checking } : cessionConfirm,
+    cessionConfirm: checking && cessionConfirm?.kind === 'propose'
+      ? { ...cessionConfirm, checking }
+      : cessionConfirm,
     openCessionProposeConfirm: (draft: Omit<Extract<CessionConfirmState, { kind: 'propose' }>, 'owner'>) => {
       const owner = draftOwner.current;
       if (!owner || !sameCessionViewer(owner, stateRef.current.user)) return;
-      if (!geometryCurrent() || !geometryBuffer || !cessionGeoState) return;
+      if (!geometryBuffer || !cessionGeoState) return;
+      const terrainWord = readTerrainWord(geometryBuffer);
+      let cores: number[];
+      if (!geometryCurrent()) {
+        const check = verifyDraftAgainstLiveBoard(
+          geometryBuffer,
+          cessionGeoState.seaCache.seaRegionIds,
+          terrainGeneration,
+          terrainWord,
+          owner.faction_id,
+          {
+            direction: draft.direction,
+            targetFactionId: draft.targetFactionId,
+            mode: draft.mode,
+            spans: draft.spans,
+            cellCount: draft.cellCount,
+            coreCount: draft.coreCount,
+            totalCores: cessionSummary.totalCores,
+          }
+        );
+        if (check.status !== 'ready') {
+          if (check.status === 'pending') {
+            addToast('盤面更新中のため確認できませんでした。再度お試しください', 'info');
+          } else {
+            addToast('領地が変わりました。割譲範囲を再確認してください', 'error');
+          }
+          return;
+        }
+        cores = check.cores;
+      } else {
+        cores = selectedCoreKeys(cessionGeoState.cells, geometryBuffer.boardWidth, draft.spans);
+      }
       confirmedGeometry.current = {
-        buffer: geometryBuffer, terrain: terrainGeneration, totalCores: cessionSummary.totalCores,
-        cores: selectedCoreKeys(cessionGeoState.cells, geometryBuffer.boardWidth, draft.spans),
+        buffer: geometryBuffer, terrain: terrainGeneration, terrainWord, totalCores: cessionSummary.totalCores,
+        cores,
       };
       setCessionConfirm({ ...draft, owner, spans: draft.spans.map(([y, l, r]) => [y, l, r]) });
     },

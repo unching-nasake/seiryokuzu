@@ -7,13 +7,16 @@ type Result = ReturnType<typeof analyzeCession>;
 
 export function useCessionGeometry(
   buf: SharedBoardBuffers | null, faction: number,
-  direction: CessionDirection, summarySeq: number, actionSeq: number
+  direction: CessionDirection, summarySeq: number, actionSeq: number,
+  urgent = false
 ) {
   const terrain = useMemo(() => ({ buf }),
     [buf, buf?.terrainRev, buf?.boardWidth, buf?.boardHeight]);
   const key = useMemo(() => ({ terrain, faction, direction }), [terrain, faction, direction]);
   const [snapshot, setSnapshot] = useState<{ key: typeof key; result: Result; fallback: boolean } | null>(null);
-  const refresh = useRef<((request: typeof key) => void) | null>(null);
+  const urgentRef = useRef(urgent);
+  urgentRef.current = urgent;
+  const refresh = useRef<((request: typeof key, accelerate?: boolean) => void) | null>(null);
 
   useEffect(() => {
     if (!buf) {
@@ -25,7 +28,8 @@ export function useCessionGeometry(
     const terrainRev = () => ctrl && ctrl.length >= 4 ? Atomics.load(ctrl, 3) : buf.geographyTerrainRev ?? 0;
     let sentTerrain = terrainRev();
     let retries = 0;
-    const retryDelay = () => Math.min(1000, 16 * 2 ** Math.min(6, retries++));
+    const retryDelay = () => Math.min(urgentRef.current ? 128 : 1000, 16 * 2 ** Math.min(6, retries++));
+    const cooldownMs = () => urgentRef.current ? 100 : 1000;
     let completed: { key: typeof key; rev: number } | undefined;
     let sentRev: number | undefined;
     let latest = key;
@@ -50,7 +54,7 @@ export function useCessionGeometry(
     let closed = false;
     let next = 0;
     // 更新中の再要求は一つにまとめる。選択変更だけでは再計算しない。
-    function schedule(request = latest) {
+    function schedule(request = latest, accelerate = false) {
       if (closed) return;
       if (latest !== request) {
         latest = request;
@@ -58,6 +62,10 @@ export function useCessionGeometry(
         timer = undefined;
         next = 0;
         retries = 0;
+      } else if (accelerate && !running) {
+        clearTimeout(timer);
+        timer = undefined;
+        next = Math.min(next, Date.now());
       }
       if (running) { pending = true; return; }
       if (timer !== undefined) return;
@@ -71,7 +79,7 @@ export function useCessionGeometry(
         sentRev = revision();
         if (completed?.key === latest && sentRev === completed.rev) return;
         running = true;
-        next = Date.now() + 1000;
+        next = Date.now() + cooldownMs();
         sent = latest;
         if (worker) worker.postMessage(input());
         else finish(analyzeCession(input(), regions));
@@ -119,7 +127,7 @@ export function useCessionGeometry(
       worker?.terminate();
     };
   }, [terrain]);
-  useEffect(() => refresh.current?.(key), [key, summarySeq, actionSeq]);
+  useEffect(() => refresh.current?.(key, urgent), [key, summarySeq, actionSeq, urgent]);
   // 非共有フォールバックでは同じ配列が上書きされる。再集計まで旧版の合計と混ぜない。
   if (buf && !buf.ctrl && snapshot?.fallback && snapshot.result?.rev !== (buf.geographyRev ?? buf.fallbackRev ?? 0)) return null;
   return snapshot?.key === key ? snapshot.result : null;

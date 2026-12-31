@@ -192,21 +192,60 @@ function prepareOffer() {
 }
 
 it.each([[99, 30, 1], [0, 30, 0], [1, 30, 0], [10, 30, 0]])(
-  '再解析中は保留し変更マス%dに応じて送信する', async (key, owner, sends) => {
+  '再解析前でもライブ盤面を検証し変更マス%dに応じて送信する', async (key, owner, sends) => {
     const { buffer, render, refresh } = prepareOffer();
     const spy = vi.spyOn(api, 'proposeCession').mockResolvedValue({ mode: 'partial', cell_count: 1 } as never);
     try {
       buffer.geographyRev++;
       buffer.rawCells[key * 8 + 4] = owner;
       const pending = render().ctrl;
-      expect(pending.cessionConfirm).toMatchObject({ checking: true });
+      expect(pending.cessionConfirm?.kind === 'propose' && pending.cessionConfirm.checking).toBeFalsy();
       await pending.confirmCessionAction();
-      expect(spy).not.toHaveBeenCalled();
-      refresh();
-      await render().ctrl.confirmCessionAction();
       expect(spy).toHaveBeenCalledTimes(sends);
+      if (sends === 0) {
+        refresh();
+        await render().ctrl.confirmCessionAction();
+        expect(spy).toHaveBeenCalledTimes(0);
+      }
     } finally { spy.mockRestore(); analysis = null; }
   });
+
+it('地形変更中は再解析完了まで確認を保留する', async () => {
+  const { buffer, render } = prepareOffer();
+  const spy = vi.spyOn(api, 'proposeCession').mockResolvedValue({ mode: 'partial', cell_count: 1 } as never);
+  try {
+    (buffer as { geographyTerrainRev?: number }).geographyTerrainRev = 1;
+    const pending = render().ctrl;
+    expect(pending.cessionConfirm).toMatchObject({ checking: true });
+    await pending.confirmCessionAction();
+    expect(spy).not.toHaveBeenCalled();
+  } finally { spy.mockRestore(); analysis = null; }
+});
+
+it('無関係な手動塗りの直後でも確認モーダルを開ける', () => {
+  const rawCells = new Uint8Array(100 * 8);
+  for (let i = 0; i < 100; i++) rawCells[i * 8] = 1;
+  rawCells[4] = 10;
+  rawCells[12] = 20;
+  rawCells[84] = 10;
+  rawCells[83] = 1;
+  const buffer = { rawCells, boardWidth: 10, boardHeight: 10, geographyRev: 1, ctrl: null };
+  analysis = analyzeCession({ ...buffer, ctrl: undefined, faction: 10, direction: 'offer', rev: buffer.geographyRev } as never);
+  try {
+    const { ctrl } = setupCessionController(false, buffer);
+    ctrl.startCessionEdit();
+    ctrl.setCessionTargetFactionId(20);
+    ctrl.syncCessionSelectedKeys(new Set([0]));
+    buffer.geographyRev++;
+    buffer.rawCells[99 * 8 + 4] = 30;
+    const next = setupCessionController(true, buffer).ctrl;
+    next.openCessionProposeConfirm({
+      kind: 'propose', direction: 'offer', mode: 'partial',
+      cellCount: 1, coreCount: 0, targetFactionId: 20, annexationMembers: null, spans: [[0, 0, 0]],
+    });
+    expect(setupCessionController(true, buffer).ctrl.cessionConfirm).toMatchObject({ kind: 'propose', targetFactionId: 20 });
+  } finally { analysis = null; }
+});
 
 it.each([
   ['accept', false], ['accept', true], ['propose', false], ['propose', true],

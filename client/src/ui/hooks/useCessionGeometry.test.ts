@@ -264,3 +264,44 @@ it('R1(非隣接)の遅れたWorker応答がR2(隣接回復)後に届いても�
   vi.advanceTimersByTime(2000);
   expect(w.postMessage).toHaveBeenCalledTimes(5);
 });
+
+it('urgent 指定時はクールダウンを待たずに再解析を開始する', ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  const doc = new FakeDocument();
+  const root = doc.body as unknown as Element;
+  vi.stubGlobal('document', doc);
+  const workers: TestWorker[] = [];
+  class TestWorker {
+    constructor() { workers.push(this); }
+    postMessage = vi.fn();
+    terminate = vi.fn();
+    onmessage!: (event: { data: ReturnType<typeof analyzeCession> }) => void;
+  }
+  vi.stubGlobal('Worker', TestWorker);
+  onTestFinished(() => {
+    render(null, root);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const buf = createBoardBuffers(2, 1);
+  const result = analyzeCession({ ...buf, faction: 1, direction: 'offer', rev: 0 });
+  function Host({ seq, urgent }: { seq: number; urgent: boolean }) {
+    useCessionGeometry(buf, 1, 'offer', seq, 0, urgent);
+    return null;
+  }
+  act(() => render(h(Host, { seq: 1, urgent: false }), root));
+  vi.advanceTimersByTime(0);
+  const w = workers[0];
+  act(() => w.onmessage({ data: result }));
+  expect(w.postMessage).toHaveBeenCalledTimes(1);
+
+  if (buf.ctrl) Atomics.add(buf.ctrl, 0, 2);
+  else buf.fallbackRev = (buf.fallbackRev ?? 0) + 1;
+  act(() => render(h(Host, { seq: 2, urgent: false }), root));
+  vi.advanceTimersByTime(50);
+  expect(w.postMessage).toHaveBeenCalledTimes(1);
+
+  act(() => render(h(Host, { seq: 2, urgent: true }), root));
+  vi.advanceTimersByTime(0);
+  expect(w.postMessage).toHaveBeenCalledTimes(2);
+});
