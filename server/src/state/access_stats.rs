@@ -2,7 +2,7 @@ use super::AppState;
 use chrono::Utc;
 use std::collections::VecDeque;
 
-const MINUTES: usize = 24 * 60;
+const MINUTES: usize = 7 * 24 * 60;
 
 pub(super) struct AccessStats {
     minute: i64,

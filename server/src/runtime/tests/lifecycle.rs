@@ -193,18 +193,27 @@ async fn drive_server_triggers_shutdown_when_bg_task_exits_unexpectedly() {
     assert!(serve_completed.load(Ordering::Acquire));
 }
 #[tokio::test]
-async fn account_peaks_survive_restart_with_gaps_and_expire_after_one_day() {
+async fn account_peaks_survive_restart_with_gaps_and_expire_after_seven_days() {
     let pool = db::init_memory_db().await.unwrap();
-    let new_state = || AppState::new(
-        test_config_with_origins(vec![]), pool.clone(),
-        Board::from_terrain(100, 100, &vec![1u8; 100 * 100]),
-        MapGenParams::default_with_seed(1), 1,
-    );
-    let now = Utc::now().timestamp() / 60;
-    sqlx::query("INSERT INTO account_access_stats VALUES (?, 99), (?, 4), (?, 0)")
-        .bind(now - 1440).bind(now - 4).bind(now - 2)
+    let base_minute: i64 = 30_000_000;
+    let new_state = |minute: i64| {
+        let state = AppState::new(
+            test_config_with_origins(vec![]), pool.clone(),
+            Board::from_terrain(100, 100, &vec![1u8; 100 * 100]),
+            MapGenParams::default_with_seed(1), 1,
+        );
+        state.access_minute_override.store(minute, Ordering::Relaxed);
+        state
+    };
+    sqlx::query("INSERT INTO account_access_stats VALUES (?, 99), (?, 12), (?, 13), (?, 4), (?, 0)")
+        .bind(base_minute - 10_080)
+        .bind(base_minute - 10_079)
+        .bind(base_minute - 10_078)
+        .bind(base_minute - 4)
+        .bind(base_minute - 2)
         .execute(&pool).await.unwrap();
-    let state = new_state();
+
+    let state = new_state(base_minute);
     state.restore_access_stats().await.unwrap();
     state.record_account_presence(state.map_generation.load(Ordering::Acquire), true);
     state.flush_access_stats().await.unwrap();
@@ -212,19 +221,45 @@ async fn account_peaks_survive_restart_with_gaps_and_expire_after_one_day() {
     state.flush_access_stats().await.unwrap();
     drop(state);
 
-    let restarted = new_state();
+    let restarted = new_state(base_minute);
     restarted.restore_access_stats().await.unwrap();
     restarted.record_account_presence(restarted.map_generation.load(Ordering::Acquire), true);
     restarted.flush_access_stats().await.unwrap();
     let (start, peaks) = restarted.account_access_stats();
-    assert_eq!(start, (now - 4) * 60);
-    assert_eq!(&peaks[..4], &[Some(4), None, Some(0), None]);
-    assert!(peaks[4..].contains(&Some(2)));
-    let rows: (i64, i64) = sqlx::query_as(
-        "SELECT MIN(unix_minute), MAX(CASE WHEN unix_minute >= ? THEN peak END) FROM account_access_stats",
-    ).bind(now).fetch_one(&pool).await.unwrap();
-    assert_eq!(rows.0, now - 4);
-    assert_eq!(rows.1, 2);
+    assert_eq!(peaks.len(), 10_080);
+    assert_eq!(start, (base_minute - 10_079) * 60);
+    assert_eq!(peaks[0], Some(12));
+    assert_eq!(peaks[1], Some(13));
+    assert_eq!(peaks[2], None);
+    assert_eq!(&peaks[10_075..10_079], &[Some(4), None, Some(0), None]);
+    assert_eq!(peaks[10_079], Some(2));
+    let rows: (i64, i64, i64) = sqlx::query_as(
+        "SELECT MIN(unix_minute),
+                SUM(CASE WHEN unix_minute = ? THEN 1 ELSE 0 END),
+                MAX(CASE WHEN unix_minute = ? THEN peak END)
+         FROM account_access_stats",
+    )
+    .bind(base_minute - 10_080)
+    .bind(base_minute)
+    .fetch_one(&pool).await.unwrap();
+    assert_eq!(rows, (base_minute - 10_079, 0, 2));
+
+    // 1分進めると、それまで最古だった n-10079 が失効し n-10078 が先頭になる。
+    restarted.access_minute_override.store(base_minute + 1, Ordering::Relaxed);
+    restarted.flush_access_stats().await.unwrap();
+    let (start_next, peaks_next) = restarted.account_access_stats();
+    assert_eq!(peaks_next.len(), 10_080);
+    assert_eq!(start_next, (base_minute - 10_078) * 60);
+    assert_eq!(peaks_next[0], Some(13));
+    assert_eq!(peaks_next[1], None);
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT MIN(unix_minute),
+                SUM(CASE WHEN unix_minute <= ? THEN 1 ELSE 0 END)
+         FROM account_access_stats",
+    )
+    .bind(base_minute - 10_079)
+    .fetch_one(&pool).await.unwrap();
+    assert_eq!(after, (base_minute - 10_078, 0));
 }
 #[tokio::test]
 async fn serve_and_shutdown_flushes_dirty_chunks_and_closes_pool_cleanly() {
