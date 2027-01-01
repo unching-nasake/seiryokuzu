@@ -372,7 +372,26 @@ export class BoardGLRenderer {
     return { width: this.cachedCssWidth, height: this.cachedCssHeight };
   }
 
+  private recoveryPending = false;
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
+
+  private watchRecovery(pending: boolean): void {
+    clearTimeout(this.recoveryTimer);
+    this.recoveryPending = pending;
+    if (!pending || document.hidden) return;
+    // 復元通知が遅れて届いた場合はそのまま復旧できるよう、案内だけを切り替える。
+    this.recoveryTimer = setTimeout(() => {
+      if (document.hidden) return;
+      this.recoveryPending = false;
+      const phase = this.contextLost ? 'webglcontextrestored' : this.restorePhase;
+      const error = new Error('マップ描画の復旧待ちが15秒を超えました: ' + phase);
+      console.warn('[BoardGLRenderer]', error);
+      this.onContextRestoreFailed?.(error);
+    }, 15000);
+  }
+
   private handleVisibilityChange = (): void => {
+    if (this.recoveryPending) this.watchRecovery(true);
     if (!document.hidden && !this.disposed && !this.contextLost) {
       this.requestRender();
     }
@@ -414,6 +433,12 @@ export class BoardGLRenderer {
     if (this.disposed) return;
     this.contextLost = true;
     this.restorePhase = 'idle';
+    this.watchRecovery(true);
+    console.warn('[BoardGLRenderer] WebGL コンテキスト喪失', {
+      width: this.canvas.width, height: this.canvas.height,
+      boardWidth: this.boardWidth, boardHeight: this.boardHeight,
+      mode: this.overlayMode, hidden: document.hidden,
+    });
     // コンテキストロスト中は保留中のテクスチャアップロードを破棄する
     this.pendingUpload = null;
     this.pendingDirtyRects = [];
@@ -446,24 +471,14 @@ export class BoardGLRenderer {
       }
       this.resize();
     } catch (err) {
-      this.contextLost = true;
-      this.restorePhase = 'idle';
-      console.error('[BoardGLRenderer] WebGL コンテキスト復元に失敗しました:', err);
-      try {
-        this.onContextRestoreFailed?.(err);
-      } catch (cbErr) {
-        console.error(
-          '[BoardGLRenderer] コンテキスト復元失敗コールバックでエラーが発生しました:',
-          cbErr
-        );
-      }
+      this.failContextRecovery('[BoardGLRenderer] WebGL コンテキスト復元に失敗しました:', err);
       return;
     }
     // 外部コールバックで最新盤面・メタデータを再転送してから描画を予約する
     try {
       this.onContextRestored?.();
     } catch (err) {
-      console.error('[BoardGLRenderer] コンテキスト復元コールバックでエラーが発生しました:', err);
+      this.failContextRecovery('[BoardGLRenderer] コンテキスト復元コールバックでエラーが発生しました:', err);
     }
     if (!this.contextLost && !this.disposed) {
       this.requestRender();
@@ -820,6 +835,7 @@ export class BoardGLRenderer {
   }
 
   private failContextRecovery(logPrefix: string, err: unknown): void {
+    this.watchRecovery(false);
     this.contextLost = true;
     this.restorePhase = 'idle';
     this.pendingUpload = null;
@@ -1860,6 +1876,7 @@ export class BoardGLRenderer {
           }
           if (drawn && revision === this.boardRevision && this.restorePhase === 'awaiting_render' && !this.hasPendingBoardUpload) {
             this.restorePhase = 'idle';
+            this.watchRecovery(false);
             notifyRestoreRendered = true;
           }
         }
@@ -2054,6 +2071,7 @@ export class BoardGLRenderer {
   }
 
   public dispose(): void {
+    this.watchRecovery(false);
     this.disposed = true;
     this.rafRunning = false;
     cancelAnimationFrame(this.rafId);

@@ -956,6 +956,36 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it('復旧待ちの超過を一度通知し、遅れて復元された場合も再描画できる', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { canvas, emit } = createMockCanvas(createMockGl().gl);
+    const renderer = new BoardGLRenderer(canvas, 4);
+    const failed = vi.fn();
+    const rendered = vi.fn();
+    renderer.onContextRestoreFailed = failed;
+    renderer.onContextRestoreRendered = rendered;
+    renderer.onContextRestored = () => renderer.uploadFullBoard(new Uint8Array(64), 4);
+    try {
+      emit('webglcontextlost');
+      vi.advanceTimersByTime(15000);
+      expect(failed).toHaveBeenCalledTimes(1);
+      emit('webglcontextrestored');
+      flushFrames(16);
+      expect(rendered).toHaveBeenCalledOnce();
+      emit('webglcontextlost');
+      emit('webglcontextrestored');
+      flushFrames(32);
+      vi.advanceTimersByTime(15000);
+      expect(failed).toHaveBeenCalledTimes(1);
+      renderer.onContextRestored = () => { throw new Error('転送失敗'); };
+      emit('webglcontextlost');
+      emit('webglcontextrestored');
+      expect(failed).toHaveBeenCalledTimes(2);
+    } finally {
+      renderer.dispose();
+      vi.useRealTimers();
+    }
+  });
   it('webglcontextlost / webglcontextrestored / 復元失敗 / dispose を正しく処理する', () => {
     const mock = createMockGl();
     const { canvas, emit, listeners } = createMockCanvas(mock.gl);
