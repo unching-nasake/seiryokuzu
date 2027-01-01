@@ -823,6 +823,56 @@ describe('BoardGLRenderer', () => {
     renderer.dispose();
   });
 
+  it.each(['戦争', '旧中核'])('画面外の%sでは停止し、移動と差分で再開する', kind => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    const renderer = new BoardGLRenderer(canvas, 2048, 2048);
+    const gpu = new Uint8Array(2048 * 2048 * 4);
+    const mark = (pos: number) => {
+      const offset = (pos * 2048 + pos) * 4;
+      if (kind === '戦争') gpu[offset + 2] = 2;
+      else gpu[offset + 1] = 7 << 4;
+    };
+    mark(50);
+    renderer.uploadFullBoard(gpu, 2048, undefined, 2048);
+    if (kind === '戦争') {
+      renderer.updateFactionMetadata([{ id: 2, color_id: 2 } as never], 1, new Set([2]));
+    } else renderer.overlayMode = 3;
+    renderer.focusOn(500, 500, 4);
+    flushFrames();
+    expect(rafQueue).toHaveLength(0);
+    renderer.focusOn(50, 50, 20);
+    flushFrames(16);
+    expect(rafQueue).toHaveLength(1);
+    renderer.focusOn(500, 500, 4);
+    flushFrames(32);
+    expect(rafQueue).toHaveLength(0);
+    mark(500);
+    renderer.uploadDirtyRect(gpu, 500, 500, 500, 500);
+    flushFrames(48);
+    expect(rafQueue).toHaveLength(1);
+    gpu.fill(0, (500 * 2048 + 500) * 4, (500 * 2048 + 501) * 4);
+    renderer.uploadDirtyRect(gpu, 500, 500, 500, 500);
+    flushFrames(64);
+    expect(rafQueue).toHaveLength(0);
+    renderer.dispose();
+  });
+  it('共有盤面で表示中の敵が変われば空区画の判定を更新する', () => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    const renderer = new BoardGLRenderer(canvas, 256, 128);
+    const gpu = new Uint8Array(256 * 128 * 4);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    gpu[(50 * 256 + 50) * 4 + 2] = 3;
+    const factions = [2, 3].map(id => ({ id, color_id: id } as never));
+    renderer.uploadFullBoard(gpu, 256, ctrl, 128);
+    renderer.focusOn(50, 50, 4);
+    renderer.updateFactionMetadata(factions, 1, new Set([2]));
+    flushFrames();
+    expect(rafQueue).toHaveLength(0);
+    renderer.updateFactionMetadata(factions, 1, new Set([3]));
+    flushFrames(16);
+    expect(rafQueue).toHaveLength(1);
+    renderer.dispose();
+  });
   it('画面外の選択は消去後に停止し、再入場で点滅する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 1000, 500);

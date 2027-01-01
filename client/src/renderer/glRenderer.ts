@@ -1645,6 +1645,8 @@ export class BoardGLRenderer {
       const uploaded = new Uint32Array(last.buffer);
       for (const id of changed) uploaded[id] = words[id];
     }
+    this.emptyPulseTiles.clear();
+    this.pulseView = undefined;
     this.appliedDiplomacy = applied;
     this.requestRender();
   }
@@ -1737,6 +1739,8 @@ export class BoardGLRenderer {
 
   /** 事前計算済みの旧中核有無があれば全走査を省き、なければ集合を再構築する */
   private applyOldCoreState(uploadData: Uint8Array, knownHasOldCore?: boolean): void {
+    this.emptyPulseTiles.clear();
+    this.pulseView = undefined;
     if (knownHasOldCore !== undefined) {
       this.knownHasOldCore = knownHasOldCore;
       this.oldCoreCells.clear();
@@ -1767,6 +1771,14 @@ export class BoardGLRenderer {
     srcStrideCells: number,
     dataBaseOffset: number
   ): void {
+    this.pulseView = undefined;
+    if (this.emptyPulseTiles.size) {
+      for (let y = minY >> 5; y <= (minY + height - 1) >> 5; y++) {
+        for (let x = minX >> 5; x <= (minX + width - 1) >> 5; x++) {
+          this.emptyPulseTiles.delete((y << 16) | x);
+        }
+      }
+    }
     for (let row = 0; row < height; row++) {
       const boardRow = (minY + row) * this.boardWidth + minX;
       let byteOff = dataBaseOffset + row * srcStrideCells * 4;
@@ -1790,6 +1802,62 @@ export class BoardGLRenderer {
       this._selectedY + 1 > v.minY && this._selectedY < v.maxY;
   }
 
+  // 点滅対象のない32×32区画を記録し、パンや部分更新のたびに全セルを調べない。
+  private readonly emptyPulseTiles = new Set<number>();
+  private pulseView?: { version: number; visible: boolean };
+  private pulseMask = 0;
+
+  private pulseVisible(core: boolean, war: boolean): boolean {
+    if (!core && !war) return false;
+    const gpu = this.committedGpu;
+    const ctrl = this.committedCtrl;
+    const meta = this.lastUploadedFactionMeta;
+    if (!gpu || !meta || gpu.length !== this.boardWidth * this.boardHeight * 4) return true;
+    const mask = Number(core) + 2 * Number(war);
+    if (mask !== this.pulseMask) {
+      this.pulseMask = mask;
+      this.emptyPulseTiles.clear();
+      this.pulseView = undefined;
+    }
+    if (this.pulseView?.version === this.cameraVersion) return this.pulseView.visible;
+    const v = this.getViewportBounds();
+    const left = Math.max(0, Math.floor(v.minX));
+    const top = Math.max(0, Math.floor(v.minY));
+    const right = Math.min(this.boardWidth, Math.ceil(v.maxX));
+    const bottom = Math.min(this.boardHeight, Math.ceil(v.maxY));
+    // 全景では既存の全体判定を利用し、再生フレームごとの再走査を避ける。
+    if (!left && !top && right === this.boardWidth && bottom === this.boardHeight) return true;
+    if (ctrl && sabLoadSeq(ctrl) !== this.lastCommittedSabSeq) return true;
+    let visible = false;
+    scan: for (let y = top & ~31; y < bottom; y += 32) {
+      for (let x = left & ~31; x < right; x += 32) {
+        const key = ((y >> 5) << 16) | (x >> 5);
+        if (this.emptyPulseTiles.has(key)) continue;
+        const endX = Math.min(right, x + 32);
+        const endY = Math.min(bottom, y + 32);
+        for (let row = Math.max(top, y); row < endY; row++) {
+          for (let col = Math.max(left, x); col < endX; col++) {
+            const i = (row * this.boardWidth + col) * 4;
+            if ((core && isPackedOldCoreCell(gpu, i)) ||
+                (war && meta[(gpu[i + 2] | (gpu[i + 3] << 8)) * 4] === 2)) {
+              visible = true;
+              break scan;
+            }
+          }
+        }
+        if (x >= left && y >= top && endX === x + 32 && endY === y + 32) {
+          this.emptyPulseTiles.add(key);
+        }
+      }
+    }
+    // 共有盤面の更新と競合した場合は停止を見送り、確定後に再判定する。
+    if (ctrl && sabLoadSeq(ctrl) !== this.lastCommittedSabSeq) {
+      this.emptyPulseTiles.clear();
+      return true;
+    }
+    this.pulseView = { version: this.cameraVersion, visible };
+    return visible;
+  }
   private needsContinuousAnimation(): boolean {
     if (
       this.pendingUpload !== null ||
@@ -1804,10 +1872,12 @@ export class BoardGLRenderer {
       this.knownHasOldCore !== null ? this.knownHasOldCore : this.oldCoreCells.size > 0;
     return (
       this.waveA > 0 ||
-      (this._overlayMode === 3 && hasOldCore) ||
-      (this._showBorders && this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6) ||
       this._highlightFactionId > 0 ||
-      this.selectedCellVisible()
+      this.selectedCellVisible() ||
+      this.pulseVisible(
+        this._overlayMode === 3 && hasOldCore,
+        this._showBorders && this.hasWarFactions && this._overlayMode !== 4 && this._overlayMode !== 6
+      )
     );
   }
 
