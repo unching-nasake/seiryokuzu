@@ -735,9 +735,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       renderer.requestRender();
     });
 
-    let pendingRestoreRender = false;
     renderer.onContextLost = () => {
-      pendingRestoreRender = false;
       setGlPlaybackReady?.(false);
       glContextStatusRef.current = 'lost';
       if (glContextLossSeqRef) glContextLossSeqRef.current += 1;
@@ -749,7 +747,6 @@ export function useGameWorkers(params: UseGameWorkersParams) {
     };
 
     renderer.onContextRestoreFailed = () => {
-      pendingRestoreRender = false;
       setGlPlaybackReady?.(false);
       glContextStatusRef.current = 'failed';
       if (glContextLossSeqRef) glContextLossSeqRef.current += 1;
@@ -815,12 +812,12 @@ export function useGameWorkers(params: UseGameWorkersParams) {
           ? buildFactionNamesMap(timelapseFactionsRef.current, tlFrameId)
           : buildFactionNamesMap(liveFactionsRef.current),
       });
-      pendingRestoreRender = true;
       renderer.requestRender();
       labelDirtyRef.current = true;
     };
 
     renderer.onContextRestoreRendered = () => {
+      setGlPlaybackReady?.(true);
       glContextStatusRef.current = 'ok';
       setGlContextStatus('ok');
     };
@@ -879,15 +876,6 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       supplyCutAbandonTicksRef,
       encirclementVersionRef,
     });
-    const baseAfterRender = renderer.onAfterRender;
-    renderer.onAfterRender = () => {
-      if (pendingRestoreRender) {
-        pendingRestoreRender = false;
-        setGlPlaybackReady?.(true);
-      }
-      baseAfterRender?.();
-    };
-
     const encSync = encirclementSyncRef.current!;
     let netWorker: Worker | null = null;
     let logicWorker: Worker | null = null;
@@ -956,6 +944,7 @@ export function useGameWorkers(params: UseGameWorkersParams) {
       renderer.onContextLost = undefined;
       renderer.onContextRestoreFailed = undefined;
       renderer.onContextRestored = undefined;
+      renderer.onContextRestoreRendered = undefined;
       renderer.onAfterRender = undefined;
       renderer.hasExternalAnimation = undefined;
       if (netWorker) {

@@ -534,6 +534,27 @@ describe('useGameWorkers Worker 起動失敗と解放', () => {
     return { doc, fakeWindow, workers, winListeners, docListeners };
   }
 
+  it('復旧待ちの期限後も盤面描画が完了したら再生可能に戻す', () => {
+    const { doc } = setupDomAndWorkerMock(url => ({
+      url, onmessage: null, onerror: null, postMessage: vi.fn(), terminate: vi.fn(),
+    }));
+    const container = doc.body as unknown as Element;
+    const ready = vi.fn();
+    const params = createUseGameWorkersTestParams({ setGlPlaybackReady: ready });
+    function Host() { useGameWorkers(params); return null; }
+    try {
+      act(() => render(h(Host, {}), container));
+      const renderer = params.rendererRef.current!;
+      act(() => renderer.onContextLost?.());
+      act(() => renderer.onContextRestoreFailed?.(new Error('timeout')));
+      expect(ready).toHaveBeenLastCalledWith(false);
+      act(() => renderer.onContextRestoreRendered?.());
+      expect(ready).toHaveBeenLastCalledWith(true);
+    } finally {
+      act(() => render(null, container));
+      vi.unstubAllGlobals();
+    }
+  });
   it.each(['http', 'ws', 'lost'])('包囲の成立と陥落間近のFX・SEは現行盤面で一度ずつ %s', async order => {
     const { doc } = setupDomAndWorkerMock(url => ({
       url, onmessage: null, onerror: null, postMessage: vi.fn(), terminate: vi.fn(),

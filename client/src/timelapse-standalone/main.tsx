@@ -339,21 +339,21 @@ function StandaloneTimelapseApp({
       labelDirtyRef.current = true;
     });
 
-    let pendingRestoreRender = false;
     renderer.onContextLost = () => {
-      pendingRestoreRender = false;
       playbackGenRef.current += 1;
       setGlRenderReady(false);
       setGlContextStatus('lost');
     };
     renderer.onContextRestoreFailed = () => {
-      pendingRestoreRender = false;
       playbackGenRef.current += 1;
       setGlRenderReady(false);
       setGlContextStatus('failed');
     };
-    renderer.onContextRestored = () => {
+    renderer.onContextRestoreRendered = () => {
+      setGlRenderReady(true);
       setGlContextStatus('ok');
+    };
+    renderer.onContextRestored = () => {
       const frameId = currentFrameIdRef.current;
       const resolvedFactions = resolveTimelapseFactionsForFrame(meta.factions, frameId);
       const resolvedAlliances = resolveTimelapseAlliancesForFrame(
@@ -372,7 +372,6 @@ function StandaloneTimelapseApp({
         resolvedProtectorates,
         resolvedNames
       );
-      pendingRestoreRender = true;
       renderer.requestRender();
     };
 
@@ -386,10 +385,6 @@ function StandaloneTimelapseApp({
     };
 
     renderer.onAfterRender = () => {
-      if (pendingRestoreRender) {
-        pendingRestoreRender = false;
-        setGlRenderReady(true);
-      }
       const overlayCanvas = labelCanvasRef.current;
       if (!overlayCanvas) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
