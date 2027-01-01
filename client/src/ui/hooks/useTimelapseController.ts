@@ -985,7 +985,13 @@ export function useTimelapseController({
 
   // シークを反映した描画と同時に旧要求を失効させ、古い盤面の転送を防ぐ。
   useLayoutEffect(() => {
-    if (!timelapseMode || !glPlaybackReady || switching || switchingRef.current || timelapseFrames.length === 0) {
+    // 復旧完了には実盤面が必要。入室時に取得済みの先頭コマだけは再生許可を待たず、
+    // 喪失中なら復元用の参照を準備し、復元済みならここで転送する。
+    const initial = timelapseFrames[timelapseIndex];
+    const restoringFirst = !lastTimelapseGpuRef.current && initial &&
+      timelapseCacheRef.current.has(initial.id);
+    if (!timelapseMode || (!glPlaybackReady && !restoringFirst) ||
+        switching || switchingRef.current || timelapseFrames.length === 0) {
       setTimelapseLoadedState(null);
       setTimelapseLoadFailed(false);
       return;
@@ -1258,8 +1264,11 @@ export function useTimelapseController({
     timelapsePlaying,
     timelapseControls: useMemo(() => createTimelapseControls(
       timelapseFrames.length, timelapseDisplayedIndex, timelapsePlaying, timelapseLoadFailed,
-      setTimelapseIndex, setTimelapsePlaying, retryTimelapseFrame, invalidateTimelapsePlayback
-    ), [timelapseFrames.length, timelapseDisplayedIndex, timelapsePlaying, timelapseLoadFailed, retryTimelapseFrame, invalidateTimelapsePlayback]),
+      glPlaybackReady ? setTimelapseIndex : () => {},
+      glPlaybackReady ? setTimelapsePlaying : () => {},
+      glPlaybackReady ? retryTimelapseFrame : () => {},
+      glPlaybackReady ? invalidateTimelapsePlayback : undefined
+    ), [glPlaybackReady, timelapseFrames.length, timelapseDisplayedIndex, timelapsePlaying, timelapseLoadFailed, retryTimelapseFrame, invalidateTimelapsePlayback]),
     timelapseSpeed,
     setTimelapseSpeed,
     timelapseLoading,

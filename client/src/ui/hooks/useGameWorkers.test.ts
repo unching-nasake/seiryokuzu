@@ -1,3 +1,8 @@
+import { useState } from 'preact/hooks';
+import { BoardGLRenderer } from '../../renderer/glRenderer';
+import { createMockCanvas, createMockGl } from '../../renderer/testWebGL';
+import { api } from '../../shared/api';
+import { useTimelapseController } from './useTimelapseController';
 import { describe, expect, it, vi } from 'vitest';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
@@ -534,6 +539,107 @@ describe('useGameWorkers Worker 起動失敗と解放', () => {
     return { doc, fakeWindow, workers, winListeners, docListeners };
   }
 
+  it.each(['lost', 'restored', 'timeout', 'season', 'switch', 'close'])('先頭コマ復旧 %s', async order => {
+    const actual = await vi.importActual<typeof import('../../renderer/glRenderer')>('../../renderer/glRenderer');
+    vi.useFakeTimers();
+    const { doc } = setupDomAndWorkerMock(url => ({
+      url, onmessage: null, onerror: null, postMessage: vi.fn(), terminate: vi.fn(),
+    }));
+    const root = doc.body as unknown as Element;
+    const mock = createMockGl();
+    const { canvas, emit } = createMockCanvas(mock.gl);
+    const params = createUseGameWorkersTestParams({ canvasRef: { current: canvas } });
+    const queue = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { queue.set(++id, cb); return id; });
+    vi.stubGlobal('cancelAnimationFrame', (key: number) => queue.delete(key));
+    const draw = () => act(() => {
+      const frames = [...queue.values()];
+      queue.clear();
+      frames.forEach(cb => cb(performance.now()));
+    });
+    vi.mocked(BoardGLRenderer).mockImplementationOnce(function () {
+      return new actual.BoardGLRenderer(canvas, 4);
+    });
+    const seasons = [1, 2].map(season_id => ({
+      season_id, season_number: season_id, start_unix: 0, end_unix: 1, max_layers: 10, assimilation_required_ticks: 10,
+    }));
+    vi.spyOn(api, 'listTimelapseSeasons').mockResolvedValue({ seasons });
+    vi.spyOn(api, 'listTimelapseFrames').mockImplementation(async sid => ({
+      season: seasons[sid - 1], factions: [], frames: (sid === 1 ? [1, 2] : [3]).map(frame => ({
+        id: frame, board_width: 4, board_height: 4, tick_number: frame, created_at: '',
+      })),
+    }));
+    let release!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { release = resolve; });
+    const response = () => new Response(new Uint8Array(128));
+    const fetchFrame = vi.fn(async () => response()).mockReturnValueOnce(first);
+    let tl!: ReturnType<typeof useTimelapseController>;
+    let ready = true;
+    function Host() {
+      const [allowed, setReady] = useState(true);
+      ready = allowed;
+      tl = useTimelapseController({ ...params, glPlaybackReady: allowed, showTimelapseLeaderboard: false,
+        setMobileMenuOpen: vi.fn() });
+      useGameWorkers({ ...params, ...tl, setGlPlaybackReady: setReady });
+      return null;
+    }
+    const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    try {
+      act(() => render(h(Host, {}), root));
+      params.logicWorkerRef.current = null;
+      vi.stubGlobal('Worker', undefined);
+      if (order === 'season') {
+        vi.stubGlobal('fetch', async () => response());
+        await act(() => tl.openTimelapse(2));
+        await flush();
+        expect(tl.lastTimelapseFrameIdRef.current).toBe(3);
+      }
+      vi.stubGlobal('fetch', fetchFrame);
+      void tl.openTimelapse(1);
+      await flush();
+      expect(fetchFrame).toHaveBeenCalledOnce();
+      act(() => { emit('webglcontextlost'); });
+      if (order === 'restored') {
+        act(() => { emit('webglcontextrestored'); });
+        draw();
+        expect(ready).toBe(false);
+      }
+      if (order === 'switch') await act(() => tl.openTimelapse(2));
+      if (order === 'close') act(() => tl.closeTimelapse());
+      release(response());
+      await flush();
+      if (order === 'close') {
+        expect(tl.lastTimelapseGpuRef.current).toBeNull();
+        expect(tl.timelapseMode).toBe(false);
+        return;
+      }
+      if (order === 'timeout') await act(async () => { await vi.advanceTimersByTimeAsync(15001); });
+      if (order !== 'restored') act(() => { emit('webglcontextrestored'); });
+      expect(ready).toBe(false);
+      const playing = tl.timelapsePlaying;
+      act(() => {
+        tl.timelapseControls.bar.onTogglePlay();
+        tl.timelapseControls.bar.onSeekIndex(1);
+      });
+      expect(tl.timelapsePlaying).toBe(playing);
+      expect(tl.timelapseIndex).toBe(0);
+      draw();
+      await flush();
+      expect(ready).toBe(true);
+      expect(tl.lastTimelapseFrameIdRef.current).toBe(order === 'switch' ? 3 : 1);
+      if (order !== 'switch') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(901); });
+        await flush();
+        expect(tl.timelapseDisplayedIndex).toBe(1);
+      }
+    } finally {
+      act(() => render(null, root));
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
   it('復旧待ちの期限後も盤面描画が完了したら再生可能に戻す', () => {
     const { doc } = setupDomAndWorkerMock(url => ({
       url, onmessage: null, onerror: null, postMessage: vi.fn(), terminate: vi.fn(),
