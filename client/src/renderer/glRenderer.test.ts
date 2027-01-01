@@ -711,6 +711,57 @@ describe('BoardGLRenderer', () => {
     expect(rafQueue).toHaveLength(1);
     renderer.dispose();
   });
+  it.each([true, false])('ヒートマップは敵領内部で停止し、画面外の隣接タイル更新で国境を再判定する SAB=%s', sab => {
+    const { canvas } = createMockCanvas(createMockGl().gl);
+    const renderer = new BoardGLRenderer(canvas, 256, 160);
+    const bytes = 256 * 160 * 4;
+    const gpu = new Uint8Array(sab ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes));
+    const ctrl = sab ? new Int32Array(new SharedArrayBuffer(16)) : undefined;
+    for (let i = 2; i < bytes; i += 4) gpu[i] = 2;
+    renderer.uploadFullBoard(gpu, 256, ctrl, 160);
+    renderer.updateFactionMetadata([{ id: 2, color_id: 1 } as never], 1, new Set([2]));
+    let seq = 0;
+    const change = (high: number) => {
+      if (ctrl) Atomics.store(ctrl, 0, seq + 1);
+      gpu[(64 * 256 + 128) * 4 + 3] = high;
+      seq += 2;
+      if (ctrl) Atomics.store(ctrl, 0, seq);
+      renderer.uploadDirtyRect(gpu, 128, 64, 128, 64, ctrl, ctrl ? seq : undefined);
+    };
+    const check = (running: boolean) => {
+      flushFrames();
+      expect(rafQueue).toHaveLength(running ? 1 : 0);
+    };
+    for (const mode of [2, 7] as const) {
+      renderer.focusOn(78, 64, 4); // 右端は x=127。隣の x=128 は画面外。
+      renderer.overlayMode = 0;
+      check(true);
+      renderer.overlayMode = mode;
+      check(false);
+      change(1);
+      check(true);
+      renderer.showBorders = false;
+      check(false);
+      renderer.showBorders = true;
+      check(true);
+      change(0);
+      check(false);
+      renderer.showBorders = false;
+      renderer.overlayMode = 0;
+      change(1);
+      check(false);
+      renderer.overlayMode = mode;
+      renderer.showBorders = true;
+      check(true);
+      change(0);
+      check(false);
+      renderer.focusOn(40, 64, 4); // 盤面外は海
+      check(true);
+      renderer.focusOn(78, 64, 4);
+      check(false);
+    }
+    renderer.dispose();
+  });
   it('画面外の選択は消去後に停止し、再入場で点滅する', () => {
     const { canvas } = createMockCanvas(createMockGl().gl);
     const renderer = new BoardGLRenderer(canvas, 1000, 500);

@@ -17,6 +17,12 @@ import {
 import { sabLoadSeq, sabReadSeq } from '../shared/sab';
 import { FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC } from './shaders';
 
+const BORDER_PULSE_MASK = 4;
+
+function factionAt(gpu: Uint8Array, offset: number): number {
+  return gpu[offset + 2] | (gpu[offset + 3] << 8);
+}
+
 /** OS の prefers-reduced-motion 設定を初期反映し、表示中の変更を購読する */
 export function subscribeReducedMotion(onChange: (reduced: boolean) => void): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -1773,8 +1779,15 @@ export class BoardGLRenderer {
   ): void {
     this.pulseView = undefined;
     if (this.emptyPulseTiles.size) {
-      for (let y = minY >> 5; y <= (minY + height - 1) >> 5; y++) {
-        for (let x = minX >> 5; x <= (minX + width - 1) >> 5; x++) {
+      // ヒートマップでは更新矩形の外側1マスも国境の有無が変わる。
+      // 国境非表示中にモードが変わることもあるので、保存済みの判定条件を使う。
+      const pad = this.pulseMask & BORDER_PULSE_MASK ? 1 : 0;
+      const x0 = Math.max(0, minX - pad) >> 5;
+      const y0 = Math.max(0, minY - pad) >> 5;
+      const x1 = Math.min(this.boardWidth - 1, minX + width - 1 + pad) >> 5;
+      const y1 = Math.min(this.boardHeight - 1, minY + height - 1 + pad) >> 5;
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
           this.emptyPulseTiles.delete((y << 16) | x);
         }
       }
@@ -1807,13 +1820,18 @@ export class BoardGLRenderer {
   private pulseView?: { version: number; visible: boolean };
   private pulseMask = 0;
 
+  private get borderPulseOnly(): boolean {
+    return this._overlayMode === 2 || this._overlayMode === 7;
+  }
+
   private pulseVisible(core: boolean, war: boolean): boolean {
     if (!core && !war) return false;
     const gpu = this.committedGpu;
     const ctrl = this.committedCtrl;
     const meta = this.lastUploadedFactionMeta;
     if (!gpu || !meta || gpu.length !== this.boardWidth * this.boardHeight * 4) return true;
-    const mask = Number(core) + 2 * Number(war);
+    const borderOnly = war && this.borderPulseOnly;
+    const mask = Number(core) + 2 * Number(war) + BORDER_PULSE_MASK * Number(borderOnly);
     if (mask !== this.pulseMask) {
       this.pulseMask = mask;
       this.emptyPulseTiles.clear();
@@ -1826,7 +1844,7 @@ export class BoardGLRenderer {
     const right = Math.min(this.boardWidth, Math.ceil(v.maxX));
     const bottom = Math.min(this.boardHeight, Math.ceil(v.maxY));
     // 全景では既存の全体判定を利用し、再生フレームごとの再走査を避ける。
-    if (!left && !top && right === this.boardWidth && bottom === this.boardHeight) return true;
+    if (!borderOnly && !left && !top && right === this.boardWidth && bottom === this.boardHeight) return true;
     if (ctrl && sabLoadSeq(ctrl) !== this.lastCommittedSabSeq) return true;
     let visible = false;
     scan: for (let y = top & ~31; y < bottom; y += 32) {
@@ -1838,8 +1856,18 @@ export class BoardGLRenderer {
         for (let row = Math.max(top, y); row < endY; row++) {
           for (let col = Math.max(left, x); col < endX; col++) {
             const i = (row * this.boardWidth + col) * 4;
-            if ((core && isPackedOldCoreCell(gpu, i)) ||
-                (war && meta[(gpu[i + 2] | (gpu[i + 3] << 8)) * 4] === 2)) {
+            if (core && isPackedOldCoreCell(gpu, i)) {
+              visible = true;
+              break scan;
+            }
+            if (!war) continue;
+            const id = factionAt(gpu, i);
+            if (meta[id * 4] !== 2) continue;
+            // シェーダーと同じ上下左右の所有者比較。盤面外は海なので端の敵領は国境。
+            const stride = this.boardWidth * 4;
+            if (!borderOnly || !col || !row || col === this.boardWidth - 1 || row === this.boardHeight - 1 ||
+                factionAt(gpu, i - 4) !== id || factionAt(gpu, i + 4) !== id ||
+                factionAt(gpu, i - stride) !== id || factionAt(gpu, i + stride) !== id) {
               visible = true;
               break scan;
             }
